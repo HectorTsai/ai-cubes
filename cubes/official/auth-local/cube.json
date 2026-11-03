@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.0",
+  "id": "official.auth.local",
+  "name": "Local Platform Auth Cube",
+  "version": "1.0.0",
+  "type": "auth-cube",
+  "apiVersion": "^1.0.0",
+  "runtime": "worker",
+  "entry": "dist/index.js",
+  "configSchema": "config.schema.json",
+  "provides": [{ "capability": "auth.provider", "version": "1.0" }],
+  "requires": [],
+  "permissions": ["log:write"],
+  "secrets": [],
+  "limits": { "timeoutMs": 30000, "maxConcurrency": 16, "memoryMb": 64 },
+  "owner": "CubeForge",
+  "license": "internal",
+  "description": "平台登入採本地帳密 + session；帳號資料固定存在 System SQLite。",
+  "defaultConfig": { "mode": "password", "sessionTtlHours": 168 }
+}

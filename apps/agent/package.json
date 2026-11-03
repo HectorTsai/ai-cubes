@@ -1,0 +1,11 @@
+{
+  "name": "@cubeforge/agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@cubeforge/kernel": "workspace:*",
+    "@cubeforge/shared": "workspace:*",
+    "hono": "^4.6.14"
+  }
+}

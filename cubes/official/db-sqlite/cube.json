@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.0",
+  "id": "official.db.sqlite",
+  "name": "SQLite db-cube",
+  "version": "1.0.0",
+  "type": "db-cube",
+  "apiVersion": "^1.0.0",
+  "runtime": "worker",
+  "entry": "dist/index.js",
+  "configSchema": "config.schema.json",
+  "provides": [{ "capability": "db.provider", "version": "1.0" }],
+  "requires": [],
+  "permissions": ["db:own", "log:write"],
+  "secrets": [],
+  "limits": { "timeoutMs": 30000, "maxConcurrency": 8, "memoryMb": 128 },
+  "owner": "CubeForge",
+  "license": "internal",
+  "description": "每個工作區一個獨立 SQLite 檔；平台共用資料使用 shared.db。",
+  "defaultConfig": { "engine": "sqlite" }
+}

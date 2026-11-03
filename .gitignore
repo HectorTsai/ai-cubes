@@ -1,0 +1,5 @@
+node_modules/
+data/
+dist-cubes/
+*.log
+.DS_Store

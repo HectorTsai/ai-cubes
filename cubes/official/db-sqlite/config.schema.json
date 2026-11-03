@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SQLite db-cube Config",
+  "type": "object",
+  "properties": {
+    "engine": { "type": "string", "enum": ["sqlite"] }
+  },
+  "additionalProperties": false
+}

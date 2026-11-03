@@ -1,0 +1,32 @@
+{
+  "name": "cubeforge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "bun run scripts/dev.ts",
+    "dev:assistant": "bun --hot apps/assistant/src/index.ts",
+    "dev:agent": "bun --hot apps/agent/src/index.ts",
+    "build:css": "bunx @tailwindcss/cli -i packages/ui/src/app.css -o apps/assistant/public/app.css --minify",
+    "build:cubes": "bun run scripts/build-cubes.ts",
+    "test": "bun test",
+    "typecheck": "bunx tsc --noEmit"
+  },
+  "dependencies": {
+    "fflate": "^0.8.2",
+    "hono": "^4.6.14",
+    "jose": "^5.9.6",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.1.0",
+    "@types/bun": "^1.2.0",
+    "daisyui": "^5.0.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.7.0"
+  }
+}

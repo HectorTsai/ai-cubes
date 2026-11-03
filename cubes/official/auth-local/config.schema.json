@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Local Auth Cube Config",
+  "type": "object",
+  "properties": {
+    "mode": { "type": "string", "enum": ["password"] },
+    "sessionTtlHours": { "type": "integer", "minimum": 1, "maximum": 720 }
+  },
+  "additionalProperties": false
+}

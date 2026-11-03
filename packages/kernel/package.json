@@ -1,0 +1,11 @@
+{
+  "name": "@cubeforge/kernel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "dependencies": {
+    "@cubeforge/shared": "workspace:*",
+    "jose": "^5.9.6"
+  }
+}

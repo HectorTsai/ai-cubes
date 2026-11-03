@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "allowJs": true,
+    "resolveJsonModule": true,
+    "esModuleInterop": true,
+    "baseUrl": ".",
+    "paths": {
+      "@cubeforge/shared": ["packages/shared/src/index.ts"],
+      "@cubeforge/kernel": ["packages/kernel/src/index.ts"],
+      "@cubeforge/cube-loader": ["packages/cube-loader/src/index.ts"],
+      "@cubeforge/cube-sdk": ["packages/cube-sdk/src/index.ts"]
+    }
+  },
+  "include": ["apps", "packages", "scripts", "tests"]
+}

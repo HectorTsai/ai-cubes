@@ -1,0 +1,12 @@
+{
+  "name": "@cubeforge/assistant",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@cubeforge/cube-loader": "workspace:*",
+    "@cubeforge/kernel": "workspace:*",
+    "@cubeforge/shared": "workspace:*",
+    "hono": "^4.6.14"
+  }
+}
