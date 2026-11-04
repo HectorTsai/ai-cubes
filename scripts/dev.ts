@@ -41,9 +41,8 @@ process.on("SIGTERM", shutdown);
 if (useMock) {
   start("mock-openai", ["bun", "run", "scripts/mock-openai.ts"]);
 }
-start("agent", ["bun", "--hot", "apps/agent/src/index.ts"]);
-start("assistant", ["bun", "--hot", "apps/assistant/src/index.ts"]);
+start("ai-cubes", ["bun", "--hot", "apps/ai-cubes/src/index.ts"]);
 
-console.log("[dev] assistant http://localhost:8787");
-console.log("[dev] agent     http://127.0.0.1:8788");
+console.log("[dev] ai-cubes  http://localhost:8787");
+console.log("[dev] internal  http://127.0.0.1:8788");
 if (useMock) console.log("[dev] mock AI   http://127.0.0.1:8790/v1");

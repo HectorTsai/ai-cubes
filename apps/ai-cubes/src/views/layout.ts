@@ -77,7 +77,7 @@ export function layout(input: {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${esc(title)} · CubeForge</title>
+  <title>${esc(title)} · Ai-Cubes</title>
   <link rel="stylesheet" href="/assets/app.css" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧊</text></svg>" />
 </head>
@@ -86,8 +86,8 @@ export function layout(input: {
     <div class="navbar mx-auto max-w-6xl px-4">
       <div class="flex-1 items-center gap-3">
         <a href="${user ? (user.role === "system_admin" ? "/admin" : "/app") : "/"}" class="flex items-center gap-2">
-          <span class="grid h-9 w-9 place-items-center rounded-xl bg-primary text-lg font-black text-primary-content">C</span>
-          <span class="text-lg font-semibold tracking-tight">CubeForge</span>
+          <span class="grid h-9 w-9 place-items-center rounded-xl bg-primary text-lg font-black text-primary-content">A</span>
+          <span class="text-lg font-semibold tracking-tight">Ai-Cubes</span>
         </a>
         ${navigation(user, active)}
       </div>
@@ -110,7 +110,7 @@ export function layout(input: {
     ${content}
   </main>
   <footer class="mx-auto max-w-6xl px-4 pb-8 pt-4 text-xs text-base-content/50">
-    CubeForge · 萬物皆 Cube · Bun + Hono + SQLite
+    Ai-Cubes · 萬物皆 Cube · Bun + Hono + SQLite
   </footer>
 </body>
 </html>`;

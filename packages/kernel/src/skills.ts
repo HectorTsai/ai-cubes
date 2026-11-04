@@ -123,10 +123,10 @@ export function setSkillEnabled(store: Store, id: string, enabled: boolean): voi
 const DEFAULT_SKILL = {
   slug: "general",
   name: "通用助理",
-  description: "CubeForge 平台的預設助理行為與回覆格式。",
+  description: "Ai-Cubes 平台的預設助理行為與回覆格式。",
   content: `# 通用助理
 
-你是 CubeForge 平台的通用 AI 助理。
+你是 Ai-Cubes 平台的通用 AI 助理。
 
 ## 行為準則
 

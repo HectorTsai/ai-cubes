@@ -6,6 +6,7 @@ import type {
   SkillRecord,
 } from "@cubeforge/kernel";
 import type { CubeVersionRecord, SessionUser } from "@cubeforge/shared";
+import type { SlotStatus } from "../services/bootstrap";
 import { badge, esc, layout, pageHeader, statCard, table } from "./layout";
 
 const typeNames: Record<string, string> = {
@@ -29,16 +30,17 @@ export function adminDashboard(input: {
   user: SessionUser;
   stats: { users: number; workspaces: number; cubes: number; runs: number };
   runs: RecentRun[];
-  agentOk: boolean;
-  agentUrl: string;
+  slots: SlotStatus[];
+  ready: boolean;
 }): string {
-  const { user, stats, runs, agentOk, agentUrl } = input;
+  const { user, stats, runs, slots, ready } = input;
+  const boundCount = slots.filter((slot) => slot.bound).length;
   return layout({
     title: "平台總覽",
     user,
     active: "/admin",
     content: `
-      ${pageHeader("平台總覽", "CubeForge 的即時狀態")}
+      ${pageHeader("平台總覽", "Ai-Cubes 的即時狀態")}
       <div class="grid gap-4 md:grid-cols-4">
         ${statCard("平台使用者", stats.users)}
         ${statCard("工作區", stats.workspaces)}
@@ -68,13 +70,26 @@ export function adminDashboard(input: {
         </div>
         <div class="card border border-base-300 bg-base-100">
           <div class="card-body">
-            <h2 class="font-semibold">Agent 節點</h2>
-            <div class="mt-2 flex items-center gap-2">
-              ${badge(agentOk ? "可連線" : "無法連線", agentOk ? "success" : "error")}
-              <span class="font-mono text-xs text-base-content/60">node-01</span>
+            <div class="flex items-center justify-between">
+              <h2 class="font-semibold">平台插槽</h2>
+              ${badge(ready ? "已就緒" : `${boundCount}/5`, ready ? "success" : "warning")}
             </div>
-            <p class="mt-3 break-all text-xs text-base-content/60">${esc(agentUrl)}</p>
-            <p class="mt-2 text-xs text-base-content/50">Agent 僅監聽內網，所有呼叫都必須帶 Assistant 簽發的短效 JWT。</p>
+            <ul class="mt-3 space-y-2">
+              ${slots
+                .map(
+                  (slot) => `<li class="flex items-center justify-between">
+                    <span class="font-mono text-xs">${esc(slot.slot)}</span>
+                    ${badge(slot.bound ? "已綁定" : "未綁定", slot.bound ? "success" : "neutral")}
+                  </li>`,
+                )
+                .join("")}
+            </ul>
+            <p class="mt-3 text-xs text-base-content/50">五個插槽都綁定後，平台才算正式就緒。</p>
+            ${
+              ready
+                ? ""
+                : `<a class="btn btn-primary btn-sm mt-3" href="/admin/bindings">前往綁定</a>`
+            }
           </div>
         </div>
       </div>
@@ -373,7 +388,7 @@ export function adminSkillsPage(input: {
     user,
     active: "/admin/skills",
     content: `
-      ${pageHeader("Skills", "Skill 是存在系統資料庫的紀錄，不是 Cube；Assistant 會把啟用中的 skill 內容放入執行計畫。")}
+      ${pageHeader("Skills", "Skill 是存在系統資料庫的紀錄，不是 Cube；平台會把啟用中的 skill 內容放入執行計畫。")}
       ${error ? `<div class="alert alert-error mb-4"><span>${esc(error)}</span></div>` : ""}
       ${ok ? `<div class="alert alert-success mb-4"><span>${esc(ok)}</span></div>` : ""}
       <div class="grid gap-5 lg:grid-cols-3">

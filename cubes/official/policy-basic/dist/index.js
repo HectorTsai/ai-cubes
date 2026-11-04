@@ -1,6 +1,6 @@
 /**
  * Official basic guard policy cube.
- * Kept as a declarative, auditable ruleset. The Assistant loads the same rules
+ * Kept as a declarative, auditable ruleset. The platform loads the same rules
  * from this cube at request time (with a built-in fallback).
  */
 export default {

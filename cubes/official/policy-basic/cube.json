@@ -13,7 +13,7 @@
   "permissions": ["log:write", "audit:write"],
   "secrets": [],
   "limits": { "timeoutMs": 10000, "maxConcurrency": 16, "memoryMb": 64 },
-  "owner": "CubeForge",
+  "owner": "Ai-Cubes",
   "license": "internal",
   "description": "第一道稽核：大小限制、prompt injection 特徵、PII 提示。",
   "defaultConfig": {

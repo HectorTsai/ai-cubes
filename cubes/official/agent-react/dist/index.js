@@ -1,7 +1,7 @@
 /**
  * Official ReAct agent cube (MVP).
  * ctx.ai is the host-wired AI cube instance.
- * ctx.skills contains enabled skill records selected by the Assistant.
+ * ctx.skills contains enabled skill records selected by the platform.
  */
 export default {
   async create(ctx) {

@@ -1,15 +1,27 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { Hono } from "hono";
-import { decryptSecret, getMasterKey, sha256Hex, stableStringify, verifyEnvelope } from "@cubeforge/kernel";
 import { cubeDirFor, verifyCubeChecksum } from "@cubeforge/cube-loader";
+import { decryptSecret, sha256Hex, stableStringify, verifyEnvelope } from "@cubeforge/kernel";
 import type { EnvelopeClaims, ExecutionPlan } from "@cubeforge/shared";
-import { loadAgentConfig } from "./config";
+import type { Deps } from "../config";
 
-const config = loadAgentConfig();
+/** 內部區信封的固定 audience；公開區簽發與內部區驗證都使用此值。 */
+export const INTERNAL_AUDIENCE = "ai-cubes:internal";
+
+export interface InternalRunRequest {
+  token: string;
+  plan?: ExecutionPlan;
+  sealed?: { aiApiKey?: string };
+  input?: { messages: { role: string; content: string }[] };
+}
+
 const usedJti = new Map<string, number>();
 const verifiedCubes = new Map<string, boolean>();
-const activeRuns = { count: 0, max: Number(process.env.CUBEFORGE_AGENT_MAX_CONCURRENCY || 32) };
+const activeRuns = {
+  count: 0,
+  max: Number(process.env.CUBEFORGE_INTERNAL_MAX_CONCURRENCY || 32),
+};
 
 function jsonError(status: number, code: string, message: string): Response {
   return new Response(JSON.stringify({ error: { code, message } }), {
@@ -19,7 +31,10 @@ function jsonError(status: number, code: string, message: string): Response {
 }
 
 function formatSse(event: unknown): string {
-  const type = typeof (event as { type?: unknown })?.type === "string" ? (event as { type: string }).type : "message";
+  const type =
+    typeof (event as { type?: unknown })?.type === "string"
+      ? (event as { type: string }).type
+      : "message";
   return `event: ${type}\ndata: ${JSON.stringify(event)}\n\n`;
 }
 
@@ -38,89 +53,114 @@ function assertInside(base: string, target: string): void {
   }
 }
 
-const app = new Hono();
+/** 內部區 app：/internal/v1/*，只由 index.ts 綁定在 127.0.0.1。 */
+export function internalApiRoutes(deps: Deps) {
+  const router = new Hono();
 
-app.get("/healthz", (c) => c.json({ ok: true, node: config.nodeId, activeRuns: activeRuns.count }));
+  router.get("/healthz", (c) =>
+    c.json({ ok: true, node: deps.config.nodeId, activeRuns: activeRuns.count }),
+  );
 
-app.post("/internal/v1/runs", async (c) => {
-  const auth = c.req.header("authorization") || "";
-  if (!auth.startsWith("Bearer ")) return jsonError(401, "agent.missing_token", "missing bearer token");
-  const token = auth.slice(7).trim();
+  router.post("/internal/v1/runs", async (c) => {
+    const auth = c.req.header("authorization") || "";
+    if (!auth.startsWith("Bearer ")) {
+      return jsonError(401, "internal.missing_token", "missing bearer token");
+    }
+    const token = auth.slice(7).trim();
+    let body: Omit<InternalRunRequest, "token">;
+    try {
+      body = (await c.req.json()) as Omit<InternalRunRequest, "token">;
+    } catch {
+      return jsonError(400, "internal.bad_request", "invalid JSON body");
+    }
+    return handleInternalRun(deps, { token, ...body });
+  });
+
+  router.notFound((c) => jsonError(404, "internal.not_found", "not found"));
+
+  return router;
+}
+
+/**
+ * 執行信封與計畫。公開區以程序內呼叫此函式（不再走 HTTP），
+ * 但仍會完整驗證簽章、租戶、planHash 與 checksum。
+ */
+export async function handleInternalRun(
+  deps: Deps,
+  req: InternalRunRequest,
+): Promise<Response> {
+  const { config } = deps;
+  const { token, plan, sealed, input } = req;
 
   if (!existsSync(config.paths.jwtPublicPem)) {
-    return jsonError(503, "agent.key_missing", "assistant public key is not available");
+    return jsonError(503, "internal.key_missing", "Ai-Cubes public key is not available");
   }
   const publicPem = readFileSync(config.paths.jwtPublicPem, "utf8");
 
   let claims: EnvelopeClaims;
   try {
-    claims = await verifyEnvelope(token, publicPem, config.issuer, config.audience);
+    claims = await verifyEnvelope(token, publicPem, config.publicUrl, INTERNAL_AUDIENCE);
   } catch (error) {
-    return jsonError(401, "agent.invalid_token", (error as Error).message);
+    return jsonError(401, "internal.invalid_token", (error as Error).message);
   }
 
   if (claims.exp - claims.iat > 120 || claims.exp - claims.iat <= 0) {
-    return jsonError(401, "agent.invalid_token", "token lifetime is outside policy");
+    return jsonError(401, "internal.invalid_token", "token lifetime is outside policy");
   }
   purgeJti();
   if (usedJti.has(claims.jti)) {
-    return jsonError(409, "agent.replay", "token already used");
+    return jsonError(409, "internal.replay", "token already used");
   }
 
-  let body: { plan?: ExecutionPlan; sealed?: { aiApiKey?: string }; input?: { messages: { role: string; content: string }[] } };
-  try {
-    body = await c.req.json();
-  } catch {
-    return jsonError(400, "agent.bad_request", "invalid JSON body");
+  if (!plan || !input?.messages?.length) {
+    return jsonError(400, "internal.bad_request", "plan and input.messages are required");
   }
-  if (!body.plan || !body.input?.messages?.length) {
-    return jsonError(400, "agent.bad_request", "plan and input.messages are required");
-  }
-  const plan = body.plan;
 
   if (plan.tenantId !== claims.tenant) {
-    return jsonError(403, "agent.tenant_mismatch", "tenant does not match envelope");
+    return jsonError(403, "internal.tenant_mismatch", "tenant does not match envelope");
   }
   const planHash = sha256Hex(stableStringify(plan));
   if (planHash !== claims.policy.planHash) {
-    return jsonError(403, "agent.plan_tampered", "plan hash does not match envelope");
+    return jsonError(403, "internal.plan_tampered", "plan hash does not match envelope");
   }
 
-  const refs = [plan.agent, plan.ai, plan.policy].map((cube) => `${cube.id}@${cube.version}#${cube.checksum}`);
+  const refs = [plan.agent, plan.ai, plan.policy].map(
+    (cube) => `${cube.id}@${cube.version}#${cube.checksum}`,
+  );
   if (!refs.every((ref) => claims.allow.cubes.includes(ref))) {
-    return jsonError(403, "agent.cube_not_allowed", "plan contains a cube outside the envelope");
+    return jsonError(403, "internal.cube_not_allowed", "plan contains a cube outside the envelope");
   }
 
   for (const cube of [plan.agent, plan.ai, plan.policy]) {
     const cacheKey = `${cube.id}@${cube.version}#${cube.checksum}`;
     if (!verifiedCubes.has(cacheKey)) {
       if (!verifyCubeChecksum(config.paths, cube.id, cube.version, cube.checksum)) {
-        return jsonError(403, "agent.cube_checksum", `cube checksum mismatch: ${cube.id}`);
+        return jsonError(403, "internal.cube_checksum", `cube checksum mismatch: ${cube.id}`);
       }
       verifiedCubes.set(cacheKey, true);
     }
   }
 
   if (activeRuns.count >= activeRuns.max) {
-    return jsonError(429, "agent.busy", "agent concurrency limit reached");
+    return jsonError(429, "internal.busy", "internal concurrency limit reached");
   }
 
   let aiApiKey = "";
-  if (body.sealed?.aiApiKey) {
+  if (sealed?.aiApiKey) {
     try {
-      aiApiKey = decryptSecret(body.sealed.aiApiKey, getMasterKey(config.masterKeyFile));
+      aiApiKey = decryptSecret(sealed.aiApiKey, config.masterKey);
     } catch {
-      return jsonError(500, "agent.secret_error", "cannot decrypt AI secret");
+      return jsonError(500, "internal.secret_error", "cannot decrypt AI secret");
     }
   }
 
   const agentDir = cubeDirFor(config.paths, plan.agent.id, plan.agent.version);
   const aiDir = cubeDirFor(config.paths, plan.ai.id, plan.ai.version);
   if (!existsSync(agentDir) || !existsSync(aiDir)) {
-    return jsonError(503, "agent.cube_missing", "cube package is not present on agent");
+    return jsonError(503, "internal.cube_missing", "cube package is not present");
   }
   if (!plan.agent.entry || !plan.ai.entry) {
-    return jsonError(500, "agent.cube_missing", "cube entry is missing");
+    return jsonError(500, "internal.cube_missing", "cube entry is missing");
   }
   const agentEntry = join(agentDir, plan.agent.entry);
   const aiEntry = join(aiDir, plan.ai.entry);
@@ -128,16 +168,16 @@ app.post("/internal/v1/runs", async (c) => {
     assertInside(agentDir, agentEntry);
     assertInside(aiDir, aiEntry);
   } catch (error) {
-    return jsonError(403, "agent.cube_path", (error as Error).message);
+    return jsonError(403, "internal.cube_path", (error as Error).message);
   }
   if (!existsSync(agentEntry) || !existsSync(aiEntry)) {
-    return jsonError(503, "agent.cube_missing", "cube entry file is not present");
+    return jsonError(503, "internal.cube_missing", "cube entry file is not present");
   }
 
   usedJti.set(claims.jti, claims.exp * 1000);
   activeRuns.count += 1;
 
-  const workerUrl = new URL("../../../packages/kernel/src/worker-host.ts", import.meta.url);
+  const workerUrl = new URL("../../../../packages/kernel/src/worker-host.ts", import.meta.url);
   const encoder = new TextEncoder();
   const startedAt = Date.now();
   const model = String(plan.ai.config.model || "unknown");
@@ -169,12 +209,7 @@ app.post("/internal/v1/runs", async (c) => {
         }
       };
 
-      emit({
-        type: "run.started",
-        runId: plan.runId,
-        agent: plan.agent.id,
-        model,
-      });
+      emit({ type: "run.started", runId: plan.runId, agent: plan.agent.id, model });
 
       timer = setTimeout(() => {
         emit({ type: "run.failed", code: "run.timeout", message: "執行逾時" });
@@ -194,7 +229,11 @@ app.post("/internal/v1/runs", async (c) => {
           return;
         }
         if (data.type === "error") {
-          emit({ type: "run.failed", code: "cube.runtime_error", message: data.message || "cube error" });
+          emit({
+            type: "run.failed",
+            code: "cube.runtime_error",
+            message: data.message || "cube error",
+          });
           try {
             worker.terminate();
           } catch {
@@ -215,7 +254,11 @@ app.post("/internal/v1/runs", async (c) => {
       };
 
       worker.onerror = (event) => {
-        emit({ type: "run.failed", code: "cube.worker_error", message: String(event.message || "worker error") });
+        emit({
+          type: "run.failed",
+          code: "cube.worker_error",
+          message: String(event.message || "worker error"),
+        });
         try {
           worker.terminate();
         } catch {
@@ -247,7 +290,7 @@ app.post("/internal/v1/runs", async (c) => {
             name: skill.name,
             content: skill.content,
           })),
-          input: body.input,
+          input,
           limits: plan.limits,
         },
       });
@@ -268,13 +311,4 @@ app.post("/internal/v1/runs", async (c) => {
       "x-accel-buffering": "no",
     },
   });
-});
-
-app.notFound((c) => jsonError(404, "agent.not_found", "not found"));
-
-export default {
-  port: config.port,
-  hostname: process.env.CUBEFORGE_AGENT_HOST || "127.0.0.1",
-  fetch: app.fetch,
-  idleTimeout: 0,
-};
+}

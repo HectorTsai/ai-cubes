@@ -1,5 +1,5 @@
 {
-  "name": "cubeforge",
+  "name": "aicubes",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -9,9 +9,8 @@
   ],
   "scripts": {
     "dev": "bun run scripts/dev.ts",
-    "dev:assistant": "bun --hot apps/assistant/src/index.ts",
-    "dev:agent": "bun --hot apps/agent/src/index.ts",
-    "build:css": "bunx @tailwindcss/cli -i packages/ui/src/app.css -o apps/assistant/public/app.css --minify",
+    "dev:server": "bun --hot apps/ai-cubes/src/index.ts",
+    "build:css": "bunx @tailwindcss/cli -i packages/ui/src/app.css -o apps/ai-cubes/public/app.css --minify",
     "build:cubes": "bun run scripts/build-cubes.ts",
     "test": "bun test",
     "typecheck": "bunx tsc --noEmit"

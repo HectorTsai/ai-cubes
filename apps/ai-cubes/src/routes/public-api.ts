@@ -13,7 +13,8 @@ function bearer(c: { req: { header: (name: string) => string | undefined } }): s
   return token;
 }
 
-export function apiRoutes(deps: Deps) {
+/** 公開 API：`/v1/*`，以 API Key 驗證。 */
+export function publicApiRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
   router.post("/v1/runs", async (c) => {
@@ -47,7 +48,7 @@ export function apiRoutes(deps: Deps) {
     const model = String(ai.config.model ?? "unknown");
     return c.json({
       object: "list",
-      data: [{ id: model, object: "model", owned_by: "cubeforge" }],
+      data: [{ id: model, object: "model", owned_by: "ai-cubes" }],
     });
   });
 

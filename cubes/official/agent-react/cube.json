@@ -15,7 +15,7 @@
   "permissions": ["log:write"],
   "secrets": [],
   "limits": { "timeoutMs": 120000, "maxConcurrency": 8, "memoryMb": 256 },
-  "owner": "CubeForge",
+  "owner": "Ai-Cubes",
   "license": "internal",
   "description": "最小可用的 Agent 策略：載入 skill prompt、呼叫 AI Cube、串流輸出。",
   "defaultConfig": { "temperature": 0.7 }

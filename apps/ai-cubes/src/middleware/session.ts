@@ -2,10 +2,21 @@ import type { Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { Errors } from "@cubeforge/shared";
 import type { SessionUser } from "@cubeforge/shared";
-import { getSessionUser } from "@cubeforge/kernel";
+import { getPlatformBinding, getSessionUser } from "@cubeforge/kernel";
 import type { Deps } from "../config";
 
 export const SESSION_COOKIE = "cf_session";
+
+/** auth 插槽綁定前，任何存取者都視為系統管理員（規劃書 §10.2）。 */
+const VIRTUAL_ADMIN: SessionUser = {
+  id: "system",
+  email: "",
+  displayName: "系統管理員",
+  role: "system_admin",
+  status: "active",
+  workspaceId: null,
+  workspaceSlug: null,
+};
 
 export function setSessionCookie(
   c: Context,
@@ -35,7 +46,9 @@ export interface AppEnv {
 export function sessionMiddleware(deps: Deps) {
   return async (c: Context<AppEnv>, next: () => Promise<void>) => {
     const token = getCookie(c, SESSION_COOKIE);
-    c.set("user", token ? getSessionUser(deps.store, token) : null);
+    let user = token ? getSessionUser(deps.store, token) : null;
+    if (!user && !getPlatformBinding(deps.store, "auth")) user = VIRTUAL_ADMIN;
+    c.set("user", user);
     await next();
   };
 }

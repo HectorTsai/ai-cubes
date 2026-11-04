@@ -1,8 +1,9 @@
 {
   "lockfileVersion": 1,
+  "configVersion": 0,
   "workspaces": {
     "": {
-      "name": "cubeforge",
+      "name": "aicubes",
       "dependencies": {
         "fflate": "^0.8.2",
         "hono": "^4.6.14",
@@ -17,17 +18,8 @@
         "typescript": "^5.7.0",
       },
     },
-    "apps/agent": {
-      "name": "@cubeforge/agent",
-      "version": "0.1.0",
-      "dependencies": {
-        "@cubeforge/kernel": "workspace:*",
-        "@cubeforge/shared": "workspace:*",
-        "hono": "^4.6.14",
-      },
-    },
-    "apps/assistant": {
-      "name": "@cubeforge/assistant",
+    "apps/ai-cubes": {
+      "name": "@cubeforge/ai-cubes",
       "version": "0.1.0",
       "dependencies": {
         "@cubeforge/cube-loader": "workspace:*",
@@ -67,9 +59,7 @@
     },
   },
   "packages": {
-    "@cubeforge/agent": ["@cubeforge/agent@workspace:apps/agent"],
-
-    "@cubeforge/assistant": ["@cubeforge/assistant@workspace:apps/assistant"],
+    "@cubeforge/ai-cubes": ["@cubeforge/ai-cubes@workspace:apps/ai-cubes"],
 
     "@cubeforge/cube-loader": ["@cubeforge/cube-loader@workspace:packages/cube-loader"],
 

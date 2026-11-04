@@ -13,7 +13,7 @@
   "permissions": ["net:https", "secret:read:OPENAI_API_KEY", "log:write", "audit:write"],
   "secrets": [{ "key": "OPENAI_API_KEY", "required": true }],
   "limits": { "timeoutMs": 120000, "maxConcurrency": 8, "memoryMb": 256 },
-  "owner": "CubeForge",
+  "owner": "Ai-Cubes",
   "license": "internal",
   "description": "支援任何 OpenAI Chat Completions 相容端點（OpenAI、Azure OpenAI、vLLM、Ollama 等）。",
   "defaultConfig": {

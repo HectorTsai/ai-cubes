@@ -1,137 +1,78 @@
 import { Hono } from "hono";
+import { getCookie } from "hono/cookie";
 import {
-  createSession,
-  createUser,
   createWorkspace,
   deleteSession,
-  findUserByEmail,
   getSessionUser,
-  hashPassword,
-  isBootstrapComplete,
-  provisionWorkspaceDb,
-  verifyPassword,
   writeAudit,
 } from "@cubeforge/kernel";
-import { loginSchema, registerSchema, setupSchema } from "@cubeforge/shared";
+import { loginSchema, registerSchema } from "@cubeforge/shared";
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { clearSessionCookie, setSessionCookie, SESSION_COOKIE } from "../middleware/session";
-import { bootstrapPlatform } from "../services/bootstrap";
-import { docsPage, landingPage, loginPage, registerPage, setupPage } from "../views/public";
-import { getCookie } from "hono/cookie";
+import { isAuthBound } from "../services/bootstrap";
+import { authIssueToken, authLogin, authRegister } from "../services/platform-auth";
+import { docsPage, landingPage, loginPage, registerPage } from "../views/public";
 
 function homeFor(role: string): string {
   return role === "system_admin" ? "/admin" : "/app";
 }
 
-export function pagesRoutes(deps: Deps) {
+/** 主網站：`/` `/docs` `/login` `/register` `/logout`。 */
+export function websiteRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
-  router.get("/", (c) => {
-    if (!isBootstrapComplete(deps.store)) return c.redirect("/setup");
-    return c.html(landingPage());
-  });
+  router.get("/", (c) => c.html(landingPage()));
 
   router.get("/docs", (c) => c.html(docsPage(c.get("user"))));
 
-  router.get("/setup", (c) => {
-    if (isBootstrapComplete(deps.store)) return c.redirect("/");
-    return c.html(
-      setupPage({
-        defaults: {
-          baseUrl: deps.config.defaultOpenAiBaseUrl,
-          model: deps.config.defaultOpenAiModel,
-        },
-      }),
-    );
-  });
-
-  router.post("/setup", async (c) => {
-    if (isBootstrapComplete(deps.store)) return c.redirect("/");
-    const body = await c.req.parseBody();
-    const parsed = setupSchema.safeParse({
-      displayName: String(body.displayName ?? ""),
-      email: String(body.email ?? ""),
-      password: String(body.password ?? ""),
-      openaiBaseUrl: String(body.openaiBaseUrl ?? ""),
-      openaiModel: String(body.openaiModel ?? ""),
-      openaiApiKey: String(body.openaiApiKey ?? ""),
-    });
-    if (!parsed.success) {
-      return c.html(
-        setupPage({
-          defaults: {
-            baseUrl: deps.config.defaultOpenAiBaseUrl,
-            model: deps.config.defaultOpenAiModel,
-          },
-          error: parsed.error.issues[0]?.message ?? "輸入資料不正確",
-        }),
-        400,
-      );
-    }
-    try {
-      const { admin } = await bootstrapPlatform(deps, parsed.data);
-      const session = createSession(deps.store, admin.id, {
-        ip: c.req.header("x-forwarded-for") ?? null,
-        userAgent: c.req.header("user-agent") ?? null,
-      });
-      setSessionCookie(c, session.token, session.expiresAt, deps.config.publicUrl);
-      return c.redirect("/admin");
-    } catch (error) {
-      return c.html(
-        setupPage({
-          defaults: {
-            baseUrl: parsed.data.openaiBaseUrl,
-            model: parsed.data.openaiModel,
-          },
-          error: (error as Error).message,
-        }),
-        400,
-      );
-    }
-  });
-
   router.get("/login", (c) => {
-    if (!isBootstrapComplete(deps.store)) return c.redirect("/setup");
+    // auth 尚未綁定時還沒有登入機制，直接以系統管理員身分進入後台。
+    if (!isAuthBound(deps.store)) return c.redirect("/admin");
     const user = c.get("user");
     if (user) return c.redirect(homeFor(user.role));
     return c.html(loginPage());
   });
 
   router.post("/login", async (c) => {
+    if (!isAuthBound(deps.store)) return c.redirect("/admin");
     const body = await c.req.parseBody();
     const parsed = loginSchema.safeParse({
       email: String(body.email ?? ""),
       password: String(body.password ?? ""),
     });
     if (!parsed.success) return c.html(loginPage("請輸入有效的 Email 與密碼"), 400);
-    const user = findUserByEmail(deps.store, parsed.data.email);
-    if (!user || user.status !== "active" || !(await verifyPassword(parsed.data.password, user.password_hash))) {
-      return c.html(loginPage("Email 或密碼不正確"), 401);
+    try {
+      const { user, session } = await authLogin(deps, {
+        email: parsed.data.email,
+        password: parsed.data.password,
+        ip: c.req.header("x-forwarded-for") ?? null,
+        userAgent: c.req.header("user-agent") ?? null,
+      });
+      setSessionCookie(c, session.token, session.expiresAt, deps.config.publicUrl);
+      writeAudit(deps.store, {
+        actorType: "user",
+        actorId: user.id,
+        action: "auth.login",
+        result: "ok",
+      });
+      return c.redirect(homeFor(user.role));
+    } catch (error) {
+      const appError = error as { status?: number };
+      if (appError.status === 401) return c.html(loginPage("Email 或密碼不正確"), 401);
+      throw error;
     }
-    const session = createSession(deps.store, user.id, {
-      ip: c.req.header("x-forwarded-for") ?? null,
-      userAgent: c.req.header("user-agent") ?? null,
-    });
-    setSessionCookie(c, session.token, session.expiresAt, deps.config.publicUrl);
-    writeAudit(deps.store, {
-      actorType: "user",
-      actorId: user.id,
-      action: "auth.login",
-      result: "ok",
-    });
-    return c.redirect(homeFor(user.role));
   });
 
   router.get("/register", (c) => {
-    if (!isBootstrapComplete(deps.store)) return c.redirect("/setup");
+    if (!isAuthBound(deps.store)) return c.redirect("/admin");
     const user = c.get("user");
     if (user) return c.redirect(homeFor(user.role));
     return c.html(registerPage());
   });
 
   router.post("/register", async (c) => {
-    if (!isBootstrapComplete(deps.store)) return c.redirect("/setup");
+    if (!isAuthBound(deps.store)) return c.redirect("/admin");
     const body = await c.req.parseBody();
     const parsed = registerSchema.safeParse({
       displayName: String(body.displayName ?? ""),
@@ -142,15 +83,10 @@ export function pagesRoutes(deps: Deps) {
       return c.html(registerPage(parsed.error.issues[0]?.message ?? "輸入資料不正確"), 400);
     }
     try {
-      const passwordHash = await hashPassword(parsed.data.password);
-      const user = createUser(deps.store, {
-        ...parsed.data,
-        passwordHash,
-        role: "developer",
-      });
+      const user = await authRegister(deps, { ...parsed.data, role: "developer" });
       const workspace = createWorkspace(deps.store, user.id, parsed.data.displayName);
-      provisionWorkspaceDb(deps.config.paths, workspace.id);
-      const session = createSession(deps.store, user.id, {
+      const session = await authIssueToken(deps, {
+        userId: user.id,
         ip: c.req.header("x-forwarded-for") ?? null,
         userAgent: c.req.header("user-agent") ?? null,
       });

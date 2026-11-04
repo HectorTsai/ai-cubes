@@ -1,5 +1,5 @@
 import type { SessionUser } from "@cubeforge/shared";
-import { esc, layout, pageHeader } from "./layout";
+import { layout, pageHeader } from "./layout";
 
 export function landingPage(): string {
   return `<!doctype html>
@@ -7,15 +7,15 @@ export function landingPage(): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CubeForge · 開發者的 AI Agent 平台</title>
+  <title>Ai-Cubes · 開發者的 AI Agent 平台</title>
   <link rel="stylesheet" href="/assets/app.css" />
 </head>
 <body class="min-h-screen bg-base-200">
   <div class="mx-auto max-w-6xl px-4 py-10">
     <header class="flex items-center justify-between">
       <div class="flex items-center gap-2">
-        <span class="grid h-10 w-10 place-items-center rounded-xl bg-primary text-xl font-black text-primary-content">C</span>
-        <span class="text-xl font-semibold">CubeForge</span>
+        <span class="grid h-10 w-10 place-items-center rounded-xl bg-primary text-xl font-black text-primary-content">A</span>
+        <span class="text-xl font-semibold">Ai-Cubes</span>
       </div>
       <div class="flex gap-2">
         <a class="btn btn-ghost btn-sm" href="/login">登入</a>
@@ -30,7 +30,7 @@ export function landingPage(): string {
           把 AI Agent<br />當成積木來組裝
         </h1>
         <p class="mt-4 max-w-xl text-base text-base-content/70">
-          CubeForge 讓開發者只要註冊、取得 API Key，就能呼叫平台提供的 Agent。
+          Ai-Cubes 讓開發者只要註冊、取得 API Key，就能呼叫平台提供的 Agent。
           模型、Agent 策略、技能與資料庫都是可替換的 Cube，由管理員在後台自由選用。
         </p>
         <div class="mt-6 flex flex-wrap gap-3">
@@ -72,11 +72,11 @@ Accept: text/event-stream</pre>
     <section class="grid gap-4 pb-16 md:grid-cols-3">
       <div class="card border border-base-300 bg-base-100"><div class="card-body">
         <h3 class="font-semibold">第一道稽核</h3>
-        <p class="text-sm text-base-content/60">所有公開請求先經 Assistant 的身分、配額與內容政策檢查，通過才簽發短效 JWT。</p>
+        <p class="text-sm text-base-content/60">所有公開請求先經平台的身分、配額與內容政策檢查，通過才簽發短效 JWT。</p>
       </div></div>
       <div class="card border border-base-300 bg-base-100"><div class="card-body">
         <h3 class="font-semibold">內網執行</h3>
-        <p class="text-sm text-base-content/60">Agent 不對外開放，只接受 Assistant 的 JWT；Cube 在 Worker 中隔離執行。</p>
+        <p class="text-sm text-base-content/60">Agent 執行不對外開放，只接受平台簽發的短效 JWT；Cube 在 Worker 中隔離執行。</p>
       </div></div>
       <div class="card border border-base-300 bg-base-100"><div class="card-body">
         <h3 class="font-semibold">萬物皆 Cube</h3>
@@ -84,69 +84,11 @@ Accept: text/event-stream</pre>
       </div></div>
     </section>
     <footer class="border-t border-base-300 pt-6 text-xs text-base-content/50">
-      CubeForge · 萬物皆 Cube · Bun + Hono + Tailwind + DaisyUI + SQLite
+      Ai-Cubes · 萬物皆 Cube · Bun + Hono + Tailwind + DaisyUI + SQLite
     </footer>
   </div>
 </body>
 </html>`;
-}
-
-export function setupPage(input: {
-  defaults: { baseUrl: string; model: string };
-  error?: string;
-}): string {
-  return layout({
-    title: "初始化平台",
-    user: null,
-    content: `
-      ${pageHeader("初始化平台", "第一次啟動需要建立系統管理員，並安裝官方預設 Cube。")}
-      <div class="grid gap-5 lg:grid-cols-3">
-        <form method="post" action="/setup" class="card border border-base-300 bg-base-100 lg:col-span-2">
-          <div class="card-body gap-4">
-            <h2 class="text-lg font-semibold">1. 系統管理員</h2>
-            <label class="form-control"><span class="label-text">名稱</span>
-              <input class="input input-bordered" name="displayName" required minlength="2" maxlength="60" placeholder="Platform Admin" />
-            </label>
-            <label class="form-control"><span class="label-text">Email</span>
-              <input class="input input-bordered" type="email" name="email" required placeholder="admin@example.com" />
-            </label>
-            <label class="form-control"><span class="label-text">密碼（至少 8 碼）</span>
-              <input class="input input-bordered" type="password" name="password" required minlength="8" placeholder="••••••••" />
-            </label>
-
-            <div class="divider"></div>
-            <h2 class="text-lg font-semibold">2. 官方 AI Cube</h2>
-            <label class="form-control"><span class="label-text">OpenAI 相容 Base URL</span>
-              <input class="input input-bordered" name="openaiBaseUrl" required value="${esc(input.defaults.baseUrl)}" />
-            </label>
-            <label class="form-control"><span class="label-text">Model</span>
-              <input class="input input-bordered" name="openaiModel" required value="${esc(input.defaults.model)}" />
-            </label>
-            <label class="form-control"><span class="label-text">API Key（可留空，之後在 AI 設定補上）</span>
-              <input class="input input-bordered" type="password" name="openaiApiKey" placeholder="sk-..." />
-            </label>
-            <div class="alert alert-info text-sm">
-              <span>系統會自動安裝：db-sqlite、auth-local、agent-react、policy-basic，並建立平台綁定與預設 Skill 記錄。</span>
-            </div>
-            <button class="btn btn-primary" type="submit">完成初始化並登入</button>
-          </div>
-        </form>
-        <div class="card h-fit border border-base-300 bg-base-100">
-          <div class="card-body text-sm text-base-content/70">
-            <h3 class="font-semibold text-base-content">初始化會做什麼？</h3>
-            <ul class="list-disc space-y-2 pl-4">
-              <li>建立 System SQLite 與遷移</li>
-              <li>產生 Ed25519 JWT 金鑰與 master key</li>
-              <li>匯入並發布六個官方 Cube</li>
-              <li>建立平台插槽綁定</li>
-              <li>建立管理員 session</li>
-            </ul>
-          </div>
-        </div>
-      </div>
-    `,
-    flash: input.error ? { error: input.error } : null,
-  });
 }
 
 export function loginPage(error?: string): string {
@@ -155,7 +97,7 @@ export function loginPage(error?: string): string {
     user: null,
     content: `
       <div class="mx-auto max-w-md">
-        ${pageHeader("登入 CubeForge")}
+        ${pageHeader("登入 Ai-Cubes")}
         <form method="post" action="/login" class="card border border-base-300 bg-base-100">
           <div class="card-body gap-4">
             <label class="form-control"><span class="label-text">Email</span>
@@ -236,7 +178,7 @@ export function docsPage(user: SessionUser | null): string {
         </div>
       </div>
       <div class="mt-5 rounded-xl border border-dashed border-base-300 bg-base-100 p-5 text-sm text-base-content/60">
-        <p>每個請求都會先經過第一道稽核（Policy Cube），再由 Assistant 解析目前工作區的 Agent / AI / Skill 綁定，簽發 60 秒單次 JWT 交給內網 Agent 執行。</p>
+        <p>每個請求都會先經過第一道稽核（Policy Cube），再由平台解析目前工作區的 Agent / AI / Skill 綁定，簽發 60 秒單次 JWT 交給內部區執行。</p>
       </div>
     `,
   });

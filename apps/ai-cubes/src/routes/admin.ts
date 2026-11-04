@@ -25,7 +25,7 @@ import { AppError, Errors, skillSchema } from "@cubeforge/shared";
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { requireAdmin } from "../middleware/session";
-import { ensurePlatformInstallation } from "../services/bootstrap";
+import { ensurePlatformInstallation, isPlatformReady, slotStatuses } from "../services/bootstrap";
 import {
   adminAiPage,
   adminAuditPage,
@@ -85,17 +85,8 @@ function publishedVersionOrThrow(deps: Deps, versionId: string): CubeVersionReco
 export function adminRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
-  router.get("/admin", async (c) => {
+  router.get("/admin", (c) => {
     const user = requireAdmin(c);
-    let agentOk = false;
-    try {
-      const res = await fetch(`${deps.config.agentUrl}/healthz`, {
-        signal: AbortSignal.timeout(1200),
-      });
-      agentOk = res.ok;
-    } catch {
-      agentOk = false;
-    }
     return c.html(
       adminDashboard({
         user,
@@ -109,8 +100,8 @@ export function adminRoutes(deps: Deps) {
           runs: count(deps.store, "SELECT COUNT(*) AS n FROM sys_runs"),
         },
         runs: recentRuns(deps.store, undefined, 8),
-        agentOk,
-        agentUrl: deps.config.agentUrl,
+        slots: slotStatuses(deps.store),
+        ready: isPlatformReady(deps.store),
       }),
     );
   });

@@ -7,7 +7,6 @@ export interface Paths {
   systemDb: string;
   cubesDir: string;
   packagesDir: string;
-  workspacesDir: string;
   sharedDb: string;
   masterKeyFile: string;
   jwtPublicPem: string;
@@ -21,7 +20,6 @@ export function resolvePaths(root = process.env.CUBEFORGE_ROOT || process.cwd())
     systemDb: join(dataDir, "system.db"),
     cubesDir: join(dataDir, "cubes"),
     packagesDir: join(dataDir, "cubes", "packages"),
-    workspacesDir: join(dataDir, "workspaces"),
     sharedDb: join(dataDir, "shared.db"),
     masterKeyFile: join(dataDir, "master.key"),
     jwtPublicPem: join(dataDir, "jwt-public.pem"),
@@ -29,7 +27,7 @@ export function resolvePaths(root = process.env.CUBEFORGE_ROOT || process.cwd())
 }
 
 export function ensureDirs(paths: Paths): void {
-  for (const dir of [paths.dataDir, paths.cubesDir, paths.packagesDir, paths.workspacesDir]) {
+  for (const dir of [paths.dataDir, paths.cubesDir, paths.packagesDir]) {
     mkdirSync(dir, { recursive: true });
   }
 }

@@ -13,8 +13,8 @@
   "permissions": ["db:own", "log:write"],
   "secrets": [],
   "limits": { "timeoutMs": 30000, "maxConcurrency": 8, "memoryMb": 128 },
-  "owner": "CubeForge",
+  "owner": "Ai-Cubes",
   "license": "internal",
-  "description": "每個工作區一個獨立 SQLite 檔；平台共用資料使用 shared.db。",
+  "description": "僅供平台自用（平台共用資料 shared.db）；不提供給開發者業務資料，開發者須自備資料庫。",
   "defaultConfig": { "engine": "sqlite" }
 }

@@ -13,7 +13,7 @@
   "permissions": ["log:write"],
   "secrets": [],
   "limits": { "timeoutMs": 30000, "maxConcurrency": 16, "memoryMb": 64 },
-  "owner": "CubeForge",
+  "owner": "Ai-Cubes",
   "license": "internal",
   "description": "平台登入採本地帳密 + session；帳號資料固定存在 System SQLite。",
   "defaultConfig": { "mode": "password", "sessionTtlHours": 168 }

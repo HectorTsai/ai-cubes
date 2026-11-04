@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-@source "../../../apps/assistant/src/**/*.ts";
+@source "../../../apps/ai-cubes/src/**/*.ts";
 
 @plugin "daisyui" {
   themes: light --default, dark --prefersdark;

@@ -88,17 +88,6 @@ export const loginSchema = z
   })
   .strict();
 
-export const setupSchema = z
-  .object({
-    displayName: z.string().min(2).max(60),
-    email: z.string().email().max(200),
-    password: z.string().min(8).max(128),
-    openaiBaseUrl: z.string().url().max(500),
-    openaiModel: z.string().min(1).max(120),
-    openaiApiKey: z.string().max(500).optional().default(""),
-  })
-  .strict();
-
 export const apiKeyCreateSchema = z
   .object({
     name: z.string().min(1).max(60),

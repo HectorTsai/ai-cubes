@@ -1,7 +1,7 @@
 /**
- * Official SQLite db-cube (MVP shell).
- * The kernel provisions workspace and shared SQLite files; this cube exposes
- * a capability descriptor for future runtime data access.
+ * Official SQLite db-cube (MVP shell) — 僅供平台自用。
+ * 平台共用資料存於 shared.db；開發者業務資料採 BYO DB，
+ * 平台不提供、不託管開發者資料庫。
  */
 export default {
   async create(ctx) {
@@ -12,8 +12,8 @@ export default {
       async describe() {
         return {
           engine: "sqlite",
-          isolation: "per-workspace-file",
-          note: "資料存取由 Host 的 tenant-scoped adapter 提供。",
+          isolation: "platform-shared",
+          note: "僅供平台共用資料；開發者須自備資料庫並選用對應的 db-cube。",
         };
       },
     };

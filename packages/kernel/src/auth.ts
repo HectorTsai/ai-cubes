@@ -26,14 +26,6 @@ export interface WorkspaceRow {
   created_at: number;
 }
 
-export async function hashPassword(password: string): Promise<string> {
-  return Bun.password.hash(password, { algorithm: "argon2id", memoryCost: 65536, timeCost: 3 });
-}
-
-export async function verifyPassword(password: string, hash: string): Promise<boolean> {
-  return Bun.password.verify(password, hash);
-}
-
 export function createUser(
   store: Store,
   input: { email: string; displayName: string; passwordHash: string; role: Role },
@@ -87,10 +79,11 @@ export function createSession(
   store: Store,
   userId: string,
   meta: { ip?: string | null; userAgent?: string | null },
+  ttlMs: number = SESSION_TTL_MS,
 ): { token: string; expiresAt: number } {
   const token = randomToken(32);
   const id = newId("ses");
-  const expiresAt = Date.now() + SESSION_TTL_MS;
+  const expiresAt = Date.now() + ttlMs;
   store.run(
     `INSERT INTO sys_sessions (id, user_id, token_hash, expires_at, created_at, ip, user_agent)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,

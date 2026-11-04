@@ -5,12 +5,14 @@ import type { Deps } from "./config";
 import { sessionMiddleware } from "./middleware/session";
 import type { AppEnv } from "./middleware/session";
 import { adminRoutes } from "./routes/admin";
-import { apiRoutes } from "./routes/api";
 import { consoleRoutes } from "./routes/console";
-import { errorPage, pagesRoutes } from "./routes/pages";
+import { internalApiRoutes } from "./routes/internal-api";
+import { publicApiRoutes } from "./routes/public-api";
+import { errorPage, websiteRoutes } from "./routes/website";
 
 const cssPath = new URL("../public/app.css", import.meta.url).pathname;
 
+/** 對外 app：主網站 + 公開區 + 控制台。 */
 export function createApp(deps: Deps) {
   const app = new Hono<AppEnv>();
 
@@ -28,10 +30,10 @@ export function createApp(deps: Deps) {
     });
   });
 
-  app.route("/", pagesRoutes(deps));
+  app.route("/", websiteRoutes(deps));
   app.route("/", consoleRoutes(deps));
   app.route("/", adminRoutes(deps));
-  app.route("/", apiRoutes(deps));
+  app.route("/", publicApiRoutes(deps));
 
   app.notFound((c) => {
     if (c.req.header("accept")?.includes("text/html")) {
@@ -52,15 +54,19 @@ export function createApp(deps: Deps) {
       }
       return errorPage(error.status, error.message);
     }
-    console.error("[assistant] unhandled error", error);
+    console.error("[ai-cubes] unhandled error", error);
     if (isApi) {
-      return c.json(
-        { error: { code: "system.internal", message: "系統錯誤" } },
-        500,
-      );
+      return c.json({ error: { code: "system.internal", message: "系統錯誤" } }, 500);
     }
     return errorPage(500, "系統錯誤");
   });
 
+  return app;
+}
+
+/** 內部 app：/internal/v1/*，只綁定 127.0.0.1。 */
+export function createInternalApp(deps: Deps) {
+  const app = new Hono();
+  app.route("/", internalApiRoutes(deps));
   return app;
 }

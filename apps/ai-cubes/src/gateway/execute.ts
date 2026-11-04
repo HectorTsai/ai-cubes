@@ -15,6 +15,7 @@ import {
   writeAudit,
 } from "@cubeforge/kernel";
 import type { Deps } from "../config";
+import { handleInternalRun, INTERNAL_AUDIENCE } from "../routes/internal-api";
 import { evaluatePolicy } from "./policy";
 
 export interface ExecuteInput {
@@ -55,10 +56,6 @@ function resolveActor(deps: Deps, input: ExecuteInput): Actor {
     };
   }
   throw Errors.unauthorized();
-}
-
-function clampTimeout(value: number): number {
-  return Math.max(10_000, Math.min(value, 300_000));
 }
 
 interface StreamState {
@@ -210,7 +207,7 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
   const nowSeconds = Math.floor(Date.now() / 1000);
   const claims: EnvelopeClaims = {
     iss: deps.config.publicUrl,
-    aud: `agent:${deps.config.nodeId}`,
+    aud: INTERNAL_AUDIENCE,
     sub: workspaceId,
     jti: newId("jti"),
     iat: nowSeconds,
@@ -245,33 +242,19 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
   });
 
   const startedAt = Date.now();
-  const controller = new AbortController();
-  const timer = setTimeout(
-    () => controller.abort(),
-    clampTimeout(plan.limits.timeoutMs) + 5_000,
-  );
 
   let agentResponse: Response;
   try {
-    agentResponse = await fetch(`${deps.config.agentUrl}/internal/v1/runs`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-        accept: "text/event-stream",
-      },
-      body: JSON.stringify({
-        plan,
-        sealed: { aiApiKey: aiSecret.valueEnc },
-        input: input.request.input,
-      }),
-      signal: controller.signal,
+    agentResponse = await handleInternalRun(deps, {
+      token,
+      plan,
+      sealed: { aiApiKey: aiSecret.valueEnc },
+      input: input.request.input,
     });
   } catch (error) {
-    clearTimeout(timer);
     finishRun(deps.store, runId, {
       status: "failed",
-      errorCode: "agent.unreachable",
+      errorCode: "internal.unreachable",
       latencyMs: Date.now() - startedAt,
     });
     writeAudit(deps.store, {
@@ -287,11 +270,10 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
   }
 
   if (!agentResponse.ok || !agentResponse.body) {
-    clearTimeout(timer);
     const text = await agentResponse.text().catch(() => "");
     finishRun(deps.store, runId, {
       status: "failed",
-      errorCode: `agent.http_${agentResponse.status}`,
+      errorCode: `internal.http_${agentResponse.status}`,
       latencyMs: Date.now() - startedAt,
     });
     writeAudit(deps.store, {
@@ -303,7 +285,7 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
       result: "error",
       detail: { status: agentResponse.status, body: text.slice(0, 500), auditId },
     });
-    throw new AppError("agent.unavailable", 502, `Agent 回應 ${agentResponse.status}`);
+    throw new AppError("agent.unavailable", 502, `內部區回應 ${agentResponse.status}`);
   }
 
   const state: StreamState = {
@@ -320,7 +302,6 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
 
   if (input.request.stream === false) {
     const text = await agentResponse.text();
-    clearTimeout(timer);
     for (const frame of text.split("\n\n")) readSseFrame(frame, state);
     finalize();
     const output = text
@@ -357,6 +338,7 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
   const decoder = new TextDecoder();
   let buffer = "";
   let finalized = false;
+  let agentReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 
   const consume = (chunkText: string): void => {
     buffer += chunkText;
@@ -368,6 +350,7 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
   const stream = new ReadableStream<Uint8Array>({
     async start(streamController) {
       const reader = agentResponse.body!.getReader();
+      agentReader = reader;
       try {
         while (true) {
           const { done, value } = await reader.read();
@@ -389,7 +372,6 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
         }
         streamController.error(error);
       } finally {
-        clearTimeout(timer);
         reader.releaseLock();
       }
     },
@@ -400,8 +382,7 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
         state.errorCode = state.errorCode ?? "run.cancelled";
         finalize();
       }
-      clearTimeout(timer);
-      controller.abort();
+      agentReader?.cancel().catch(() => {});
     },
   });
 
