@@ -1,15 +1,17 @@
 /**
  * Official ReAct agent cube (MVP).
  * ctx.ai is the host-wired AI cube instance.
- * ctx.skill contains the selected SKILL.md content.
+ * ctx.skills contains enabled skill records selected by the Assistant.
  */
 export default {
   async create(ctx) {
     return {
       async *run(input) {
         const messages = [];
-        if (ctx.skill && ctx.skill.content) {
-          messages.push({ role: "system", content: ctx.skill.content });
+        for (const skill of ctx.skills || []) {
+          if (skill && skill.content) {
+            messages.push({ role: "system", content: skill.content });
+          }
         }
         for (const message of input.messages || []) {
           messages.push({ role: message.role, content: message.content });

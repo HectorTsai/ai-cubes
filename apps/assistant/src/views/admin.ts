@@ -1,4 +1,10 @@
-import type { AuditRow, BindingRow, InstallationView, RecentRun } from "@cubeforge/kernel";
+import type {
+  AuditRow,
+  BindingRow,
+  InstallationView,
+  RecentRun,
+  SkillRecord,
+} from "@cubeforge/kernel";
 import type { CubeVersionRecord, SessionUser } from "@cubeforge/shared";
 import { badge, esc, layout, pageHeader, statCard, table } from "./layout";
 
@@ -8,7 +14,6 @@ const typeNames: Record<string, string> = {
   "db-cube": "Database",
   "auth-cube": "Auth",
   "policy-cube": "Policy",
-  "skill-cube": "Skill",
   "tool-cube": "Tool",
 };
 
@@ -18,7 +23,6 @@ const slotNames: Record<string, string> = {
   db: "Database Cube",
   auth: "App Auth Cube",
   policy: "Policy Cube",
-  skill: "Skill",
 };
 
 export function adminDashboard(input: {
@@ -174,7 +178,7 @@ export function adminCubesPage(input: {
             <p class="text-xs text-base-content/60">上傳 zip，系統會檢查 manifest、entry、路徑與壓縮比，通過後立即發布。</p>
             <input class="file-input file-input-bordered file-input-sm" type="file" name="package" accept=".zip" required />
             <button class="btn btn-primary btn-sm" type="submit">驗證並發布</button>
-            <p class="text-xs text-base-content/50">格式：cube.json + config.schema.json + dist/index.js（skill-cube 另含 SKILL.md）</p>
+            <p class="text-xs text-base-content/50">格式：cube.json + config.schema.json + dist/index.js</p>
           </div>
         </form>
         <div class="lg:col-span-2">
@@ -193,14 +197,13 @@ export function adminBindingsPage(input: {
   platform: { slot: string; installation: InstallationView | null; locked: boolean }[];
 }): string {
   const { user, versions, installations, platform } = input;
-  const slots = ["ai", "agent", "db", "auth", "policy", "skill"];
+  const slots = ["ai", "agent", "db", "auth", "policy"];
   const typeForSlot: Record<string, string> = {
     ai: "ai-cube",
     agent: "agent-cube",
     db: "db-cube",
     auth: "auth-cube",
     policy: "policy-cube",
-    skill: "skill-cube",
   };
   const cards = slots
     .map((slot) => {
@@ -338,3 +341,112 @@ export function adminAuditPage(input: { user: SessionUser; logs: AuditRow[] }): 
     `,
   });
 }
+
+export function adminSkillsPage(input: {
+  user: SessionUser;
+  skills: SkillRecord[];
+  error?: string | null;
+  ok?: string | null;
+}): string {
+  const { user, skills, error, ok } = input;
+  const rows = skills.map(
+    (skill) => `<tr>
+      <td>
+        <div class="font-medium">${esc(skill.name)}</div>
+        <div class="font-mono text-xs text-base-content/50">${esc(skill.slug)}</div>
+      </td>
+      <td class="max-w-xs text-xs text-base-content/60">${esc(skill.description || "—")}</td>
+      <td>${badge(skill.enabled ? "啟用" : "停用", skill.enabled ? "success" : "neutral")}</td>
+      <td class="whitespace-nowrap text-xs text-base-content/60">${esc(new Date(skill.updatedAt).toLocaleString("zh-TW"))}</td>
+      <td class="text-right">
+        <div class="flex justify-end gap-2">
+          <a class="btn btn-ghost btn-xs" href="/admin/skills/${esc(skill.id)}">編輯</a>
+          <form method="post" action="/admin/skills/${esc(skill.id)}/toggle">
+            <button class="btn btn-ghost btn-xs" type="submit">${skill.enabled ? "停用" : "啟用"}</button>
+          </form>
+        </div>
+      </td>
+    </tr>`,
+  );
+  return layout({
+    title: "Skills",
+    user,
+    active: "/admin/skills",
+    content: `
+      ${pageHeader("Skills", "Skill 是存在系統資料庫的紀錄，不是 Cube；Assistant 會把啟用中的 skill 內容放入執行計畫。")}
+      ${error ? `<div class="alert alert-error mb-4"><span>${esc(error)}</span></div>` : ""}
+      ${ok ? `<div class="alert alert-success mb-4"><span>${esc(ok)}</span></div>` : ""}
+      <div class="grid gap-5 lg:grid-cols-3">
+        <form method="post" action="/admin/skills" class="card h-fit border border-base-300 bg-base-100">
+          <div class="card-body gap-3">
+            <h2 class="font-semibold">新增 Skill</h2>
+            <label class="form-control"><span class="label-text">名稱</span>
+              <input class="input input-bordered input-sm" name="name" required maxlength="80" />
+            </label>
+            <label class="form-control"><span class="label-text">Slug</span>
+              <input class="input input-bordered input-sm font-mono" name="slug" required pattern="[a-z0-9][a-z0-9-]{1,40}" placeholder="general" />
+            </label>
+            <label class="form-control"><span class="label-text">說明</span>
+              <input class="input input-bordered input-sm" name="description" maxlength="500" />
+            </label>
+            <label class="form-control"><span class="label-text">Skill 內容（Markdown）</span>
+              <textarea class="textarea textarea-bordered font-mono text-xs" name="content" rows="10" required maxlength="40000"></textarea>
+            </label>
+            <label class="label cursor-pointer justify-start gap-2">
+              <input class="checkbox checkbox-sm" type="checkbox" name="enabled" value="1" checked />
+              <span class="label-text text-xs">建立後立即啟用</span>
+            </label>
+            <button class="btn btn-primary btn-sm" type="submit">新增</button>
+          </div>
+        </form>
+        <div class="lg:col-span-2">
+          ${table(["Skill", "說明", "狀態", "更新時間", ""], rows, "尚未建立任何 skill。")}
+        </div>
+      </div>
+    `,
+  });
+}
+
+export function adminSkillEditPage(input: {
+  user: SessionUser;
+  skill: SkillRecord;
+  error?: string | null;
+}): string {
+  const { user, skill, error } = input;
+  return layout({
+    title: `編輯 ${skill.name}`,
+    user,
+    active: "/admin/skills",
+    content: `
+      ${pageHeader("編輯 Skill", "修改後會立即影響下一次執行。")}
+      ${error ? `<div class="alert alert-error mb-4"><span>${esc(error)}</span></div>` : ""}
+      <form method="post" action="/admin/skills/${esc(skill.id)}" class="card max-w-3xl border border-base-300 bg-base-100">
+        <div class="card-body gap-3">
+          <div class="grid gap-3 md:grid-cols-2">
+            <label class="form-control"><span class="label-text">名稱</span>
+              <input class="input input-bordered" name="name" required maxlength="80" value="${esc(skill.name)}" />
+            </label>
+            <label class="form-control"><span class="label-text">Slug</span>
+              <input class="input input-bordered font-mono" name="slug" required pattern="[a-z0-9][a-z0-9-]{1,40}" value="${esc(skill.slug)}" />
+            </label>
+          </div>
+          <label class="form-control"><span class="label-text">說明</span>
+            <input class="input input-bordered" name="description" maxlength="500" value="${esc(skill.description)}" />
+          </label>
+          <label class="form-control"><span class="label-text">Skill 內容（Markdown）</span>
+            <textarea class="textarea textarea-bordered font-mono text-sm" name="content" rows="16" required maxlength="40000">${esc(skill.content)}</textarea>
+          </label>
+          <label class="label cursor-pointer justify-start gap-2">
+            <input class="checkbox checkbox-sm" type="checkbox" name="enabled" value="1" ${skill.enabled ? "checked" : ""} />
+            <span class="label-text text-xs">啟用</span>
+          </label>
+          <div class="flex gap-2">
+            <button class="btn btn-primary btn-sm" type="submit">儲存</button>
+            <a class="btn btn-ghost btn-sm" href="/admin/skills">返回</a>
+          </div>
+        </div>
+      </form>
+    `,
+  });
+}
+

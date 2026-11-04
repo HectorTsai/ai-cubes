@@ -8,6 +8,7 @@ import {
   listCubeVersions,
   markBootstrapComplete,
   provisionSharedDb,
+  seedDefaultSkill,
   seedSharedData,
   setBinding,
   upsertInstallationSecret,
@@ -24,7 +25,6 @@ const SLOT_BY_TYPE: Record<string, string> = {
   "db-cube": "db",
   "auth-cube": "auth",
   "policy-cube": "policy",
-  "skill-cube": "skill",
 };
 
 const OFFICIAL_ORDER = [
@@ -33,7 +33,6 @@ const OFFICIAL_ORDER = [
   "official.ai.openai-compatible",
   "official.agent.react",
   "official.policy.basic",
-  "official.skill.general",
 ];
 
 export function findPublishedVersion(store: Store, cubeId: string): CubeVersionRecord | null {
@@ -87,6 +86,7 @@ export async function bootstrapPlatform(deps: Deps, input: BootstrapInput) {
 
   provisionSharedDb(config.paths);
   seedSharedData(config.paths);
+  seedDefaultSkill(store, admin.id);
 
   const seeded = seedOfficialCubes(store, config.paths, config.paths.root);
 

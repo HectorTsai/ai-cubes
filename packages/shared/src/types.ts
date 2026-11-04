@@ -4,12 +4,11 @@ export type CubeType =
   | "db-cube"
   | "ai-cube"
   | "agent-cube"
-  | "skill-cube"
   | "auth-cube"
   | "policy-cube"
   | "tool-cube";
 
-export type Slot = "ai" | "agent" | "db" | "auth" | "policy" | "skill";
+export type Slot = "ai" | "agent" | "db" | "auth" | "policy";
 
 export interface CubeCapability {
   capability: string;
@@ -61,11 +60,11 @@ export interface CubePlanRef {
   config: Record<string, unknown>;
 }
 
+/** A skill is a platform-level DB record, not a cube. */
 export interface SkillPlan {
   id: string;
-  version: string;
-  checksum: string;
-  title: string;
+  slug: string;
+  name: string;
   content: string;
 }
 
@@ -75,7 +74,7 @@ export interface ExecutionPlan {
   agent: CubePlanRef;
   ai: CubePlanRef;
   policy: CubePlanRef;
-  skill: SkillPlan;
+  skills: SkillPlan[];
   limits: {
     maxSteps: number;
     maxTokens: number;

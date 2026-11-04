@@ -126,7 +126,7 @@ export function setupPage(input: {
               <input class="input input-bordered" type="password" name="openaiApiKey" placeholder="sk-..." />
             </label>
             <div class="alert alert-info text-sm">
-              <span>系統會自動安裝：db-sqlite、auth-local、agent-react、skill-general、policy-basic，並建立平台綁定。</span>
+              <span>系統會自動安裝：db-sqlite、auth-local、agent-react、policy-basic，並建立平台綁定與預設 Skill 記錄。</span>
             </div>
             <button class="btn btn-primary" type="submit">完成初始化並登入</button>
           </div>

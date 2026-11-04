@@ -163,11 +163,15 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
       deps.store,
       workspaceId,
       newId("run"),
-      deps.config.paths.cubesDir,
       policy.decision,
+      input.request.skill,
     );
   } catch (error) {
-    throw new AppError("platform.not_ready", 503, (error as Error).message);
+    const message = (error as Error).message;
+    if (message.startsWith("skill unavailable")) {
+      throw Errors.badRequest("指定的 skill 不存在或未啟用");
+    }
+    throw new AppError("platform.not_ready", 503, message);
   }
 
   const aiInstallation = resolveSlot(deps.store, workspaceId, "ai");

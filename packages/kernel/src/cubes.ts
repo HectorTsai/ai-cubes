@@ -1,7 +1,6 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { CubeManifest, CubeType, CubeVersionRecord, ExecutionPlan } from "@cubeforge/shared";
 import type { Store } from "./db";
+import { listEnabledSkills } from "./skills";
 
 export interface VersionRow {
   id: string;
@@ -282,25 +281,22 @@ export function resolveExecutionPlan(
   store: Store,
   workspaceId: string,
   runId: string,
-  cubesDir: string,
   policyDecision: "allow" | "rewrite" | "deny" = "allow",
+  skillSlug?: string,
 ): ExecutionPlan {
   const agent = resolveSlot(store, workspaceId, "agent");
   const ai = resolveSlot(store, workspaceId, "ai");
   const policy = resolveSlot(store, workspaceId, "policy");
-  const skill = resolveSlot(store, workspaceId, "skill");
   if (!agent || agent.status !== "active") throw new Error("agent cube unavailable");
   if (!ai || ai.status !== "active") throw new Error("ai cube unavailable");
   if (!policy) throw new Error("policy cube unavailable");
-  if (!skill) throw new Error("skill cube unavailable");
 
-  const skillDir = join(cubesDir, skill.version.cubeId, skill.version.version);
-  const skillMdPath = join(skillDir, "SKILL.md");
-  let skillContent = "";
-  try {
-    skillContent = readFileSync(skillMdPath, "utf8");
-  } catch {
-    skillContent = `# ${skill.version.name}\n\nYou are a helpful assistant.`;
+  const enabledSkills = listEnabledSkills(store);
+  const selectedSkills = skillSlug
+    ? enabledSkills.filter((skill) => skill.slug === skillSlug)
+    : enabledSkills;
+  if (skillSlug && selectedSkills.length === 0) {
+    throw new Error(`skill unavailable: ${skillSlug}`);
   }
 
   const agentEntry = agent.version.manifest.entry ?? null;
@@ -334,13 +330,12 @@ export function resolveExecutionPlan(
       entry: policyEntry,
       config: { ...(policy.version.manifest.defaultConfig ?? {}), ...policy.config },
     },
-    skill: {
-      id: skill.version.cubeId,
-      version: skill.version.version,
-      checksum: skill.version.checksum,
-      title: skill.version.name,
-      content: skillContent,
-    },
+    skills: selectedSkills.map((skill) => ({
+      id: skill.id,
+      slug: skill.slug,
+      name: skill.name,
+      content: skill.content,
+    })),
     limits: {
       maxSteps: 8,
       maxTokens: Number(ai.config.maxTokens ?? 8192),

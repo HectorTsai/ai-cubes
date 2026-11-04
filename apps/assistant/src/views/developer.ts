@@ -3,6 +3,7 @@ import type {
   ApiKeyView,
   InstallationView,
   RecentRun,
+  SkillRecord,
   UsageSummary,
 } from "@cubeforge/kernel";
 import { badge, esc, layout, pageHeader, statCard, table } from "./layout";
@@ -13,7 +14,6 @@ const slotNames: Record<string, string> = {
   db: "Database Cube",
   auth: "App Auth Cube",
   policy: "Policy Cube",
-  skill: "Skill",
 };
 
 const typeNames: Record<string, string> = {
@@ -22,7 +22,6 @@ const typeNames: Record<string, string> = {
   "db-cube": "Database",
   "auth-cube": "Auth",
   "policy-cube": "Policy",
-  "skill-cube": "Skill",
   "tool-cube": "Tool",
 };
 
@@ -30,9 +29,10 @@ export function developerDashboard(input: {
   user: SessionUser;
   summary: UsageSummary;
   runs: RecentRun[];
-  plan: { agent: InstallationView | null; ai: InstallationView | null; skill: InstallationView | null };
+  plan: { agent: InstallationView | null; ai: InstallationView | null };
+  skills: SkillRecord[];
 }): string {
-  const { user, summary, runs, plan } = input;
+  const { user, summary, runs, plan, skills } = input;
   const runRows = runs.slice(0, 6).map(
     (run) => `<tr>
       <td class="font-mono text-xs">${esc(run.id)}</td>
@@ -64,18 +64,33 @@ export function developerDashboard(input: {
             </div>
             <div class="mt-3 grid gap-3 sm:grid-cols-3">
               ${[
-                ["Agent", plan.agent],
-                ["AI", plan.ai],
-                ["Skill", plan.skill],
+                {
+                  label: "Agent",
+                  value: plan.agent ? plan.agent.version.name : "未綁定",
+                  note: plan.agent
+                    ? `${plan.agent.version.cubeId}@${plan.agent.version.version}`
+                    : "請設定綁定",
+                },
+                {
+                  label: "AI",
+                  value: plan.ai ? plan.ai.version.name : "未綁定",
+                  note: plan.ai
+                    ? `${plan.ai.version.cubeId}@${plan.ai.version.version}`
+                    : "請設定綁定",
+                },
+                {
+                  label: "Skills",
+                  value: skills.length ? `${skills.length} 個啟用` : "未啟用",
+                  note: skills.length ? skills.map((skill) => skill.name).join("、") : "由平台管理",
+                },
               ]
-                .map(([label, inst]) => {
-                  const installation = inst as InstallationView | null;
-                  return `<div class="rounded-xl border border-base-300 p-4">
-                    <div class="text-xs text-base-content/50">${esc(label)}</div>
-                    <div class="mt-1 font-medium">${installation ? esc(installation.version.name) : "未綁定"}</div>
-                    <div class="mt-1 text-xs text-base-content/50">${installation ? `${esc(installation.version.cubeId)}@${esc(installation.version.version)}` : "請設定綁定"}</div>
-                  </div>`;
-                })
+                .map(
+                  (item) => `<div class="rounded-xl border border-base-300 p-4">
+                    <div class="text-xs text-base-content/50">${esc(item.label)}</div>
+                    <div class="mt-1 font-medium">${esc(item.value)}</div>
+                    <div class="mt-1 text-xs text-base-content/50">${esc(item.note)}</div>
+                  </div>`,
+                )
                 .join("")}
             </div>
           </div>

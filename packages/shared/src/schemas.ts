@@ -5,7 +5,6 @@ const CUBE_TYPES: CubeType[] = [
   "db-cube",
   "ai-cube",
   "agent-cube",
-  "skill-cube",
   "auth-cube",
   "policy-cube",
   "tool-cube",
@@ -136,10 +135,20 @@ export type RunRequest = z.infer<typeof runRequestSchema>;
 
 export const workspaceBindingSchema = z
   .object({
-    slot: z.enum(["ai", "agent", "db", "auth", "policy", "skill"]),
+    slot: z.enum(["ai", "agent", "db", "auth", "policy"]),
     versionId: z.string().min(1).max(80),
     config: z.string().max(4000).optional().default("{}"),
   })
   .strict();
 
 export const platformBindingSchema = workspaceBindingSchema;
+
+export const skillSchema = z
+  .object({
+    slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,40}$/, "slug 只能使用小寫英數字與連字號"),
+    name: z.string().min(1).max(80),
+    description: z.string().max(500).default(""),
+    content: z.string().min(1).max(40000),
+    enabled: z.boolean().default(true),
+  })
+  .strict();

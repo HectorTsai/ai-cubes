@@ -7,6 +7,7 @@ import {
   getWorkspaceBinding,
   listApiKeys,
   listCubeVersions,
+  listEnabledSkills,
   listInstallations,
   recentRuns,
   resolveSlot,
@@ -42,7 +43,6 @@ const SLOT_TYPES: Record<string, CubeType> = {
   db: "db-cube",
   auth: "auth-cube",
   policy: "policy-cube",
-  skill: "skill-cube",
 };
 
 function parseConfig(value: unknown): Record<string, unknown> {
@@ -90,8 +90,8 @@ export function consoleRoutes(deps: Deps) {
         plan: {
           agent: resolveSlot(deps.store, user.workspaceId, "agent"),
           ai: resolveSlot(deps.store, user.workspaceId, "ai"),
-          skill: resolveSlot(deps.store, user.workspaceId, "skill"),
         },
+        skills: listEnabledSkills(deps.store),
       }),
     );
   });

@@ -241,7 +241,12 @@ app.post("/internal/v1/runs", async (c) => {
             config: plan.ai.config,
             secrets: { OPENAI_API_KEY: aiApiKey },
           },
-          skill: { title: plan.skill.title, content: plan.skill.content },
+          skills: plan.skills.map((skill) => ({
+            id: skill.id,
+            slug: skill.slug,
+            name: skill.name,
+            content: skill.content,
+          })),
           input: body.input,
           limits: plan.limits,
         },

@@ -98,12 +98,6 @@ export function installCubeFromZip(
   if (manifest.configSchema && !entries[manifest.configSchema]) {
     throw new AppError("cube.missing_schema", 400, "configSchema 不存在");
   }
-  if (manifest.type === "skill-cube" && !entries["SKILL.md"]) {
-    throw new AppError("cube.missing_skill", 400, "skill-cube 必須包含 SKILL.md");
-  }
-  if (manifest.type !== "skill-cube" && !manifest.entry) {
-    throw new AppError("cube.missing_entry", 400, "cube 必須包含可執行 entry");
-  }
 
   const existing = getCubeVersionByRef(store, manifest.id, manifest.version);
   if (existing) {
@@ -205,6 +199,7 @@ export function seedOfficialCubes(
   for (const dirName of readdirSync(officialRoot)) {
     const dir = join(officialRoot, dirName);
     if (!statSync(dir).isDirectory()) continue;
+    if (!existsSync(join(dir, "cube.json"))) continue;
     const manifest = readManifestFromDir(dir);
     const existing = getCubeVersionByRef(store, manifest.id, manifest.version);
     if (existing) {

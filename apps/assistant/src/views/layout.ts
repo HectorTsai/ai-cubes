@@ -45,6 +45,7 @@ function navigation(user: SessionUser | null, active: string): string {
         ${navLink("/admin", "總覽", active)}
         ${navLink("/admin/users", "使用者", active)}
         ${navLink("/admin/cubes", "Cube 資源庫", active)}
+        ${navLink("/admin/skills", "Skills", active)}
         ${navLink("/admin/bindings", "平台綁定", active)}
         ${navLink("/admin/ai", "AI 設定", active)}
         ${navLink("/admin/audit", "稽核", active)}

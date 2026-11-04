@@ -12,7 +12,7 @@ export interface WorkerBundle {
   tenantId: string;
   agent: CubeRuntimeSpec;
   ai: CubeRuntimeSpec;
-  skill: { title: string; content: string };
+  skills: { id: string; slug: string; name: string; content: string }[];
   input: { messages: { role: string; content: string }[] };
   limits: { maxTokens: number; timeoutMs: number; maxSteps: number };
 }
@@ -81,7 +81,7 @@ async function run(bundle: WorkerBundle): Promise<void> {
   const agentCtx = {
     id: bundle.agent.id,
     config: bundle.agent.config,
-    skill: bundle.skill,
+    skills: bundle.skills ?? [],
     ai,
     log: makeLogger(bundle.agent.id),
     tenantId: bundle.tenantId,

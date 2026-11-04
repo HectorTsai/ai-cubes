@@ -1,22 +1,27 @@
 import { Hono } from "hono";
 import {
+  createSkill,
   encryptSecret,
   getCubeVersion,
   getInstallation,
   getInstallationSecret,
   getPlatformBinding,
+  getSkill,
   listAudit,
   listCubeVersions,
   listInstallations,
+  listSkills,
   recentRuns,
   setBinding,
+  setSkillEnabled,
+  updateSkill,
   upsertInstallationSecret,
   writeAudit,
 } from "@cubeforge/kernel";
 import { installCubeFromZip } from "@cubeforge/cube-loader";
 import type { BindingRow } from "@cubeforge/kernel";
 import type { CubeVersionRecord } from "@cubeforge/shared";
-import { AppError, Errors } from "@cubeforge/shared";
+import { AppError, Errors, skillSchema } from "@cubeforge/shared";
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { requireAdmin } from "../middleware/session";
@@ -27,6 +32,8 @@ import {
   adminBindingsPage,
   adminCubesPage,
   adminDashboard,
+  adminSkillEditPage,
+  adminSkillsPage,
   adminUsersPage,
 } from "../views/admin";
 
@@ -36,7 +43,6 @@ const SLOT_TYPES: Record<string, string> = {
   db: "db-cube",
   auth: "auth-cube",
   policy: "policy-cube",
-  skill: "skill-cube",
 };
 
 function count(store: Deps["store"], sql: string, ...params: unknown[]): number {
@@ -54,6 +60,20 @@ function readConfig(value: unknown): Record<string, unknown> {
     // ignore
   }
   throw new AppError("binding.invalid_config", 400, "Cube 設定必須是合法 JSON 物件");
+}
+
+function skillFromBody(body: Record<string, string | File>) {
+  const parsed = skillSchema.safeParse({
+    slug: String(body.slug ?? "").trim(),
+    name: String(body.name ?? "").trim(),
+    description: String(body.description ?? "").trim(),
+    content: String(body.content ?? ""),
+    enabled: body.enabled === "1",
+  });
+  if (!parsed.success) {
+    throw Errors.badRequest(parsed.error.issues[0]?.message ?? "Skill 資料不正確");
+  }
+  return parsed.data;
 }
 
 function publishedVersionOrThrow(deps: Deps, versionId: string): CubeVersionRecord {
@@ -319,6 +339,85 @@ export function adminRoutes(deps: Deps) {
       detail: { baseUrl: config.baseUrl, model: config.model, secretUpdated: Boolean(apiKey) },
     });
     return c.redirect(`/admin/ai?ok=${encodeURIComponent("AI 設定已更新")}`);
+  });
+
+  router.get("/admin/skills", (c) => {
+    const user = requireAdmin(c);
+    return c.html(
+      adminSkillsPage({
+        user,
+        skills: listSkills(deps.store),
+        ok: c.req.query("ok") ?? null,
+        error: c.req.query("error") ?? null,
+      }),
+    );
+  });
+
+  router.post("/admin/skills", async (c) => {
+    const user = requireAdmin(c);
+    const body = (await c.req.parseBody()) as Record<string, string | File>;
+    let skill;
+    try {
+      skill = createSkill(deps.store, skillFromBody(body), user.id);
+    } catch (error) {
+      return c.redirect(`/admin/skills?error=${encodeURIComponent((error as Error).message)}`);
+    }
+    writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "skill.create",
+      resource: skill.slug,
+      result: "ok",
+      detail: { enabled: skill.enabled },
+    });
+    return c.redirect(`/admin/skills?ok=${encodeURIComponent(`已新增 ${skill.name}`)}`);
+  });
+
+  router.get("/admin/skills/:id", (c) => {
+    const user = requireAdmin(c);
+    const skill = getSkill(deps.store, c.req.param("id"));
+    if (!skill) throw Errors.notFound("Skill 不存在");
+    return c.html(adminSkillEditPage({ user, skill }));
+  });
+
+  router.post("/admin/skills/:id", async (c) => {
+    const user = requireAdmin(c);
+    const skill = getSkill(deps.store, c.req.param("id"));
+    if (!skill) throw Errors.notFound("Skill 不存在");
+    const body = (await c.req.parseBody()) as Record<string, string | File>;
+    try {
+      const updated = updateSkill(deps.store, skill.id, skillFromBody(body));
+      writeAudit(deps.store, {
+        actorType: "user",
+        actorId: user.id,
+        action: "skill.update",
+        resource: updated.slug,
+        result: "ok",
+        detail: { enabled: updated.enabled },
+      });
+      return c.redirect(`/admin/skills?ok=${encodeURIComponent(`已更新 ${updated.name}`)}`);
+    } catch (error) {
+      return c.html(
+        adminSkillEditPage({ user, skill, error: (error as Error).message }),
+        400,
+      );
+    }
+  });
+
+  router.post("/admin/skills/:id/toggle", (c) => {
+    const user = requireAdmin(c);
+    const skill = getSkill(deps.store, c.req.param("id"));
+    if (!skill) throw Errors.notFound("Skill 不存在");
+    setSkillEnabled(deps.store, skill.id, !skill.enabled);
+    writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "skill.toggle",
+      resource: skill.slug,
+      result: "ok",
+      detail: { enabled: !skill.enabled },
+    });
+    return c.redirect("/admin/skills");
   });
 
   router.get("/admin/audit", (c) => {
