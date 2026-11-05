@@ -1,0 +1,11 @@
+{
+  "name": "@lingua/app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "LinguaLoop —— 多语种沉浸式在线学习平台",
+  "scripts": {
+    "dev": "bun --hot src/index.ts",
+    "start": "bun run src/index.ts"
+  }
+}
