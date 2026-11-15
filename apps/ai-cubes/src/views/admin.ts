@@ -1,29 +1,35 @@
 import type {
   AuditRow,
   BindingRow,
+  CubeHealthRow,
+  ErrorCodeRow,
   InstallationView,
   RecentRun,
   SkillRecord,
-} from "@cubeforge/kernel";
-import type { CubeVersionRecord, SessionUser } from "@cubeforge/shared";
+} from "@aicubes/kernel";
+import type { CubeVersionRecord, MarketplaceCubeEntry, SessionUser } from "@aicubes/shared";
 import type { SlotStatus } from "../services/bootstrap";
-import { badge, esc, layout, pageHeader, statCard, table } from "./layout";
+import { badge, esc, flashBlock, layout, pageHeader, statCard, table } from "./layout";
 
 const typeNames: Record<string, string> = {
+  "marketplace-cube": "Marketplace",
   "ai-cube": "AI",
   "agent-cube": "Agent",
-  "db-cube": "Database",
-  "auth-cube": "Auth",
   "policy-cube": "Policy",
+  "db-cube": "Database",
+  "store-cube": "Store",
+  "auth-cube": "Auth",
   "tool-cube": "Tool",
 };
 
 const slotNames: Record<string, string> = {
+  marketplace: "Marketplace Cube",
   ai: "AI Cube",
   agent: "Agent Cube",
-  db: "Database Cube",
-  auth: "App Auth Cube",
   policy: "Policy Cube",
+  db: "Database Cube",
+  store: "Store Cube",
+  auth: "App Auth Cube",
 };
 
 export function adminDashboard(input: {
@@ -32,8 +38,10 @@ export function adminDashboard(input: {
   runs: RecentRun[];
   slots: SlotStatus[];
   ready: boolean;
+  health: CubeHealthRow[];
+  errors: ErrorCodeRow[];
 }): string {
-  const { user, stats, runs, slots, ready } = input;
+  const { user, stats, runs, slots, ready, health, errors } = input;
   const boundCount = slots.filter((slot) => slot.bound).length;
   return layout({
     title: "平台總覽",
@@ -84,12 +92,53 @@ export function adminDashboard(input: {
                 )
                 .join("")}
             </ul>
-            <p class="mt-3 text-xs text-base-content/50">五個插槽都綁定後，平台才算正式就緒。</p>
+            <p class="mt-3 text-xs text-base-content/50">七個插槽都綁定後，平台才算正式就緒。</p>
             ${
               ready
                 ? ""
                 : `<a class="btn btn-primary btn-sm mt-3" href="/admin/bindings">前往綁定</a>`
             }
+          </div>
+        </div>
+      </div>
+      <div class="card mt-5 border border-base-300 bg-base-100">
+        <div class="card-body">
+          <h2 class="font-semibold">系統健康度</h2>
+          <p class="text-xs text-base-content/50">匿名統計：僅彙總各 Cube 的成功 / 錯誤次數，不含訊息內容。</p>
+          <div class="mt-3 grid gap-5 lg:grid-cols-2">
+            <div>
+              ${table(
+                ["Cube", "角色", "執行", "成功", "失敗", "成功率"],
+                health.map(
+                  (row) => `<tr>
+                    <td class="font-mono text-xs">${esc(row.cube)}</td>
+                    <td>${badge(row.role === "agent" ? "Agent" : "AI", "neutral")}</td>
+                    <td>${row.total}</td>
+                    <td class="text-success">${row.ok}</td>
+                    <td class="${row.failed > 0 ? "text-error" : ""}">${row.failed}</td>
+                    <td>${row.total > 0 ? Math.round((row.ok / row.total) * 100) : 0}%</td>
+                  </tr>`,
+                ),
+                "還沒有執行紀錄。",
+              )}
+            </div>
+            <div>
+              <h3 class="text-sm font-medium">錯誤碼分布</h3>
+              ${
+                errors.length === 0
+                  ? `<p class="mt-2 text-xs text-base-content/50">目前沒有錯誤。</p>`
+                  : `<ul class="mt-2 space-y-2">
+                      ${errors
+                        .map(
+                          (row) => `<li class="flex items-center justify-between">
+                            <span class="font-mono text-xs">${esc(row.error_code)}</span>
+                            <span class="text-sm">${row.n}</span>
+                          </li>`,
+                        )
+                        .join("")}
+                    </ul>`
+              }
+            </div>
           </div>
         </div>
       </div>
@@ -152,12 +201,14 @@ export function adminCubesPage(input: {
   user: SessionUser;
   versions: CubeVersionRecord[];
   installed: InstallationView[];
+  boundVersionIds?: string[];
   error?: string | null;
   ok?: string | null;
 }): string {
-  const { user, versions, installed, error, ok } = input;
+  const { user, versions, installed, boundVersionIds = [], error, ok } = input;
   const rows = versions.map((version) => {
     const active = installed.some((inst) => inst.cubeVersionId === version.id);
+    const bound = boundVersionIds.includes(version.id);
     return `<tr>
       <td>
         <div class="font-medium">${esc(version.name)}</div>
@@ -175,6 +226,14 @@ export function adminCubesPage(input: {
             ${version.status === "published" ? "安全下架" : "重新發布"}
           </button>
         </form>
+        ${
+          bound
+            ? `<button class="btn btn-ghost btn-xs text-base-content/40" type="button" disabled title="正被綁定使用，請先解除綁定">刪除</button>`
+            : `<form method="post" action="/admin/cubes/${esc(version.id)}/delete" class="inline"
+                 onsubmit="return confirm('刪除 ${esc(version.cubeId)}@${esc(version.version)}？此動作無法復原。')">
+                 <button class="btn btn-ghost btn-xs text-error" type="submit">刪除</button>
+               </form>`
+        }
       </td>
     </tr>`;
   });
@@ -184,8 +243,7 @@ export function adminCubesPage(input: {
     active: "/admin/cubes",
     content: `
       ${pageHeader("Cube 資源庫", "初期僅匯入平台自製的第一方 Cube。")}
-      ${error ? `<div class="alert alert-error mb-4"><span>${esc(error)}</span></div>` : ""}
-      ${ok ? `<div class="alert alert-success mb-4"><span>${esc(ok)}</span></div>` : ""}
+      ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined })}
       <div class="grid gap-5 lg:grid-cols-3">
         <form method="post" action="/admin/cubes/upload" enctype="multipart/form-data" class="card h-fit border border-base-300 bg-base-100">
           <div class="card-body gap-3">
@@ -204,22 +262,81 @@ export function adminCubesPage(input: {
   });
 }
 
+export function adminMarketplacePage(input: {
+  user: SessionUser;
+  available: boolean;
+  entries: MarketplaceCubeEntry[];
+  installedRefs: string[];
+  ok?: string | null;
+  error?: string | null;
+}): string {
+  const { user, available, entries, installedRefs, ok, error } = input;
+  const rows = entries.map((entry) => {
+    const ref = `${entry.id}@${entry.version}`;
+    const installed = installedRefs.includes(ref);
+    return `<tr>
+      <td>
+        <div class="font-medium">${esc(entry.name)}</div>
+        <div class="font-mono text-xs text-base-content/50">${esc(entry.id)}</div>
+      </td>
+      <td>${badge(typeNames[entry.type] ?? entry.type, "neutral")}</td>
+      <td class="font-mono text-xs">${esc(entry.version)}</td>
+      <td class="text-xs text-base-content/60">${esc(entry.description ?? "—")}</td>
+      <td class="text-right">
+        ${
+          installed
+            ? badge("已安裝", "success")
+            : `<form method="post" action="/admin/marketplace/${encodeURIComponent(entry.id)}/download" class="inline">
+                 <input type="hidden" name="version" value="${esc(entry.version)}" />
+                 <button class="btn btn-primary btn-xs" type="submit">下載並安裝</button>
+               </form>`
+        }
+      </td>
+    </tr>`;
+  });
+  return layout({
+    title: "市集",
+    user,
+    active: "/admin/marketplace",
+    content: `
+      ${pageHeader("市集", "由 marketplace 插槽的 Cube 提供列表與下載；Kernel 負責解壓、驗證與寫入。")}
+      ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined })}
+      ${
+        available
+          ? ""
+          : `<div class="mb-4 rounded-xl border border-dashed border-base-300 bg-base-100 p-6 text-sm text-base-content/60">
+               尚未綁定可用的 marketplace Cube。請先到「平台綁定」設定 marketplace 插槽。
+             </div>`
+      }
+      <div class="mb-4 alert alert-warning">
+        <span>⚠️ 此 Cube 尚未經過沙盒測試，請確認來源安全</span>
+      </div>
+      ${table(["Cube", "類型", "版本", "說明", ""], rows, "市集目前沒有可下載的 Cube。")}
+    `,
+  });
+}
+
 export function adminBindingsPage(input: {
   user: SessionUser;
   versions: CubeVersionRecord[];
   installations: InstallationView[];
   bindings: BindingRow[];
-  platform: { slot: string; installation: InstallationView | null; locked: boolean }[];
+  platform: { slot: string; installation: InstallationView | null; allowInherit: boolean }[];
+  ok?: string | null;
+  error?: string | null;
 }): string {
-  const { user, versions, installations, platform } = input;
-  const slots = ["ai", "agent", "db", "auth", "policy"];
+  const { user, versions, installations, platform, ok, error } = input;
+  const slots = ["marketplace", "ai", "agent", "policy", "db", "store", "auth"];
   const typeForSlot: Record<string, string> = {
+    marketplace: "marketplace-cube",
     ai: "ai-cube",
     agent: "agent-cube",
-    db: "db-cube",
-    auth: "auth-cube",
     policy: "policy-cube",
+    db: "db-cube",
+    store: "store-cube",
+    auth: "auth-cube",
   };
+  const inheritable = ["marketplace", "ai", "agent", "policy"];
   const cards = slots
     .map((slot) => {
       const current = platform.find((item) => item.slot === slot);
@@ -230,11 +347,16 @@ export function adminBindingsPage(input: {
             `<option value="${esc(version.id)}" ${current?.installation?.cubeVersionId === version.id ? "selected" : ""}>${esc(version.name)} · ${esc(version.version)}</option>`,
         )
         .join("");
+      const statusBadge = current?.installation
+        ? current.installation.status === "active"
+          ? badge("已驗證", "success")
+          : badge("未驗證", "warning")
+        : badge("未綁定", "neutral");
       return `<form method="post" action="/admin/bindings/${esc(slot)}" class="card border border-base-300 bg-base-100">
         <div class="card-body gap-3">
           <div class="flex items-center justify-between">
             <h3 class="font-semibold">${esc(slotNames[slot])}</h3>
-            ${current?.locked ? badge("已鎖定", "warning") : badge("可被工作區覆寫", "neutral")}
+            ${statusBadge}
           </div>
           <select class="select select-bordered select-sm" name="versionId">
             <option value="">— 未綁定 —</option>
@@ -243,11 +365,15 @@ export function adminBindingsPage(input: {
           <textarea class="textarea textarea-bordered textarea-sm font-mono text-xs" name="config" rows="4">${esc(
             JSON.stringify(current?.installation?.config ?? {}, null, 2),
           )}</textarea>
-          <label class="label cursor-pointer justify-start gap-2">
-            <input class="checkbox checkbox-sm" type="checkbox" name="locked" value="1" ${current?.locked ? "checked" : ""} />
-            <span class="label-text text-xs">鎖定此插槽（禁止開發者覆寫）</span>
-          </label>
-          <button class="btn btn-sm btn-primary" type="submit">套用</button>
+          ${
+            inheritable.includes(slot)
+              ? `<label class="label cursor-pointer justify-start gap-2">
+            <input class="checkbox checkbox-sm" type="checkbox" name="allowInherit" value="1" ${current?.allowInherit ? "checked" : ""} />
+            <span class="label-text text-xs">允許工作區繼承此插槽</span>
+          </label>`
+              : ""
+          }
+          <button class="btn btn-sm btn-primary" type="submit">套用並驗證契約</button>
         </div>
       </form>`;
     })
@@ -257,7 +383,8 @@ export function adminBindingsPage(input: {
     user,
     active: "/admin/bindings",
     content: `
-      ${pageHeader("平台綁定", "決定全平台預設要使用哪個 Cube；工作區可覆寫未鎖定的插槽。")}
+      ${pageHeader("平台綁定", "決定全平台預設要使用哪個 Cube；工作區可覆寫可繼承的插槽。")}
+      ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined })}
       <div class="grid gap-4 md:grid-cols-2 lg:grid-cols-3">${cards}</div>
       <div class="mt-6">
         ${table(

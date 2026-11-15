@@ -1,5 +1,5 @@
-import { AppError, Errors, newId } from "@cubeforge/shared";
-import type { EnvelopeClaims, ExecutionPlan, RunRequest, SessionUser } from "@cubeforge/shared";
+import { AppError, Errors, newId } from "@aicubes/shared";
+import type { EnvelopeClaims, ExecutionPlan, RunRequest, SessionUser } from "@aicubes/shared";
 import {
   authenticateApiKey,
   finishRun,
@@ -13,9 +13,10 @@ import {
   stableStringify,
   startRun,
   writeAudit,
-} from "@cubeforge/kernel";
+} from "@aicubes/kernel";
 import type { Deps } from "../config";
 import { handleInternalRun, INTERNAL_AUDIENCE } from "../routes/internal-api";
+import { isPlatformReady } from "../services/bootstrap";
 import { evaluatePolicy } from "./policy";
 
 export interface ExecuteInput {
@@ -138,6 +139,15 @@ function readSseFrame(frame: string, state: StreamState): void {
 }
 
 export async function executeRun(deps: Deps, input: ExecuteInput): Promise<ExecuteResult> {
+  // 平台就緒閘門：七個核心插槽全部綁定後才接受執行請求（規劃書 §10.3）。
+  if (!isPlatformReady(deps.store)) {
+    throw new AppError(
+      "platform.not_ready",
+      503,
+      "平台尚未完成初始化，請聯絡系統管理員綁定七個核心插槽",
+    );
+  }
+
   const actor = resolveActor(deps, input);
   const workspaceId = actor.workspaceId;
 
@@ -176,7 +186,7 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
   let aiSecret = getInstallationSecret(deps.store, aiInstallation.id, "OPENAI_API_KEY");
   if (!aiSecret && aiInstallation.workspaceId) {
     const platformAi = getPlatformBinding(deps.store, "ai");
-    if (platformAi) {
+    if (platformAi?.installation_id) {
       aiSecret = getInstallationSecret(deps.store, platformAi.installation_id, "OPENAI_API_KEY");
     }
   }

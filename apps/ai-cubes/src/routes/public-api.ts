@@ -1,6 +1,6 @@
 import { Hono } from "hono";
-import { authenticateApiKey, resolveSlot } from "@cubeforge/kernel";
-import { Errors, runRequestSchema } from "@cubeforge/shared";
+import { authenticateApiKey, resolveSlot } from "@aicubes/kernel";
+import { Errors, runRequestSchema } from "@aicubes/shared";
 import type { Deps } from "../config";
 import { executeRun } from "../gateway/execute";
 import type { AppEnv } from "../middleware/session";

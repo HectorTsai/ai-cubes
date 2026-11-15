@@ -2,12 +2,12 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { unzipSync, zipSync } from "fflate";
-import { cubeManifestSchema } from "@cubeforge/shared";
-import type { CubeManifest, CubeType, CubeVersionRecord } from "@cubeforge/shared";
-import { AppError } from "@cubeforge/shared";
-import type { Store } from "@cubeforge/kernel";
-import type { Paths } from "@cubeforge/kernel";
-import { getCubeVersionByRef } from "@cubeforge/kernel";
+import { cubeManifestSchema } from "@aicubes/shared";
+import type { CubeManifest, CubeVersionRecord } from "@aicubes/shared";
+import { AppError } from "@aicubes/shared";
+import type { Store } from "@aicubes/kernel";
+import type { Paths } from "@aicubes/kernel";
+import { getCubeVersionByRef } from "@aicubes/kernel";
 
 const MAX_ZIP_BYTES = 50 * 1024 * 1024;
 const MAX_UNZIPPED_BYTES = 80 * 1024 * 1024;
@@ -88,8 +88,8 @@ export function installCubeFromZip(
   }
   const manifest = parsed.data as CubeManifest;
 
-  const codeTypes: CubeType[] = ["ai-cube", "agent-cube", "db-cube", "auth-cube", "policy-cube"];
-  if (codeTypes.includes(manifest.type) && !manifest.entry) {
+  // 以 runtime 判斷是否需要 entry，避免型別白名單限制 Cube 擴充。
+  if (manifest.runtime === "worker" && !manifest.entry) {
     throw new AppError("cube.missing_entry", 400, `${manifest.type} 必須宣告 entry`);
   }
   if (manifest.entry && !entries[manifest.entry]) {

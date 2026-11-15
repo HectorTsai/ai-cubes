@@ -1,0 +1,11 @@
+node_modules
+data
+dist
+dist-cubes
+.git
+.gitignore
+.screenshots
+*.log
+.DS_Store
+Dockerfile
+docker-compose.yml

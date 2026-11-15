@@ -1,0 +1,15 @@
+services:
+  ai-cubes:
+    build: .
+    image: ai-cubes:latest
+    container_name: ai-cubes
+    ports:
+      - "7000:7000"
+    environment:
+      AICUBES_PUBLIC_URL: ${AICUBES_PUBLIC_URL:-http://localhost:7000}
+    volumes:
+      - ai-cubes-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  ai-cubes-data:

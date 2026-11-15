@@ -1,12 +1,12 @@
 {
-  "name": "@cubeforge/cube-loader",
+  "name": "@aicubes/cube-loader",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "main": "src/index.ts",
   "dependencies": {
-    "@cubeforge/kernel": "workspace:*",
-    "@cubeforge/shared": "workspace:*",
+    "@aicubes/kernel": "workspace:*",
+    "@aicubes/shared": "workspace:*",
     "fflate": "^0.8.2"
   }
 }

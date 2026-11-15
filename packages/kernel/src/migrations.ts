@@ -181,4 +181,34 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX IF NOT EXISTS idx_skills_enabled ON sys_skills(enabled, updated_at);
   `,
+  // v2：binding_mode 取代 locked；installation 新增驗證時間。
+  `
+  ALTER TABLE sys_cube_installations ADD COLUMN verified_at INTEGER;
+
+  CREATE TABLE sys_bindings_v2 (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL CHECK (scope IN ('platform','workspace')),
+    scope_key TEXT NOT NULL,
+    workspace_id TEXT,
+    slot TEXT NOT NULL,
+    installation_id TEXT REFERENCES sys_cube_installations(id),
+    binding_mode TEXT NOT NULL DEFAULT 'bound'
+      CHECK (binding_mode IN ('bound','inherit','none')),
+    allow_inherit INTEGER NOT NULL DEFAULT 0,
+    priority INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    UNIQUE (scope_key, slot),
+    CHECK (binding_mode <> 'bound' OR installation_id IS NOT NULL)
+  );
+
+  INSERT INTO sys_bindings_v2
+    (id, scope, scope_key, workspace_id, slot, installation_id, binding_mode, allow_inherit, priority, created_at)
+  SELECT id, scope, scope_key, workspace_id, slot, installation_id, 'bound',
+         CASE WHEN scope = 'platform' AND slot IN ('marketplace','ai','agent','policy') THEN 1 ELSE 0 END,
+         priority, created_at
+    FROM sys_bindings;
+
+  DROP TABLE sys_bindings;
+  ALTER TABLE sys_bindings_v2 RENAME TO sys_bindings;
+  `,
 ];

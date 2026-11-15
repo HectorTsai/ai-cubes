@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
 import type { Store } from "./db";
 import { hashToken, hmacApiKey, safeEqualHex } from "./crypto";
-import { newId, randomToken, slugify } from "@cubeforge/shared";
-import type { Role, SessionUser } from "@cubeforge/shared";
+import { isBootstrapComplete, markBootstrapComplete } from "./settings";
+import { Errors, newId, randomToken, slugify } from "@aicubes/shared";
+import type { Role, SessionUser } from "@aicubes/shared";
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -32,7 +33,7 @@ export function createUser(
 ): UserRow {
   const email = input.email.trim().toLowerCase();
   const existing = store.get<UserRow>("SELECT * FROM sys_users WHERE email = ?", email);
-  if (existing) throw new Error("email already registered");
+  if (existing) throw Errors.badRequest("此 Email 已註冊");
   const id = newId("usr");
   store.run(
     `INSERT INTO sys_users (id, email, display_name, password_hash, role, status, created_at)
@@ -66,6 +67,27 @@ export function createWorkspace(store: Store, ownerId: string, displayName: stri
     Date.now(),
   );
   return store.get<WorkspaceRow>("SELECT * FROM sys_workspaces WHERE id = ?", id)!;
+}
+
+/**
+ * v1 Setup：交易內完成「檢查空 DB → 建立 system_admin → 標記完成」，
+ * 避免併發請求建立多個管理員。
+ */
+export function bootstrapSystemAdmin(
+  store: Store,
+  input: { email: string; displayName: string; passwordHash: string },
+): { user: UserRow; workspace: WorkspaceRow } {
+  return store.transaction(() => {
+    if (isBootstrapComplete(store)) throw Errors.setupDisabled();
+    const existingAdmin = store.get<{ id: string }>(
+      "SELECT id FROM sys_users WHERE role = 'system_admin' LIMIT 1",
+    );
+    if (existingAdmin) throw Errors.setupDisabled();
+    const user = createUser(store, { ...input, role: "system_admin" });
+    const workspace = createWorkspace(store, user.id, input.displayName);
+    markBootstrapComplete(store);
+    return { user, workspace };
+  });
 }
 
 export function findUserByEmail(store: Store, email: string): UserRow | null {

@@ -1,5 +1,5 @@
 import type { Store } from "./db";
-import { newId } from "@cubeforge/shared";
+import { newId } from "@aicubes/shared";
 import { sha256Hex } from "./crypto";
 
 export interface AuditInput {
@@ -12,13 +12,46 @@ export interface AuditInput {
   detail?: Record<string, unknown>;
 }
 
+/**
+ * detail_json 只允許這些結構化欄位。
+ * prompt、訊息內容、模型輸出等自由文字一律不得寫入稽核。
+ */
+const ALLOWED_DETAIL_KEYS = new Set([
+  "slot",
+  "cubeId",
+  "cubeVersion",
+  "installationId",
+  "bindingMode",
+  "runId",
+  "apiKeyId",
+  "method",
+  "path",
+  "httpStatus",
+  "errorCode",
+  "ip",
+  "userAgent",
+]);
+
+function sanitizeDetail(detail: Record<string, unknown>): Record<string, string | number | boolean> {
+  const safe: Record<string, string | number | boolean> = {};
+  for (const [key, value] of Object.entries(detail)) {
+    if (!ALLOWED_DETAIL_KEYS.has(key)) continue;
+    if (typeof value === "string") {
+      safe[key] = value.slice(0, 200);
+    } else if (typeof value === "number" || typeof value === "boolean") {
+      safe[key] = value;
+    }
+  }
+  return safe;
+}
+
 export function writeAudit(store: Store, input: AuditInput): string {
   const id = newId("au");
   const ts = Date.now();
   const prev = store.get<{ hash: string }>(
     "SELECT hash FROM sys_audit_logs ORDER BY ts DESC, rowid DESC LIMIT 1",
   );
-  const detail = input.detail ?? {};
+  const detail = sanitizeDetail(input.detail ?? {});
   const payload = JSON.stringify({
     id,
     ts,

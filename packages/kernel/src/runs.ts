@@ -124,3 +124,41 @@ export function recentRuns(store: Store, workspaceId?: string, limit = 20): Rece
     limit,
   );
 }
+
+/** 匿名系統健康度：各 Cube 的成功 / 錯誤次數（跨所有租戶彙總，不含個別內容）。 */
+export interface CubeHealthRow {
+  cube: string;
+  role: string;
+  total: number;
+  ok: number;
+  failed: number;
+}
+
+export function cubeHealth(store: Store): CubeHealthRow[] {
+  return store.all<CubeHealthRow>(
+    `SELECT cube, role, COUNT(*) AS total,
+            COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0) AS ok,
+            COALESCE(SUM(CASE WHEN status <> 'completed' THEN 1 ELSE 0 END), 0) AS failed
+       FROM (
+         SELECT agent_cube AS cube, 'agent' AS role, status FROM sys_runs WHERE agent_cube IS NOT NULL
+         UNION ALL
+         SELECT ai_cube AS cube, 'ai' AS role, status FROM sys_runs WHERE ai_cube IS NOT NULL
+       )
+      GROUP BY cube, role
+      ORDER BY total DESC`,
+  );
+}
+
+export interface ErrorCodeRow {
+  error_code: string;
+  n: number;
+}
+
+export function errorCodeBreakdown(store: Store, limit = 5): ErrorCodeRow[] {
+  return store.all<ErrorCodeRow>(
+    `SELECT error_code, COUNT(*) AS n FROM sys_runs
+      WHERE error_code IS NOT NULL
+      GROUP BY error_code ORDER BY n DESC LIMIT ?`,
+    limit,
+  );
+}

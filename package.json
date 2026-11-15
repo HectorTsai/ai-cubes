@@ -9,6 +9,7 @@
   ],
   "scripts": {
     "dev": "bun run scripts/dev.ts",
+    "start": "bun apps/ai-cubes/src/index.ts",
     "dev:server": "bun --hot apps/ai-cubes/src/index.ts",
     "build:css": "bunx @tailwindcss/cli -i packages/ui/src/app.css -o apps/ai-cubes/public/app.css --minify",
     "build:cubes": "bun run scripts/build-cubes.ts",

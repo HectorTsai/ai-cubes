@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { cubeDirFor } from "@cubeforge/cube-loader";
+import { cubeDirFor } from "@aicubes/cube-loader";
 import {
   createSession,
   createUser,
@@ -10,9 +10,9 @@ import {
   getPlatformBinding,
   type InstallationView,
   type UserRow,
-} from "@cubeforge/kernel";
-import { Errors } from "@cubeforge/shared";
-import type { Role } from "@cubeforge/shared";
+} from "@aicubes/kernel";
+import { Errors } from "@aicubes/shared";
+import type { Role } from "@aicubes/shared";
 import type { Deps } from "../config";
 
 /** 帳號資料固定存 System SQLite；host 透過 ctx bridge 暴露給 auth cube。 */
@@ -152,7 +152,7 @@ function isAuthProvider(cube: unknown): cube is AuthProviderCube {
 /** 載入平台槽位（platform scope）綁定的 auth cube；未綁定或非法時回傳 null。 */
 export async function loadAuthCube(deps: Deps): Promise<AuthProviderCube | null> {
   const binding = getPlatformBinding(deps.store, "auth");
-  if (!binding) return null;
+  if (!binding?.installation_id) return null;
   const installation = getInstallation(deps.store, binding.installation_id);
   if (!installation || installation.status !== "active") return null;
 

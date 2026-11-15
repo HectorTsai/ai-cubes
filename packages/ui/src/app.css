@@ -7,7 +7,7 @@
 }
 
 @plugin "daisyui/theme" {
-  name: "cubeforge";
+  name: "aicubes";
   default: true;
   color-scheme: light;
   --color-primary: oklch(58% 0.16 250);

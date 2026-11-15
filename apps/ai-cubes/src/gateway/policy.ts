@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { cubeDirFor } from "@cubeforge/cube-loader";
+import { cubeDirFor } from "@aicubes/cube-loader";
 import type { Deps } from "../config";
-import { resolveSlot } from "@cubeforge/kernel";
+import { resolveSlot } from "@aicubes/kernel";
 
 interface PolicyResult {
   decision: "allow" | "rewrite" | "deny";

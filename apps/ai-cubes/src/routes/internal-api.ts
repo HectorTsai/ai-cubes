@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { Hono } from "hono";
-import { cubeDirFor, verifyCubeChecksum } from "@cubeforge/cube-loader";
-import { decryptSecret, sha256Hex, stableStringify, verifyEnvelope } from "@cubeforge/kernel";
-import type { EnvelopeClaims, ExecutionPlan } from "@cubeforge/shared";
+import { cubeDirFor, verifyCubeChecksum } from "@aicubes/cube-loader";
+import { decryptSecret, sha256Hex, stableStringify, verifyEnvelope } from "@aicubes/kernel";
+import type { EnvelopeClaims, ExecutionPlan } from "@aicubes/shared";
 import type { Deps } from "../config";
 
 /** 內部區信封的固定 audience；公開區簽發與內部區驗證都使用此值。 */
@@ -20,7 +20,7 @@ const usedJti = new Map<string, number>();
 const verifiedCubes = new Map<string, boolean>();
 const activeRuns = {
   count: 0,
-  max: Number(process.env.CUBEFORGE_INTERNAL_MAX_CONCURRENCY || 32),
+  max: Number(process.env.AICUBES_INTERNAL_MAX_CONCURRENCY || 32),
 };
 
 function jsonError(status: number, code: string, message: string): Response {

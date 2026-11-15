@@ -14,16 +14,17 @@ import {
   revokeApiKey,
   setBinding,
   usageSummary,
+  verifyBoundScope,
   writeAudit,
-} from "@cubeforge/kernel";
-import type { InstallationView } from "@cubeforge/kernel";
-import type { CubeType } from "@cubeforge/shared";
+} from "@aicubes/kernel";
+import type { InstallationView } from "@aicubes/kernel";
+import type { CubeType } from "@aicubes/shared";
 import {
   AppError,
   Errors,
   apiKeyCreateSchema,
   runRequestSchema,
-} from "@cubeforge/shared";
+} from "@aicubes/shared";
 import type { Deps } from "../config";
 import { executeRun } from "../gateway/execute";
 import type { AppEnv } from "../middleware/session";
@@ -40,9 +41,10 @@ import {
 const SLOT_TYPES: Record<string, CubeType> = {
   ai: "ai-cube",
   agent: "agent-cube",
-  db: "db-cube",
-  auth: "auth-cube",
   policy: "policy-cube",
+  db: "db-cube",
+  store: "store-cube",
+  auth: "auth-cube",
 };
 
 function parseConfig(value: unknown): Record<string, unknown> {
@@ -208,9 +210,15 @@ export function consoleRoutes(deps: Deps) {
       slot,
       current: currentWorkspaceBinding(deps, user.workspaceId, slot),
       versions: listCubeVersions(deps.store, { type, status: "published" }),
-      platformLocked: Boolean(getPlatformBinding(deps.store, slot)?.locked),
     }));
-    return c.html(bindingsPage({ user, slots }));
+    return c.html(
+      bindingsPage({
+        user,
+        slots,
+        ok: c.req.query("ok") ?? null,
+        error: c.req.query("error") ?? null,
+      }),
+    );
   });
 
   router.post("/app/bindings/:slot", async (c) => {
@@ -218,9 +226,6 @@ export function consoleRoutes(deps: Deps) {
     const slot = c.req.param("slot");
     const type = SLOT_TYPES[slot];
     if (!type) throw Errors.notFound("插槽不存在");
-    if (getPlatformBinding(deps.store, slot)?.locked) {
-      throw Errors.forbidden("此插槽已被平台鎖定");
-    }
     const body = await c.req.parseBody();
     const versionId = String(body.versionId ?? "").trim();
     if (!versionId) {
@@ -229,7 +234,7 @@ export function consoleRoutes(deps: Deps) {
         `workspace:${user.workspaceId}`,
         slot,
       );
-      return c.redirect("/app/bindings");
+      return c.redirect("/app/bindings?ok=已改為繼承平台預設");
     }
     const version = getCubeVersion(deps.store, versionId);
     if (!version || version.status !== "published" || version.type !== type) {
@@ -248,16 +253,26 @@ export function consoleRoutes(deps: Deps) {
       slot,
       installationId,
     });
+    // 綁定即驗證：通過轉 active，失敗維持 unverified 並回報原因。
+    const results = verifyBoundScope(deps.store, user.workspaceId);
+    const failed = results.filter((result) => !result.ok);
     writeAudit(deps.store, {
       actorType: "user",
       actorId: user.id,
       workspaceId: user.workspaceId,
       action: "binding.workspace.update",
       resource: slot,
-      result: "ok",
-      detail: { cube: `${version.cubeId}@${version.version}`, config },
+      result: failed.length === 0 ? "ok" : "error",
+      detail: { slot, cubeId: version.cubeId, cubeVersion: version.version },
     });
-    return c.redirect("/app/bindings");
+    if (failed.length > 0) {
+      return c.redirect(
+        `/app/bindings?error=${encodeURIComponent(
+          `已綁定但契約驗證未通過：${failed.flatMap((item) => item.reasons).join("；")}`,
+        )}`,
+      );
+    }
+    return c.redirect("/app/bindings?ok=綁定完成，契約驗證通過");
   });
 
   router.get("/app/playground", (c) => {

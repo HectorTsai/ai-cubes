@@ -4,10 +4,10 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 const KEY_PREFIX = "v1";
 
 export function getMasterKey(masterKeyFile: string): Buffer {
-  const env = process.env.CUBEFORGE_MASTER_KEY;
+  const env = process.env.AICUBES_MASTER_KEY;
   if (env) {
     const key = Buffer.from(env, "base64");
-    if (key.length !== 32) throw new Error("CUBEFORGE_MASTER_KEY must be 32 bytes (base64)");
+    if (key.length !== 32) throw new Error("AICUBES_MASTER_KEY must be 32 bytes (base64)");
     return key;
   }
   if (existsSync(masterKeyFile)) {

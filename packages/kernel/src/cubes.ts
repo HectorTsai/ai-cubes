@@ -1,4 +1,16 @@
-import type { CubeManifest, CubeType, CubeVersionRecord, ExecutionPlan } from "@cubeforge/shared";
+import {
+  Errors,
+  INHERITABLE_SLOTS,
+  NON_INHERITABLE_SLOTS,
+} from "@aicubes/shared";
+import type {
+  BindingMode,
+  CubeManifest,
+  CubeType,
+  CubeVersionRecord,
+  ExecutionPlan,
+  InstallationStatus,
+} from "@aicubes/shared";
 import type { Store } from "./db";
 import { listEnabledSkills } from "./skills";
 
@@ -22,8 +34,9 @@ export interface InstallationRow {
   workspace_id: string | null;
   cube_version_id: string;
   config_json: string;
-  status: "active" | "disabled" | "quarantined";
+  status: InstallationStatus;
   isolation_level: "worker" | "subprocess" | "container";
+  verified_at: number | null;
   created_at: number;
 }
 
@@ -33,8 +46,9 @@ export interface BindingRow {
   scope_key: string;
   workspace_id: string | null;
   slot: string;
-  installation_id: string;
-  locked: number;
+  installation_id: string | null;
+  binding_mode: BindingMode;
+  allow_inherit: number;
   priority: number;
   created_at: number;
 }
@@ -113,17 +127,19 @@ export function createInstallation(
     versionId: string;
     config?: Record<string, unknown>;
     isolationLevel?: "worker" | "subprocess" | "container";
+    status?: InstallationStatus;
   },
 ): InstallationRow {
   const id = `inst_${Math.random().toString(36).slice(2, 12)}`;
   store.run(
     `INSERT INTO sys_cube_installations
-      (id, workspace_id, cube_version_id, config_json, status, isolation_level, created_at)
-     VALUES (?, ?, ?, ?, 'active', ?, ?)`,
+      (id, workspace_id, cube_version_id, config_json, status, isolation_level, verified_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
     id,
     input.workspaceId,
     input.versionId,
     JSON.stringify(input.config ?? {}),
+    input.status ?? "unverified",
     input.isolationLevel ?? "worker",
     Date.now(),
   );
@@ -131,6 +147,23 @@ export function createInstallation(
     "SELECT * FROM sys_cube_installations WHERE id = ?",
     id,
   )!;
+}
+
+/** 綁定即驗證：契約驗證通過後才把 installation 轉為 active。 */
+export function markInstallationVerified(store: Store, id: string): void {
+  store.run(
+    "UPDATE sys_cube_installations SET status = 'active', verified_at = ? WHERE id = ?",
+    Date.now(),
+    id,
+  );
+}
+
+export function setInstallationStatus(
+  store: Store,
+  id: string,
+  status: InstallationStatus,
+): void {
+  store.run("UPDATE sys_cube_installations SET status = ? WHERE id = ?", status, id);
 }
 
 export function getInstallation(store: Store, id: string): InstallationView | null {
@@ -170,26 +203,42 @@ export function setBinding(
     scope: "platform" | "workspace";
     workspaceId?: string | null;
     slot: string;
-    installationId: string;
-    locked?: boolean;
+    installationId?: string | null;
+    bindingMode?: BindingMode;
+    allowInherit?: boolean;
   },
 ): BindingRow {
+  const bindingMode: BindingMode = input.bindingMode ?? "bound";
+  const allowInherit = input.allowInherit === true;
+
+  if (bindingMode === "bound" && !input.installationId) {
+    throw Errors.badRequest("bindingMode = bound 時必須指定 installationId");
+  }
+  if (bindingMode !== "bound" && input.installationId) {
+    throw Errors.badRequest("只有 bindingMode = bound 才能指定 installationId");
+  }
+  if (allowInherit && (NON_INHERITABLE_SLOTS.includes(input.slot) || !INHERITABLE_SLOTS.includes(input.slot))) {
+    throw Errors.badRequest(`${input.slot} 插槽不可開放繼承`);
+  }
+
   const scopeKey = input.scope === "platform" ? "platform" : `workspace:${input.workspaceId}`;
   const id = `bnd_${Math.random().toString(36).slice(2, 12)}`;
   store.run(
     `INSERT INTO sys_bindings
-      (id, scope, scope_key, workspace_id, slot, installation_id, locked, priority, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+      (id, scope, scope_key, workspace_id, slot, installation_id, binding_mode, allow_inherit, priority, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
      ON CONFLICT(scope_key, slot) DO UPDATE SET
        installation_id = excluded.installation_id,
-       locked = excluded.locked`,
+       binding_mode = excluded.binding_mode,
+       allow_inherit = excluded.allow_inherit`,
     id,
     input.scope,
     scopeKey,
     input.workspaceId ?? null,
     input.slot,
-    input.installationId,
-    input.locked ? 1 : 0,
+    input.installationId ?? null,
+    bindingMode,
+    allowInherit ? 1 : 0,
     Date.now(),
   );
   return store.get<BindingRow>(
@@ -218,22 +267,35 @@ export function getWorkspaceBinding(
   );
 }
 
+/**
+ * 解析順序：
+ * 1. workspace bound → 使用（不 fallback）
+ * 2. workspace none → 拒絕
+ * 3. db/store/auth → 永遠拒絕繼承
+ * 4. 平台 allow_inherit → 使用 L1
+ */
 export function resolveSlot(
   store: Store,
   workspaceId: string,
   slot: string,
 ): InstallationView | null {
-  const platform = getPlatformBinding(store, slot);
-  if (platform && platform.locked) {
-    return getInstallation(store, platform.installation_id);
-  }
   const workspace = getWorkspaceBinding(store, workspaceId, slot);
   if (workspace) {
-    const installation = getInstallation(store, workspace.installation_id);
-    if (installation && installation.workspaceId === workspaceId) return installation;
+    if (workspace.binding_mode === "none") return null;
+    if (workspace.binding_mode === "bound") {
+      if (!workspace.installation_id) return null;
+      const installation = getInstallation(store, workspace.installation_id);
+      if (!installation || installation.workspaceId !== workspaceId) return null;
+      return installation;
+    }
   }
-  if (platform) return getInstallation(store, platform.installation_id);
-  return null;
+
+  if (NON_INHERITABLE_SLOTS.includes(slot)) return null;
+
+  const platform = getPlatformBinding(store, slot);
+  if (!platform || platform.binding_mode !== "bound" || !platform.allow_inherit) return null;
+  if (!platform.installation_id) return null;
+  return getInstallation(store, platform.installation_id);
 }
 
 export function getInstallationSecret(
@@ -287,16 +349,19 @@ export function resolveExecutionPlan(
   const agent = resolveSlot(store, workspaceId, "agent");
   const ai = resolveSlot(store, workspaceId, "ai");
   const policy = resolveSlot(store, workspaceId, "policy");
-  if (!agent || agent.status !== "active") throw new Error("agent cube unavailable");
-  if (!ai || ai.status !== "active") throw new Error("ai cube unavailable");
-  if (!policy) throw new Error("policy cube unavailable");
+  if (!agent) throw Errors.cubeUnavailable("agent 插槽未綁定");
+  if (!ai) throw Errors.cubeUnavailable("ai 插槽未綁定");
+  if (!policy) throw Errors.cubeUnavailable("policy 插槽未綁定");
+  if (agent.status !== "active") throw Errors.installationUnverified("agent");
+  if (ai.status !== "active") throw Errors.installationUnverified("ai");
+  if (policy.status !== "active") throw Errors.installationUnverified("policy");
 
   const enabledSkills = listEnabledSkills(store);
   const selectedSkills = skillSlug
     ? enabledSkills.filter((skill) => skill.slug === skillSlug)
     : enabledSkills;
   if (skillSlug && selectedSkills.length === 0) {
-    throw new Error(`skill unavailable: ${skillSlug}`);
+    throw Errors.skillUnavailable(skillSlug);
   }
 
   const agentEntry = agent.version.manifest.entry ?? null;

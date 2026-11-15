@@ -2,7 +2,7 @@ import { dirname, join } from "node:path";
 
 const root = join(dirname(import.meta.path), "..");
 const env: Record<string, string | undefined> = { ...process.env };
-const useMock = env.CUBEFORGE_MOCK_AI !== "0";
+const useMock = env.AICUBES_MOCK_AI !== "0";
 
 if (useMock && !env.OPENAI_BASE_URL) {
   env.OPENAI_BASE_URL = "http://127.0.0.1:8790/v1";
@@ -43,6 +43,6 @@ if (useMock) {
 }
 start("ai-cubes", ["bun", "--hot", "apps/ai-cubes/src/index.ts"]);
 
-console.log("[dev] ai-cubes  http://localhost:8787");
+console.log("[dev] ai-cubes  http://localhost:7000");
 console.log("[dev] internal  http://127.0.0.1:8788");
 if (useMock) console.log("[dev] mock AI   http://127.0.0.1:8790/v1");

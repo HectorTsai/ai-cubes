@@ -1,9 +1,9 @@
-import type { SessionUser } from "@cubeforge/shared";
+import type { SessionUser } from "@aicubes/shared";
 import { layout, pageHeader } from "./layout";
 
 export function landingPage(): string {
   return `<!doctype html>
-<html lang="zh-Hant" data-theme="cubeforge">
+<html lang="zh-Hant" data-theme="aicubes">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -156,7 +156,7 @@ export function docsPage(user: SessionUser | null): string {
           <div class="card-body">
             <h2 class="font-semibold">建立執行（SSE）</h2>
             <p class="mt-1 text-sm text-base-content/60">在開發者控制台建立 API Key 後，即可呼叫。</p>
-            <pre class="mt-3 overflow-x-auto rounded-lg bg-base-200 p-3 text-xs">curl -N http://localhost:8787/v1/runs \\
+            <pre class="mt-3 overflow-x-auto rounded-lg bg-base-200 p-3 text-xs">curl -N http://localhost:7000/v1/runs \\
   -H "Authorization: Bearer sk_live_..." \\
   -H "Content-Type: application/json" \\
   -d '{"input":{"messages":[{"role":"user","content":"你好"}]}}'</pre>
@@ -167,12 +167,12 @@ export function docsPage(user: SessionUser | null): string {
           <div class="card-body">
             <h2 class="font-semibold">非串流模式</h2>
             <p class="mt-1 text-sm text-base-content/60">加上 <code>"stream": false</code> 會回傳一次性 JSON。</p>
-            <pre class="mt-3 overflow-x-auto rounded-lg bg-base-200 p-3 text-xs">curl http://localhost:8787/v1/runs \\
+            <pre class="mt-3 overflow-x-auto rounded-lg bg-base-200 p-3 text-xs">curl http://localhost:7000/v1/runs \\
   -H "Authorization: Bearer sk_live_..." \\
   -H "Content-Type: application/json" \\
   -d '{"stream":false,"input":{"messages":[{"role":"user","content":"你好"}]}}'</pre>
             <h2 class="mt-5 font-semibold">列出模型</h2>
-            <pre class="mt-3 overflow-x-auto rounded-lg bg-base-200 p-3 text-xs">curl http://localhost:8787/v1/models \\
+            <pre class="mt-3 overflow-x-auto rounded-lg bg-base-200 p-3 text-xs">curl http://localhost:7000/v1/models \\
   -H "Authorization: Bearer sk_live_..."</pre>
           </div>
         </div>

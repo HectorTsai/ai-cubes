@@ -1,6 +1,6 @@
 import { join } from "node:path";
-import type { Store, Paths } from "@cubeforge/kernel";
-import { deriveSubkey, ensureDirs, getMasterKey, resolvePaths } from "@cubeforge/kernel";
+import type { Store, Paths } from "@aicubes/kernel";
+import { deriveSubkey, ensureDirs, getMasterKey, resolvePaths } from "@aicubes/kernel";
 
 /** 單一 Ai-Cubes 服務的執行期設定：主網站 / 公開區 / 內部區共用同一程序。 */
 export interface AppConfig {
@@ -27,11 +27,11 @@ export function loadConfig(): AppConfig {
   ensureDirs(paths);
   const masterKey = getMasterKey(paths.masterKeyFile);
   return {
-    port: Number(process.env.CUBEFORGE_PORT || 8787),
-    hostname: process.env.CUBEFORGE_HOST || "0.0.0.0",
-    publicUrl: process.env.CUBEFORGE_PUBLIC_URL || "http://localhost:8787",
-    internalPort: Number(process.env.CUBEFORGE_INTERNAL_PORT || 8788),
-    nodeId: process.env.CUBEFORGE_NODE_ID || "node-01",
+    port: Number(process.env.AICUBES_PORT || 7000),
+    hostname: process.env.AICUBES_HOST || "0.0.0.0",
+    publicUrl: process.env.AICUBES_PUBLIC_URL || "http://localhost:7000",
+    internalPort: Number(process.env.AICUBES_INTERNAL_PORT || 8788),
+    nodeId: process.env.AICUBES_NODE_ID || "node-01",
     paths,
     masterKey,
     apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),

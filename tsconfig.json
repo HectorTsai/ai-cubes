@@ -11,10 +11,10 @@
     "esModuleInterop": true,
     "baseUrl": ".",
     "paths": {
-      "@cubeforge/shared": ["packages/shared/src/index.ts"],
-      "@cubeforge/kernel": ["packages/kernel/src/index.ts"],
-      "@cubeforge/cube-loader": ["packages/cube-loader/src/index.ts"],
-      "@cubeforge/cube-sdk": ["packages/cube-sdk/src/index.ts"]
+      "@aicubes/shared": ["packages/shared/src/index.ts"],
+      "@aicubes/kernel": ["packages/kernel/src/index.ts"],
+      "@aicubes/cube-loader": ["packages/cube-loader/src/index.ts"],
+      "@aicubes/cube-sdk": ["packages/cube-sdk/src/index.ts"]
     }
   },
   "include": ["apps", "packages", "scripts", "tests"]

@@ -1,8 +1,8 @@
 import type { Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
-import { Errors } from "@cubeforge/shared";
-import type { SessionUser } from "@cubeforge/shared";
-import { getPlatformBinding, getSessionUser } from "@cubeforge/kernel";
+import { Errors } from "@aicubes/shared";
+import type { SessionUser } from "@aicubes/shared";
+import { getPlatformBinding, getSessionUser } from "@aicubes/kernel";
 import type { Deps } from "../config";
 
 export const SESSION_COOKIE = "cf_session";

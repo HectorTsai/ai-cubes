@@ -1,6 +1,6 @@
 import { readFileSync, existsSync } from "node:fs";
 import { Hono } from "hono";
-import { AppError } from "@cubeforge/shared";
+import { AppError } from "@aicubes/shared";
 import type { Deps } from "./config";
 import { sessionMiddleware } from "./middleware/session";
 import type { AppEnv } from "./middleware/session";
@@ -8,6 +8,7 @@ import { adminRoutes } from "./routes/admin";
 import { consoleRoutes } from "./routes/console";
 import { internalApiRoutes } from "./routes/internal-api";
 import { publicApiRoutes } from "./routes/public-api";
+import { setupRoutes } from "./routes/setup";
 import { errorPage, websiteRoutes } from "./routes/website";
 
 const cssPath = new URL("../public/app.css", import.meta.url).pathname;
@@ -30,6 +31,7 @@ export function createApp(deps: Deps) {
     });
   });
 
+  app.route("/", setupRoutes(deps));
   app.route("/", websiteRoutes(deps));
   app.route("/", consoleRoutes(deps));
   app.route("/", adminRoutes(deps));

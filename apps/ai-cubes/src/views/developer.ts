@@ -1,27 +1,30 @@
-import type { CubeVersionRecord, SessionUser } from "@cubeforge/shared";
+import type { CubeVersionRecord, SessionUser } from "@aicubes/shared";
 import type {
   ApiKeyView,
   InstallationView,
   RecentRun,
   SkillRecord,
   UsageSummary,
-} from "@cubeforge/kernel";
-import { badge, esc, layout, pageHeader, statCard, table } from "./layout";
+} from "@aicubes/kernel";
+import { badge, esc, flashBlock, layout, pageHeader, statCard, table } from "./layout";
 
 const slotNames: Record<string, string> = {
   ai: "AI Cube",
   agent: "Agent Cube",
-  db: "Database Cube",
-  auth: "App Auth Cube",
   policy: "Policy Cube",
+  db: "Database Cube",
+  store: "Store Cube",
+  auth: "App Auth Cube",
 };
 
 const typeNames: Record<string, string> = {
+  "marketplace-cube": "Marketplace",
   "ai-cube": "AI",
   "agent-cube": "Agent",
-  "db-cube": "Database",
-  "auth-cube": "Auth",
   "policy-cube": "Policy",
+  "db-cube": "Database",
+  "store-cube": "Store",
+  "auth-cube": "Auth",
   "tool-cube": "Tool",
 };
 
@@ -99,7 +102,7 @@ export function developerDashboard(input: {
           <div class="card-body">
             <h2 class="font-semibold">快速開始</h2>
             <p class="mt-1 text-sm text-base-content/60">用你的 API Key 呼叫平台。</p>
-            <pre class="mt-3 overflow-x-auto rounded-lg bg-base-200 p-3 text-xs">curl -N http://localhost:8787/v1/runs \\
+            <pre class="mt-3 overflow-x-auto rounded-lg bg-base-200 p-3 text-xs">curl -N http://localhost:7000/v1/runs \\
   -H "Authorization: Bearer sk_live_..." \\
   -H "Content-Type: application/json" \\
   -d '{"input":{"messages":[{"role":"user","content":"你好"}]}}'</pre>
@@ -252,34 +255,39 @@ export function bindingsPage(input: {
     slot: string;
     current: InstallationView | null;
     versions: CubeVersionRecord[];
-    platformLocked: boolean;
   }[];
+  ok?: string | null;
+  error?: string | null;
 }): string {
-  const { user, slots } = input;
+  const { user, slots, ok, error } = input;
   const cards = slots
-    .map(({ slot, current, versions, platformLocked }) => {
+    .map(({ slot, current, versions }) => {
       const options = versions
         .map(
           (version) =>
             `<option value="${esc(version.id)}" ${current?.cubeVersionId === version.id ? "selected" : ""}>${esc(version.name)} · ${esc(version.version)}</option>`,
         )
         .join("");
+      const statusBadge = current
+        ? current.status === "active"
+          ? badge("已驗證", "success")
+          : badge("未驗證", "warning")
+        : badge("繼承平台", "neutral");
       return `<form method="post" action="/app/bindings/${esc(slot)}" class="card border border-base-300 bg-base-100">
         <div class="card-body gap-3">
           <div class="flex items-center justify-between">
             <h3 class="font-semibold">${esc(slotNames[slot] ?? slot)}</h3>
-            ${platformLocked ? badge("平台鎖定", "warning") : current ? badge("自訂", "primary") : badge("繼承平台", "neutral")}
+            ${statusBadge}
           </div>
           <div class="text-xs text-base-content/50">
             目前：${current ? `${esc(current.version.name)} ${esc(current.version.version)}` : "未綁定"}
           </div>
-          <select class="select select-bordered select-sm" name="versionId" ${platformLocked || versions.length === 0 ? "disabled" : ""}>
+          <select class="select select-bordered select-sm" name="versionId" ${versions.length === 0 ? "disabled" : ""}>
             <option value="">— 使用平台預設 —</option>
             ${options}
           </select>
-          <textarea class="textarea textarea-bordered textarea-sm font-mono text-xs" name="config" rows="4" ${platformLocked ? "disabled" : ""}>${esc(JSON.stringify(current?.config ?? {}, null, 2))}</textarea>
-          <button class="btn btn-sm btn-primary" type="submit" ${platformLocked || versions.length === 0 ? "disabled" : ""}>儲存綁定</button>
-          ${platformLocked ? `<p class="text-xs text-warning">此插槽已被平台鎖定，開發者無法覆寫。</p>` : ""}
+          <textarea class="textarea textarea-bordered textarea-sm font-mono text-xs" name="config" rows="4">${esc(JSON.stringify(current?.config ?? {}, null, 2))}</textarea>
+          <button class="btn btn-sm btn-primary" type="submit" ${versions.length === 0 ? "disabled" : ""}>儲存綁定</button>
         </div>
       </form>`;
     })
@@ -290,6 +298,7 @@ export function bindingsPage(input: {
     active: "/app/bindings",
     content: `
       ${pageHeader("工作區綁定", "未設定的插槽會繼承平台預設。")}
+      ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined })}
       <div class="grid gap-4 md:grid-cols-2">${cards}</div>
     `,
   });

@@ -1,10 +1,18 @@
-import type { Store } from "@cubeforge/kernel";
-import { createInstallation, getPlatformBinding, listCubeVersions } from "@cubeforge/kernel";
-import type { CubeVersionRecord } from "@cubeforge/shared";
+import type { Store } from "@aicubes/kernel";
+import { createInstallation, getPlatformBinding, listCubeVersions } from "@aicubes/kernel";
+import type { CubeVersionRecord } from "@aicubes/shared";
 import type { Deps } from "../config";
 
-/** 平台五個插槽的固定順序；全部綁定完成才算正式就緒。 */
-export const PLATFORM_SLOTS = ["ai", "agent", "db", "auth", "policy"] as const;
+/** 平台七個核心插槽的固定順序；全部綁定完成才算正式就緒。 */
+export const PLATFORM_SLOTS = [
+  "marketplace",
+  "ai",
+  "agent",
+  "policy",
+  "db",
+  "store",
+  "auth",
+] as const;
 export type PlatformSlot = (typeof PLATFORM_SLOTS)[number];
 
 export function findPublishedVersion(store: Store, cubeId: string): CubeVersionRecord | null {
@@ -23,8 +31,9 @@ export function ensurePlatformInstallation(
     version.id,
   );
   if (existing) {
+    // 狀態交由綁定後的契約驗證決定，這裡只更新設定。
     deps.store.run(
-      "UPDATE sys_cube_installations SET config_json = ?, status = 'active' WHERE id = ?",
+      "UPDATE sys_cube_installations SET config_json = ? WHERE id = ?",
       JSON.stringify(config),
       existing.id,
     );
@@ -41,7 +50,6 @@ export interface SlotStatus {
   slot: PlatformSlot;
   bound: boolean;
   installationId: string | null;
-  locked: boolean;
 }
 
 export function slotStatuses(store: Store): SlotStatus[] {
@@ -51,7 +59,6 @@ export function slotStatuses(store: Store): SlotStatus[] {
       slot,
       bound: Boolean(binding),
       installationId: binding?.installation_id ?? null,
-      locked: Boolean(binding?.locked),
     };
   });
 }

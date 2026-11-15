@@ -12,7 +12,7 @@ export interface Paths {
   jwtPublicPem: string;
 }
 
-export function resolvePaths(root = process.env.CUBEFORGE_ROOT || process.cwd()): Paths {
+export function resolvePaths(root = process.env.AICUBES_ROOT || process.cwd()): Paths {
   const dataDir = join(root, "data");
   return {
     root,

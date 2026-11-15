@@ -8,8 +8,8 @@ import {
   importSPKI,
   jwtVerify,
 } from "jose";
-import type { EnvelopeClaims } from "@cubeforge/shared";
-import { newId } from "@cubeforge/shared";
+import type { EnvelopeClaims } from "@aicubes/shared";
+import { newId } from "@aicubes/shared";
 import type { Store } from "./db";
 import { decryptSecret, encryptSecret } from "./crypto";
 
@@ -68,6 +68,8 @@ export function getActiveJwtKey(store: Store): JwtKeyRow | null {
   );
 }
 
+export const ENVELOPE_TTL_SECONDS = 60;
+
 export async function signEnvelope(
   store: Store,
   masterKey: Buffer,
@@ -76,8 +78,12 @@ export async function signEnvelope(
   const key = getActiveJwtKey(store);
   if (!key) throw new Error("JWT key not initialized");
   const privateKey = await importPKCS8(decryptSecret(key.private_pem_enc, masterKey), "EdDSA");
+  const now = Math.floor(Date.now() / 1000);
   return new SignJWT(claims as unknown as Record<string, unknown>)
     .setProtectedHeader({ alg: "EdDSA", kid: key.kid, typ: "JWT" })
+    .setIssuedAt(now)
+    .setNotBefore(now)
+    .setExpirationTime(now + ENVELOPE_TTL_SECONDS)
     .sign(privateKey);
 }
 

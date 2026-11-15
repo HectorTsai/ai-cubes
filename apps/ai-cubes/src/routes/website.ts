@@ -4,9 +4,10 @@ import {
   createWorkspace,
   deleteSession,
   getSessionUser,
+  isBootstrapComplete,
   writeAudit,
-} from "@cubeforge/kernel";
-import { loginSchema, registerSchema } from "@cubeforge/shared";
+} from "@aicubes/kernel";
+import { loginSchema, registerSchema } from "@aicubes/shared";
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { clearSessionCookie, setSessionCookie, SESSION_COOKIE } from "../middleware/session";
@@ -22,11 +23,15 @@ function homeFor(role: string): string {
 export function websiteRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
-  router.get("/", (c) => c.html(landingPage()));
+  router.get("/", (c) => {
+    if (!isBootstrapComplete(deps.store)) return c.redirect("/setup");
+    return c.html(landingPage());
+  });
 
   router.get("/docs", (c) => c.html(docsPage(c.get("user"))));
 
   router.get("/login", (c) => {
+    if (!isBootstrapComplete(deps.store)) return c.redirect("/setup");
     // auth 尚未綁定時還沒有登入機制，直接以系統管理員身分進入後台。
     if (!isAuthBound(deps.store)) return c.redirect("/admin");
     const user = c.get("user");
@@ -35,6 +40,7 @@ export function websiteRoutes(deps: Deps) {
   });
 
   router.post("/login", async (c) => {
+    if (!isBootstrapComplete(deps.store)) return c.redirect("/setup");
     if (!isAuthBound(deps.store)) return c.redirect("/admin");
     const body = await c.req.parseBody();
     const parsed = loginSchema.safeParse({
@@ -65,6 +71,7 @@ export function websiteRoutes(deps: Deps) {
   });
 
   router.get("/register", (c) => {
+    if (!isBootstrapComplete(deps.store)) return c.redirect("/setup");
     if (!isAuthBound(deps.store)) return c.redirect("/admin");
     const user = c.get("user");
     if (user) return c.redirect(homeFor(user.role));
@@ -72,6 +79,7 @@ export function websiteRoutes(deps: Deps) {
   });
 
   router.post("/register", async (c) => {
+    if (!isBootstrapComplete(deps.store)) return c.redirect("/setup");
     if (!isAuthBound(deps.store)) return c.redirect("/admin");
     const body = await c.req.parseBody();
     const parsed = registerSchema.safeParse({

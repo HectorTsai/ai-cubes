@@ -1,12 +1,15 @@
 import { Hono } from "hono";
 import {
   createSkill,
+  cubeHealth,
   encryptSecret,
+  errorCodeBreakdown,
   getCubeVersion,
   getInstallation,
   getInstallationSecret,
   getPlatformBinding,
   getSkill,
+  isBootstrapComplete,
   listAudit,
   listCubeVersions,
   listInstallations,
@@ -16,33 +19,39 @@ import {
   setSkillEnabled,
   updateSkill,
   upsertInstallationSecret,
+  verifyBoundScope,
   writeAudit,
-} from "@cubeforge/kernel";
-import { installCubeFromZip } from "@cubeforge/cube-loader";
-import type { BindingRow } from "@cubeforge/kernel";
-import type { CubeVersionRecord } from "@cubeforge/shared";
-import { AppError, Errors, skillSchema } from "@cubeforge/shared";
+} from "@aicubes/kernel";
+import { installCubeFromZip } from "@aicubes/cube-loader";
+import type { BindingRow } from "@aicubes/kernel";
+import type { CubeVersionRecord, MarketplaceCubeEntry } from "@aicubes/shared";
+import { AppError, Errors, skillSchema } from "@aicubes/shared";
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { requireAdmin } from "../middleware/session";
 import { ensurePlatformInstallation, isPlatformReady, slotStatuses } from "../services/bootstrap";
+import { loadMarketplace } from "../services/marketplace";
+import { assertQuota, deleteVersion, isVersionBound } from "../services/storage";
 import {
   adminAiPage,
   adminAuditPage,
   adminBindingsPage,
   adminCubesPage,
   adminDashboard,
+  adminMarketplacePage,
   adminSkillEditPage,
   adminSkillsPage,
   adminUsersPage,
 } from "../views/admin";
 
 const SLOT_TYPES: Record<string, string> = {
+  marketplace: "marketplace-cube",
   ai: "ai-cube",
   agent: "agent-cube",
-  db: "db-cube",
-  auth: "auth-cube",
   policy: "policy-cube",
+  db: "db-cube",
+  store: "store-cube",
+  auth: "auth-cube",
 };
 
 function count(store: Deps["store"], sql: string, ...params: unknown[]): number {
@@ -86,6 +95,7 @@ export function adminRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
   router.get("/admin", (c) => {
+    if (!isBootstrapComplete(deps.store)) return c.redirect("/setup");
     const user = requireAdmin(c);
     return c.html(
       adminDashboard({
@@ -102,6 +112,8 @@ export function adminRoutes(deps: Deps) {
         runs: recentRuns(deps.store, undefined, 8),
         slots: slotStatuses(deps.store),
         ready: isPlatformReady(deps.store),
+        health: cubeHealth(deps.store),
+        errors: errorCodeBreakdown(deps.store),
       }),
     );
   });
@@ -154,11 +166,15 @@ export function adminRoutes(deps: Deps) {
 
   router.get("/admin/cubes", (c) => {
     const user = requireAdmin(c);
+    const versions = listCubeVersions(deps.store);
     return c.html(
       adminCubesPage({
         user,
-        versions: listCubeVersions(deps.store),
+        versions,
         installed: listInstallations(deps.store, null),
+        boundVersionIds: versions
+          .filter((version) => isVersionBound(deps.store, version.id))
+          .map((version) => version.id),
         ok: c.req.query("ok") ?? null,
         error: c.req.query("error") ?? null,
       }),
@@ -179,6 +195,7 @@ export function adminRoutes(deps: Deps) {
     }
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
+      assertQuota(deps.store, bytes.byteLength);
       const version = installCubeFromZip(deps.store, deps.config.paths, bytes, {
         status: "published",
       });
@@ -219,6 +236,28 @@ export function adminRoutes(deps: Deps) {
     return c.redirect("/admin/cubes");
   });
 
+  router.post("/admin/cubes/:id/delete", (c) => {
+    const user = requireAdmin(c);
+    const version = getCubeVersion(deps.store, c.req.param("id"));
+    if (!version) throw Errors.notFound("Cube 版本不存在");
+    const ref = `${version.cubeId}@${version.version}`;
+    try {
+      deleteVersion(deps, version.id);
+    } catch (error) {
+      const message = error instanceof AppError ? error.message : (error as Error).message;
+      return c.redirect(`/admin/cubes?error=${encodeURIComponent(message)}`);
+    }
+    writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "cube.delete",
+      resource: ref,
+      result: "ok",
+      detail: { sizeBytes: version.sizeBytes },
+    });
+    return c.redirect(`/admin/cubes?ok=${encodeURIComponent(`已刪除 ${ref}`)}`);
+  });
+
   router.get("/admin/bindings", (c) => {
     const user = requireAdmin(c);
     const bindings = deps.store.all<BindingRow>(
@@ -234,10 +273,14 @@ export function adminRoutes(deps: Deps) {
           const binding = getPlatformBinding(deps.store, slot);
           return {
             slot,
-            installation: binding ? getInstallation(deps.store, binding.installation_id) : null,
-            locked: Boolean(binding?.locked),
+            installation: binding?.installation_id
+              ? getInstallation(deps.store, binding.installation_id)
+              : null,
+            allowInherit: Boolean(binding?.allow_inherit),
           };
         }),
+        ok: c.req.query("ok") ?? null,
+        error: c.req.query("error") ?? null,
       }),
     );
   });
@@ -261,23 +304,102 @@ export function adminRoutes(deps: Deps) {
       scope: "platform",
       slot,
       installationId,
-      locked: body.locked === "1",
+      allowInherit: body.allowInherit === "1",
     });
+    // 綁定即驗證：通過轉 active，失敗維持 unverified 並回報原因。
+    const results = verifyBoundScope(deps.store, null);
+    const failed = results.filter((result) => !result.ok);
     writeAudit(deps.store, {
       actorType: "user",
       actorId: user.id,
       action: "binding.platform.update",
       resource: slot,
-      result: "ok",
-      detail: { cube: `${version.cubeId}@${version.version}`, config, locked: body.locked === "1" },
+      result: failed.length === 0 ? "ok" : "error",
+      detail: { slot, cubeId: version.cubeId, cubeVersion: version.version },
     });
-    return c.redirect("/admin/bindings");
+    if (failed.length > 0) {
+      return c.redirect(
+        `/admin/bindings?error=${encodeURIComponent(
+          `已綁定但契約驗證未通過：${failed.flatMap((item) => item.reasons).join("；")}`,
+        )}`,
+      );
+    }
+    return c.redirect("/admin/bindings?ok=綁定完成，契約驗證通過");
+  });
+
+  router.get("/admin/marketplace", async (c) => {
+    const user = requireAdmin(c);
+    let error: string | null = c.req.query("error") ?? null;
+    const loaded = await loadMarketplace(deps);
+    let entries: MarketplaceCubeEntry[] = [];
+    if (loaded) {
+      try {
+        entries = await loaded.cube.listCubes();
+      } catch (cause) {
+        error = `讀取市集清單失敗：${(cause as Error).message}`;
+      }
+    }
+    const installedRefs = listCubeVersions(deps.store).map(
+      (version) => `${version.cubeId}@${version.version}`,
+    );
+    return c.html(
+      adminMarketplacePage({
+        user,
+        available: Boolean(loaded),
+        entries,
+        installedRefs,
+        ok: c.req.query("ok") ?? null,
+        error,
+      }),
+    );
+  });
+
+  router.post("/admin/marketplace/:id/download", async (c) => {
+    const user = requireAdmin(c);
+    const loaded = await loadMarketplace(deps);
+    if (!loaded) throw Errors.badRequest("尚未綁定可用的 marketplace Cube");
+    const cubeId = c.req.param("id");
+    try {
+      const bytes = await loaded.cube.fetchCube(cubeId);
+      assertQuota(deps.store, bytes.byteLength);
+      const version = installCubeFromZip(
+        deps.store,
+        deps.config.paths,
+        new Uint8Array(bytes),
+        { status: "published" },
+      );
+      writeAudit(deps.store, {
+        actorType: "user",
+        actorId: user.id,
+        action: "marketplace.download",
+        resource: `${version.cubeId}@${version.version}`,
+        result: "ok",
+        detail: { cubeId: version.cubeId, cubeVersion: version.version },
+      });
+      return c.redirect(
+        `/admin/marketplace?ok=${encodeURIComponent(`已下載 ${version.cubeId}@${version.version}，綁定時才會驗證契約`)}`,
+      );
+    } catch (cause) {
+      const message = cause instanceof AppError ? cause.message : (cause as Error).message;
+      writeAudit(deps.store, {
+        actorType: "user",
+        actorId: user.id,
+        action: "marketplace.download",
+        resource: cubeId,
+        result: "error",
+        detail: { errorCode: cause instanceof AppError ? cause.code : "cube.invalid_zip" },
+      });
+      return c.redirect(
+        `/admin/marketplace?error=${encodeURIComponent(`下載失敗：${message}`)}`,
+      );
+    }
   });
 
   router.get("/admin/ai", (c) => {
     const user = requireAdmin(c);
     const binding = getPlatformBinding(deps.store, "ai");
-    const installation = binding ? getInstallation(deps.store, binding.installation_id) : null;
+    const installation =
+      binding?.installation_id ? getInstallation(deps.store, binding.installation_id) : null;
     const hasSecret = Boolean(
       installation && getInstallationSecret(deps.store, installation.id, "OPENAI_API_KEY"),
     );
@@ -295,7 +417,7 @@ export function adminRoutes(deps: Deps) {
   router.post("/admin/ai", async (c) => {
     const user = requireAdmin(c);
     const binding = getPlatformBinding(deps.store, "ai");
-    if (!binding) throw Errors.notFound("平台尚未綁定 AI Cube");
+    if (!binding?.installation_id) throw Errors.notFound("平台尚未綁定 AI Cube");
     const body = await c.req.parseBody();
     const current = getInstallation(deps.store, binding.installation_id);
     if (!current) throw Errors.notFound("AI 安裝不存在");

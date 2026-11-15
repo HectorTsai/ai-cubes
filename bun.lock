@@ -19,57 +19,57 @@
       },
     },
     "apps/ai-cubes": {
-      "name": "@cubeforge/ai-cubes",
+      "name": "@aicubes/ai-cubes",
       "version": "0.1.0",
       "dependencies": {
-        "@cubeforge/cube-loader": "workspace:*",
-        "@cubeforge/kernel": "workspace:*",
-        "@cubeforge/shared": "workspace:*",
+        "@aicubes/cube-loader": "workspace:*",
+        "@aicubes/kernel": "workspace:*",
+        "@aicubes/shared": "workspace:*",
         "hono": "^4.6.14",
       },
     },
     "packages/cube-loader": {
-      "name": "@cubeforge/cube-loader",
+      "name": "@aicubes/cube-loader",
       "version": "0.1.0",
       "dependencies": {
-        "@cubeforge/kernel": "workspace:*",
-        "@cubeforge/shared": "workspace:*",
+        "@aicubes/kernel": "workspace:*",
+        "@aicubes/shared": "workspace:*",
         "fflate": "^0.8.2",
       },
     },
     "packages/cube-sdk": {
-      "name": "@cubeforge/cube-sdk",
+      "name": "@aicubes/cube-sdk",
       "version": "0.1.0",
     },
     "packages/kernel": {
-      "name": "@cubeforge/kernel",
+      "name": "@aicubes/kernel",
       "version": "0.1.0",
       "dependencies": {
-        "@cubeforge/shared": "workspace:*",
+        "@aicubes/shared": "workspace:*",
         "jose": "^5.9.6",
       },
     },
     "packages/shared": {
-      "name": "@cubeforge/shared",
+      "name": "@aicubes/shared",
       "version": "0.1.0",
     },
     "packages/ui": {
-      "name": "@cubeforge/ui",
+      "name": "@aicubes/ui",
       "version": "0.1.0",
     },
   },
   "packages": {
-    "@cubeforge/ai-cubes": ["@cubeforge/ai-cubes@workspace:apps/ai-cubes"],
+    "@aicubes/ai-cubes": ["@aicubes/ai-cubes@workspace:apps/ai-cubes"],
 
-    "@cubeforge/cube-loader": ["@cubeforge/cube-loader@workspace:packages/cube-loader"],
+    "@aicubes/cube-loader": ["@aicubes/cube-loader@workspace:packages/cube-loader"],
 
-    "@cubeforge/cube-sdk": ["@cubeforge/cube-sdk@workspace:packages/cube-sdk"],
+    "@aicubes/cube-sdk": ["@aicubes/cube-sdk@workspace:packages/cube-sdk"],
 
-    "@cubeforge/kernel": ["@cubeforge/kernel@workspace:packages/kernel"],
+    "@aicubes/kernel": ["@aicubes/kernel@workspace:packages/kernel"],
 
-    "@cubeforge/shared": ["@cubeforge/shared@workspace:packages/shared"],
+    "@aicubes/shared": ["@aicubes/shared@workspace:packages/shared"],
 
-    "@cubeforge/ui": ["@cubeforge/ui@workspace:packages/ui"],
+    "@aicubes/ui": ["@aicubes/ui@workspace:packages/ui"],
 
     "@jridgewell/gen-mapping": ["@jridgewell/gen-mapping@0.3.13", "https://registry.npmmirror.com/@jridgewell/gen-mapping/-/gen-mapping-0.3.13.tgz", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.5.0", "@jridgewell/trace-mapping": "^0.3.24" } }, "sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA=="],
 

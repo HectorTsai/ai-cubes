@@ -1,4 +1,4 @@
-import type { SessionUser } from "@cubeforge/shared";
+import type { SessionUser } from "@aicubes/shared";
 
 export function esc(value: unknown): string {
   return String(value ?? "")
@@ -45,6 +45,7 @@ function navigation(user: SessionUser | null, active: string): string {
         ${navLink("/admin", "總覽", active)}
         ${navLink("/admin/users", "使用者", active)}
         ${navLink("/admin/cubes", "Cube 資源庫", active)}
+        ${navLink("/admin/marketplace", "市集", active)}
         ${navLink("/admin/skills", "Skills", active)}
         ${navLink("/admin/bindings", "平台綁定", active)}
         ${navLink("/admin/ai", "AI 設定", active)}
@@ -73,7 +74,7 @@ export function layout(input: {
   const roleLabel =
     user?.role === "system_admin" ? "系統管理員" : user?.role === "developer" ? "開發者" : "訪客";
   return `<!doctype html>
-<html lang="zh-Hant" data-theme="cubeforge">
+<html lang="zh-Hant" data-theme="aicubes">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />

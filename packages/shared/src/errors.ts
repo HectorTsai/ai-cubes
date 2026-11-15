@@ -21,5 +21,20 @@ export const Errors = {
   policy: (message = "請求未通過稽核", reasons?: string[]) =>
     new AppError("policy.denied", 403, message, reasons),
   agentUnavailable: () => new AppError("agent.unavailable", 502, "Agent 暫時無法使用"),
+  cubeUnavailable: (detail = "Cube 不可用") =>
+    new AppError("cube.unavailable", 503, detail),
+  installationUnverified: (slot: string) =>
+    new AppError("cube.unverified", 409, `插槽 ${slot} 的 Cube 尚未通過契約驗證`),
+  cubeContractMismatch: (message = "Cube 契約與實作不匹配", details?: unknown) =>
+    new AppError("cube.contract_mismatch", 400, message, details),
+  skillUnavailable: (slug: string) =>
+    new AppError("skill.unavailable", 404, `Skill 不可用：${slug}`),
+  storageQuotaExceeded: (message = "Cube 儲存空間已滿，請先清理未使用的版本") =>
+    new AppError("storage.quota_exceeded", 413, message),
+  storageVersionInUse: (ref: string) =>
+    new AppError("storage.version_in_use", 409, `${ref} 正被綁定使用，請先解除綁定`),
+  dbConnectionFailed: (message = "資料庫連線失敗") =>
+    new AppError("db.connection_failed", 502, message),
+  setupDisabled: () => new AppError("setup.disabled", 409, "系統已完成初始化"),
   internal: (message = "系統錯誤") => new AppError("system.internal", 500, message),
 };

@@ -1,19 +1,30 @@
 import { z } from "zod";
-import type { CubeType } from "./types";
+import { satisfies, validRange } from "./semver";
+import { INHERITABLE_SLOTS, NON_INHERITABLE_SLOTS } from "./types";
+import type { CubeCapability } from "./types";
 
-const CUBE_TYPES: CubeType[] = [
-  "db-cube",
-  "ai-cube",
-  "agent-cube",
-  "auth-cube",
-  "policy-cube",
-  "tool-cube",
-];
+/** 開放式類型：任何 `<slot>-cube`，例如 sandbox-cube。 */
+const cubeTypeSchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]*-cube$/, "type 必須是 <slot>-cube 格式");
+
+/** 核心插槽或市集下載的選配插槽（如 sandbox、backup、comms）。 */
+const slotSchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{1,40}$/, "slot 只能使用小寫英數字與連字號");
+
+/** semver 或 ^ / ~ 相容範圍，例如 1.2.3、^1.2.0、~1.2.0。 */
+const versionRangeSchema = z
+  .string()
+  .regex(
+    /^[~^]?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.-]+)?$/,
+    "必須是 semver 或 ^ / ~ 相容範圍",
+  );
 
 const capabilitySchema = z
   .object({
     capability: z.string().min(1).max(64),
-    version: z.string().min(1).max(32),
+    version: versionRangeSchema,
   })
   .strict();
 
@@ -28,8 +39,8 @@ export const cubeManifestSchema = z
     version: z
       .string()
       .regex(/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/, "must be semver"),
-    type: z.enum(CUBE_TYPES as [CubeType, ...CubeType[]]),
-    apiVersion: z.string().regex(/^\^?[0-9]+(?:\.[0-9]+){0,2}$/),
+    type: cubeTypeSchema,
+    apiVersion: versionRangeSchema,
     runtime: z.enum(["worker", "inline"]),
     entry: z
       .string()
@@ -124,13 +135,94 @@ export type RunRequest = z.infer<typeof runRequestSchema>;
 
 export const workspaceBindingSchema = z
   .object({
-    slot: z.enum(["ai", "agent", "db", "auth", "policy"]),
-    versionId: z.string().min(1).max(80),
+    slot: slotSchema,
+    versionId: z.string().min(1).max(80).optional(),
+    bindingMode: z.enum(["bound", "inherit", "none"]).default("bound"),
     config: z.string().max(4000).optional().default("{}"),
   })
-  .strict();
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.bindingMode === "bound" && !value.versionId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["versionId"],
+        message: "bindingMode = bound 時必須指定 versionId",
+      });
+    }
+    if (value.bindingMode !== "bound" && value.versionId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["versionId"],
+        message: "只有 bindingMode = bound 才能指定 versionId",
+      });
+    }
+    if (value.bindingMode === "inherit" && NON_INHERITABLE_SLOTS.includes(value.slot)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["bindingMode"],
+        message: `${value.slot} 插槽不可繼承，請改為 bound 或 none`,
+      });
+    }
+  });
 
-export const platformBindingSchema = workspaceBindingSchema;
+export const platformBindingSchema = z
+  .object({
+    slot: slotSchema,
+    versionId: z.string().min(1).max(80).optional(),
+    bindingMode: z.enum(["bound", "inherit", "none"]).default("bound"),
+    allowInherit: z.boolean().default(false),
+    config: z.string().max(4000).optional().default("{}"),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.bindingMode === "bound" && !value.versionId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["versionId"],
+        message: "bindingMode = bound 時必須指定 versionId",
+      });
+    }
+    if (value.allowInherit && !INHERITABLE_SLOTS.includes(value.slot)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["allowInherit"],
+        message: `${value.slot} 插槽不可開放繼承`,
+      });
+    }
+  });
+
+/**
+ * 檢查 provided 是否滿足 required 的 SemVer 範圍（^ / ~）。
+ * 回傳缺少與不相容的能力清單。
+ */
+export function verifyCapabilities(
+  provided: CubeCapability[],
+  required: CubeCapability[],
+): { ok: boolean; missing: string[]; incompatible: string[] } {
+  const missing: string[] = [];
+  const incompatible: string[] = [];
+  for (const need of required) {
+    const given = provided.find((item) => item.capability === need.capability);
+    if (!given) {
+      missing.push(need.capability);
+      continue;
+    }
+    if (!satisfiesVersion(need.version, given.version)) {
+      incompatible.push(`${need.capability}@${given.version} 不滿足 ${need.version}`);
+    }
+  }
+  return { ok: missing.length === 0 && incompatible.length === 0, missing, incompatible };
+}
+
+/** range 可以是 ^1.2.0 / ~1.2.0 / 1.2.3；version 必須是完整 semver。 */
+export function satisfiesVersion(range: string, version: string): boolean {
+  try {
+    if (!validRange(range)) return false;
+    return satisfies(version, range);
+  } catch {
+    return false;
+  }
+}
 
 export const skillSchema = z
   .object({

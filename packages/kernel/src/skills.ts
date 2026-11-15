@@ -1,5 +1,5 @@
 import type { Store } from "./db";
-import { newId } from "@cubeforge/shared";
+import { Errors, newId } from "@aicubes/shared";
 
 export interface SkillRecord {
   id: string;
@@ -71,7 +71,7 @@ export interface SkillInput {
 
 export function createSkill(store: Store, input: SkillInput, createdBy: string | null): SkillRecord {
   if (getSkillBySlug(store, input.slug)) {
-    throw new Error("此 skill slug 已存在");
+    throw Errors.badRequest("此 skill slug 已存在");
   }
   const id = newId("skill");
   const now = Date.now();
@@ -93,9 +93,9 @@ export function createSkill(store: Store, input: SkillInput, createdBy: string |
 
 export function updateSkill(store: Store, id: string, input: SkillInput): SkillRecord {
   const existing = getSkill(store, id);
-  if (!existing) throw new Error("skill 不存在");
+  if (!existing) throw Errors.notFound("skill 不存在");
   const duplicate = getSkillBySlug(store, input.slug);
-  if (duplicate && duplicate.id !== id) throw new Error("此 skill slug 已存在");
+  if (duplicate && duplicate.id !== id) throw Errors.badRequest("此 skill slug 已存在");
   store.run(
     `UPDATE sys_skills
         SET slug = ?, name = ?, description = ?, content = ?, enabled = ?, updated_at = ?
