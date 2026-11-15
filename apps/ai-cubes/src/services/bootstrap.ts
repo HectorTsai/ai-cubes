@@ -1,5 +1,6 @@
 import type { Store } from "@aicubes/kernel";
 import { createInstallation, getPlatformBinding, listCubeVersions } from "@aicubes/kernel";
+import { downloadMarketplaceEntry, loadMarketplace } from "./marketplace";
 import type { CubeVersionRecord } from "@aicubes/shared";
 import type { Deps } from "../config";
 
@@ -63,12 +64,52 @@ export function slotStatuses(store: Store): SlotStatus[] {
   });
 }
 
-/** auth 插槽是否已綁定：綁定前任何存取者都視為系統管理員（規劃書 §10.2）。 */
+/** auth 插槽是否已綁定：綁定前任何存取者都視為系統管理員（規劃書 §1.3）。 */
 export function isAuthBound(store: Store): boolean {
   return Boolean(getPlatformBinding(store, "auth"));
 }
 
-/** 五個插槽都綁定完成，平台才算正式就緒（規劃書 §10.3）。 */
+/** 七個插槽都綁定完成，平台才算正式就緒（規劃書 §6）。 */
 export function isPlatformReady(store: Store): boolean {
   return PLATFORM_SLOTS.every((slot) => Boolean(getPlatformBinding(store, slot)));
+}
+
+export interface ResourceBootstrapResult {
+  downloaded: string[];
+  updated: string[];
+  failed: { ref: string; message: string }[];
+}
+
+/**
+ * setup 完成後，從市集匯入官方 Assistant / Skill（規劃書 §7.3 / §8.1）。
+ *
+ * 七個核心 Cube 已隨安裝匯入資源庫，這裡只處理 `kind` 不是 `cube` 的資源，
+ * 因此不會重複下載核心 Cube。市集來源在尚未綁定時會退回內建的官方市集。
+ */
+export async function bootstrapOfficialResources(deps: Deps): Promise<ResourceBootstrapResult> {
+  const result: ResourceBootstrapResult = { downloaded: [], updated: [], failed: [] };
+  const loaded = await loadMarketplace(deps);
+  if (!loaded) return result;
+
+  let entries;
+  try {
+    entries = await loaded.cube.listCubes();
+  } catch (error) {
+    result.failed.push({ ref: "marketplace.index", message: (error as Error).message });
+    return result;
+  }
+
+  for (const entry of entries) {
+    if ((entry.kind ?? "cube") === "cube") continue;
+    try {
+      const outcome = await downloadMarketplaceEntry(deps, loaded, entry);
+      (outcome.created ? result.downloaded : result.updated).push(outcome.ref);
+    } catch (error) {
+      result.failed.push({
+        ref: `${entry.id}@${entry.version}`,
+        message: (error as Error).message,
+      });
+    }
+  }
+  return result;
 }

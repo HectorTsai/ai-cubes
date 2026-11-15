@@ -7,7 +7,7 @@ import type { Deps } from "../config";
 
 export const SESSION_COOKIE = "cf_session";
 
-/** auth 插槽綁定前，任何存取者都視為系統管理員（規劃書 §10.2）。 */
+/** auth 插槽綁定前，任何存取者都視為系統管理員（規劃書 §1.3）。 */
 const VIRTUAL_ADMIN: SessionUser = {
   id: "system",
   email: "",
@@ -65,7 +65,12 @@ export function requireAdmin(c: Context<AppEnv>): SessionUser {
   return user;
 }
 
-export function requireDeveloper(c: Context<AppEnv>): SessionUser & { workspaceId: string } {
+/**
+ * API Keys、用量、綁定等資源都掛在 Workspace 上，與角色無關
+ * （`sys_api_keys.workspace_id NOT NULL`）；管理員也有自己的 Workspace，
+ * 因此這裡只檢查「已登入且有 Workspace」，不分 system_admin / developer。
+ */
+export function requireWorkspaceUser(c: Context<AppEnv>): SessionUser & { workspaceId: string } {
   const user = requireUser(c);
   if (!user.workspaceId) throw Errors.forbidden("此帳號沒有工作區");
   return user as SessionUser & { workspaceId: string };

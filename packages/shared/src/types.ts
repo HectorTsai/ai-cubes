@@ -119,6 +119,11 @@ export interface ExecutionPlan {
   agent: CubePlanRef;
   ai: CubePlanRef;
   policy: CubePlanRef;
+  /**
+   * 本次執行使用的 Assistant（規劃書 §8.1）。`systemPrompt` 已含領域守門與安全規則，
+   * 由內部區放在所有 system 訊息最前面。
+   */
+  assistant: { slug: string; name: string; systemPrompt: string } | null;
   skills: SkillPlan[];
   limits: {
     maxSteps: number;
@@ -193,11 +198,22 @@ export interface InstallationRecord {
 }
 
 /** marketplace cube 的契約邊界：只負責列表與下載，不碰 System DB。 */
+/**
+ * 市集條目的資源種類（規劃書 §8.3）。
+ *
+ * Cube 是壓縮檔（`cube.json` + entry）；Skill / Assistant 不是 Cube（規劃書 §2），
+ * 以 JSON 形式隨市集發佈，由 Kernel 分流寫入 `sys_skills` / `sys_assistants`。
+ */
+export type MarketplaceResourceKind = "cube" | "skill" | "assistant";
+
 export interface MarketplaceCubeEntry {
   id: string;
   name: string;
   version: string;
-  type: CubeType;
+  /** Cube 用 `<slot>-cube`；Skill / Assistant 資源用 `skill` / `assistant`。 */
+  type: CubeType | "skill" | "assistant";
+  /** 省略時視為 `cube`，維持舊市集相容。 */
+  kind?: MarketplaceResourceKind;
   description?: string;
   sizeBytes?: number;
   checksum?: string;

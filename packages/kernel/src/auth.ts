@@ -227,12 +227,13 @@ export function authenticateApiKey(
 }
 
 export function revokeApiKey(store: Store, workspaceId: string, id: string): boolean {
-  const result = store.run(
-    "UPDATE sys_api_keys SET revoked_at = ? WHERE id = ? AND workspace_id = ? AND revoked_at IS NULL",
-    Date.now(),
+  const existing = store.get<{ id: string }>(
+    "SELECT id FROM sys_api_keys WHERE id = ? AND workspace_id = ? AND revoked_at IS NULL",
     id,
     workspaceId,
   );
+  if (!existing) return false;
+  store.run("UPDATE sys_api_keys SET revoked_at = ? WHERE id = ?", Date.now(), existing.id);
   return true;
 }
 

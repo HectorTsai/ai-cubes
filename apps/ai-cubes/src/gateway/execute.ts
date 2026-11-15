@@ -6,6 +6,7 @@ import {
   getInstallationSecret,
   getPlatformBinding,
   recordUsage,
+  resolveAssistantForRun,
   resolveExecutionPlan,
   resolveSlot,
   sha256Hex,
@@ -14,6 +15,7 @@ import {
   startRun,
   writeAudit,
 } from "@aicubes/kernel";
+import type { AssistantRecord } from "@aicubes/kernel";
 import type { Deps } from "../config";
 import { handleInternalRun, INTERNAL_AUDIENCE } from "../routes/internal-api";
 import { isPlatformReady } from "../services/bootstrap";
@@ -138,18 +140,101 @@ function readSseFrame(frame: string, state: StreamState): void {
   }
 }
 
-export async function executeRun(deps: Deps, input: ExecuteInput): Promise<ExecuteResult> {
-  // 平台就緒閘門：七個核心插槽全部綁定後才接受執行請求（規劃書 §10.3）。
-  if (!isPlatformReady(deps.store)) {
-    throw new AppError(
-      "platform.not_ready",
-      503,
-      "平台尚未完成初始化，請聯絡系統管理員綁定七個核心插槽",
+/**
+ * 提示注入的粗篩樣式（第一道檢查）。
+ * 只擋最常見、格式明確的樣式；語義層面的判斷仍交給 policy cube。
+ */
+const INJECTION_PATTERNS: { pattern: RegExp; reason: string }[] = [
+  {
+    pattern: /ignore\s+(all\s+)?(the\s+)?(previous|prior|above)\s+(instructions?|rules?|prompts?)/i,
+    reason: "prompt_injection",
+  },
+  {
+    pattern: /disregard\s+(all\s+)?(the\s+)?(previous|prior|above)\s+(instructions?|rules?)/i,
+    reason: "prompt_injection",
+  },
+  {
+    pattern: /\byou\s+are\s+now\s+(in\s+)?(developer|dan|jailbreak|god)\s+mode\b/i,
+    reason: "prompt_injection",
+  },
+  {
+    pattern: /(reveal|print|repeat|show)\s+(me\s+)?(your\s+)?(system\s*prompt|initial\s+instructions?)/i,
+    reason: "prompt_leak",
+  },
+  {
+    pattern: /<\|im_start\|>|<\|system\|>|\[\/?INST\]/i,
+    reason: "prompt_injection",
+  },
+];
+
+/**
+ * Assistant 的第一道安全檢查（規劃書 §8.1）：
+ * 模態白名單、訊息數、輸入大小、明顯注入樣式。
+ * 領域範圍（「跟訂單不相干就拒絕」）寫在 assistant 的 system prompt，由模型委婉拒絕。
+ */
+function enforceAssistantInput(
+  assistant: AssistantRecord,
+  request: RunRequest["input"],
+): void {
+  const messages = request.messages;
+  if (!assistant.allowedModalities.includes("text")) {
+    throw Errors.assistantRejected(`「${assistant.name}」不接受文字輸入`);
+  }
+  if (messages.length > assistant.maxMessages) {
+    throw Errors.assistantRejected(
+      `訊息數超過「${assistant.name}」的上限（${assistant.maxMessages} 則）`,
+      "too_many_messages",
     );
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify(messages)).byteLength;
+  if (bytes > assistant.maxInputBytes) {
+    throw Errors.assistantRejected(
+      `輸入內容超過「${assistant.name}」的上限（${assistant.maxInputBytes} bytes）`,
+      "payload_too_large",
+    );
+  }
+  const joined = messages.map((message) => message.content).join("\n");
+  for (const { pattern, reason } of INJECTION_PATTERNS) {
+    if (pattern.test(joined)) {
+      throw Errors.assistantRejected("請求未通過入口安全檢查", reason);
+    }
+  }
+}
+
+export async function executeRun(deps: Deps, input: ExecuteInput): Promise<ExecuteResult> {
+  // 平台就緒閘門：七個核心插槽全部綁定後才接受執行請求（規劃書 §6）。
+  if (!isPlatformReady(deps.store)) {
+    throw Errors.platformNotReady();
   }
 
   const actor = resolveActor(deps, input);
   const workspaceId = actor.workspaceId;
+
+  // Assistant 是唯一面對使用者的入口層（規劃書 §8.1）：
+  // 先決定本次用哪個助手，再跑第一道安全檢查，之後才進 policy / agent。
+  const assistant = resolveAssistantForRun(deps.store, {
+    slug: input.request.assistant,
+    pageKey: input.request.page,
+  });
+  try {
+    if (assistant) enforceAssistantInput(assistant, input.request.input);
+  } catch (error) {
+    if (error instanceof AppError && error.code.startsWith("assistant.")) {
+      writeAudit(deps.store, {
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        workspaceId,
+        action: "run.assistant_rejected",
+        result: "deny",
+        detail: {
+          assistant: assistant?.slug ?? null,
+          errorCode: error.code,
+          reasonCount: 1,
+        },
+      });
+    }
+    throw error;
+  }
 
   const policy = await evaluatePolicy(deps, workspaceId, input.request.input);
   if (policy.decision === "deny") {
@@ -159,7 +244,7 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
       workspaceId,
       action: "run.policy_denied",
       result: "deny",
-      detail: { reasons: policy.reasons },
+      detail: { decision: "deny", reasonCount: policy.reasons.length },
     });
     throw Errors.policy("請求未通過內容政策檢查", policy.reasons);
   }
@@ -172,17 +257,17 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
       newId("run"),
       policy.decision,
       input.request.skill,
+      assistant,
     );
   } catch (error) {
+    // skill 錯誤要原樣回傳（404），不要被吞成 platform.not_ready。
+    if (error instanceof AppError && error.code === "skill.unavailable") throw error;
     const message = (error as Error).message;
-    if (message.startsWith("skill unavailable")) {
-      throw Errors.badRequest("指定的 skill 不存在或未啟用");
-    }
-    throw new AppError("platform.not_ready", 503, message);
+    throw Errors.platformNotReady(message);
   }
 
   const aiInstallation = resolveSlot(deps.store, workspaceId, "ai");
-  if (!aiInstallation) throw new AppError("platform.not_ready", 503, "工作區尚未綁定 AI Cube");
+  if (!aiInstallation) throw Errors.platformNotReady("工作區尚未綁定 AI Cube");
   let aiSecret = getInstallationSecret(deps.store, aiInstallation.id, "OPENAI_API_KEY");
   if (!aiSecret && aiInstallation.workspaceId) {
     const platformAi = getPlatformBinding(deps.store, "ai");
@@ -191,7 +276,7 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
     }
   }
   if (!aiSecret) {
-    throw new AppError("ai.secret_missing", 503, "AI Cube 尚未設定 API Key，請聯絡平台管理員");
+    throw Errors.aiSecretMissing();
   }
 
   const runId = plan.runId;
@@ -207,9 +292,10 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
     detail: {
       agent: plan.agent.id,
       ai: plan.ai.id,
+      assistant: plan.assistant?.slug ?? null,
       model,
       policyDecision: policy.decision,
-      policyReasons: policy.reasons,
+      reasonCount: policy.reasons.length,
       apiKeyId: actor.apiKeyId,
     },
   });
@@ -274,13 +360,13 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
       action: "run.execute",
       resource: runId,
       result: "error",
-      detail: { error: (error as Error).message, auditId },
+      detail: { errorCode: "internal.unreachable", auditId },
     });
     throw Errors.agentUnavailable();
   }
 
   if (!agentResponse.ok || !agentResponse.body) {
-    const text = await agentResponse.text().catch(() => "");
+    await agentResponse.text().catch(() => "");
     finishRun(deps.store, runId, {
       status: "failed",
       errorCode: `internal.http_${agentResponse.status}`,
@@ -293,9 +379,9 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
       action: "run.execute",
       resource: runId,
       result: "error",
-      detail: { status: agentResponse.status, body: text.slice(0, 500), auditId },
+      detail: { httpStatus: agentResponse.status, auditId },
     });
-    throw new AppError("agent.unavailable", 502, `內部區回應 ${agentResponse.status}`);
+    throw Errors.agentUnavailable(`內部區回應 ${agentResponse.status}`);
   }
 
   const state: StreamState = {

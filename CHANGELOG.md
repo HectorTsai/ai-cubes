@@ -6,6 +6,60 @@
 
 ## [Unreleased]
 
+### Sprint 4：Assistant 入口層、市集資源與設定頁
+
+#### Assistant（使用者入口層，規劃書 §2 / §8.1）
+- 新增 `sys_assistants` 與 `sys_page_assistants`（migration v3）：`packages/kernel/src/assistants.ts` 提供 CRUD、`resolveAssistantForPage`、`resolveAssistantForRun`、`buildAssistantSystemPrompt`。
+- 執行流程插入助手層：`/v1/runs` → 就緒閘門 → 解析助手（請求 `assistant` → 請求 `page` → 全域預設）→ 第一道安全檢查 → policy → agent。
+- 第一道安全檢查（`gateway/execute.ts`）：模態白名單、訊息數、輸入大小、明顯提示注入樣式；擋下時寫 `run.assistant_rejected` 稽核。
+- 助手的 system prompt 置於所有 system 訊息最前面（`routes/internal-api.ts`），`useTools = false` 時不帶任何 skill。
+- `resolveExecutionPlan()` 支援 assistant：只帶助手允許的 skill；請求指定的 skill 不在允許清單時回 `skill.unavailable`。
+- 預設助手 `assistant.basic-chat`：純聊天、不使用工具，setup 完成時自動建立。
+
+#### 市集資源（Skill / Assistant 不是 Cube）
+- 市集條目新增 `kind`（`cube` / `skill` / `assistant`，省略視為 `cube`）；Cube 為 zip，Skill / Assistant 為 JSON 封套。
+- 新增 `scripts/build-cubes.ts`（`bun run build:cubes`）：打包 `cubes/official/*`、收錄 `cubes/resources/official/*.json`，產生 `data/marketplace/index.json`。
+- 新增官方資源：`skill.tone-formal`、`skill.json-output`、`assistant.basic-chat`、`assistant.page-helper`。
+- `services/marketplace.ts` 新增 `downloadMarketplaceEntry()` 依 `kind` 分流寫入 `sys_cube_versions` / `sys_skills` / `sys_assistants`；`/admin/marketplace/:id/download` 改用它。
+- 市集載入新增內建來源：尚未綁定 `marketplace` 插槽時，改用資源庫中已安裝的 `official.marketplace.local`，不違反 §7.3「只種子、不自動綁定」。
+- setup 完成後呼叫 `bootstrapOfficialResources()` 從市集匯入官方 Assistant / Skill（核心七 Cube 仍隨安裝內建，不重複下載）。
+
+#### 管理頁與設定
+- 新增 `/admin/assistants`（列表、新增、編輯、啟停、刪除）與「頁面 → 助手」對應設定；導覽新增 Assistant。
+- 新增 `/admin/settings`（規劃書 §1.1 磁碟管理）：配額上限／已用量／使用率、自動清理說明、「立即清理」、未綁定版本清單。
+- 新增 `sys_page_assistants` 對應：精確頁面 → `*` 全域預設 → 內建預設助手。
+
+#### 綁定與權限
+- API Keys / 用量改為不分角色：`requireDeveloper` 更名為 `requireWorkspaceUser`（只檢查已登入且有 Workspace）；管理員導覽加入 `/app/keys`、`/app/usage`。
+- 用量頁新增全平台彙總（`usageSummaryAll` / `usageByWorkspace`），僅系統管理員可見。
+- `none`（拒絕繼承）模式可從 UI 設定；只有 `ai` / `agent` / `policy` 提供此選項，`resolveSlot()` 會阻斷平台 fallback。
+
+#### 錯誤碼與稽核
+- 新增 `assistant.rejected`、`assistant.not_found`。
+- 稽核白名單新增 `assistant`、`freedBytes`、`deletedCount`、`retentionDays`。
+- 修正：`skill.unavailable` 先前被誤轉成 `platform.not_ready`（`execute.ts` 只比對英文訊息），改以錯誤碼判斷。
+
+#### 測試
+- 新增 `packages/kernel/src/assistants.test.ts`（9 組）、`contract.test.ts` 新增「resolveSlot 綁定解析順序」5 組、`execute.test.ts` 新增助手注入攔截、未知助手、純聊天助手拒絕 skill、稽核記錄助手 4 組。
+
+#### UI 技術棧（UnoCSS + Alpine.js）
+- 移除 `tailwindcss`、`daisyui`、`@tailwindcss/cli` 與預先編譯的 `apps/ai-cubes/public/app.css`。
+- 新增 UnoCSS **執行時動態產生**：`apps/ai-cubes/src/services/uno.ts`（`presetWind3` + 與 daisyUI 等價的 shortcuts：btn/card/badge/table/alert/form 等；主題色 base-100~300、base-content、primary/success/warning/error）。
+  由 `app.ts` 的 HTML 後處理把 layout 的 `<!--uno-->` 佔位符換成「只含本次用到的 CSS」，並以 fingerprint 做 LRU 快取。
+- 新增 Alpine.js：`/assets/alpine.js` 直接提供官方 bundle（不打包）。
+- 全站改為三欄（規劃書 §5.3）：`lg` 以上左側選單固定、右側對話開啟時推擠內容（`lg:pr-[22rem]`）；窄螢幕兩側皆為覆蓋式抽屜（左上漢堡、右上「💬 對話」）。
+- 選單與抽屜改用 `x-data` / `@click` / `x-show`；右側對話的 SSE 串流改由 `Alpine.data('chatWidget')` 處理。
+- 新增 `POST /app/chat`：帶目前頁面路徑，由後端解析該用哪個 Assistant。
+- `views/setup.ts`、`views/public.ts`、`routes/website.ts` 的獨立頁面也改用同一套即時 CSS。
+- `packages/ui` 僅保留 workspace 形狀，不再提供 Tailwind 入口。
+
+#### 規格書
+- 升為 v7.4：新增 §5.3 UI 佈局（左選單 / 中內容 / 右對話三欄 Drawer）、§2 補 Assistant 定義、§7.3 補官方資源下載流程、§8.1 補市集條目格式與助手執行位置、§9.2 補錯誤碼。
+- 升為 v7.5：**規格書拆成兩份**。
+  - `docs/規劃書.md` 只保留平台契約與邊界（插槽、綁定解析、資料存放、市集邊界、錯誤碼、開發規範）；§9.1 明訂「平台規則寫平台、實作寫應用層」。
+  - 新增 `apps/ai-cubes/docs/規劃書.md`（應用層實作規劃書 v1.0）：服務拓樸與兩個 Port、路由總表、UI 三欄與 UnoCSS 執行時產生／Alpine 行為、Assistant 執行路徑、Setup 頁面流程、頁面權限、應用層測試。
+  - 平台文件中的 §5.3 / §7 / §8.1 / §9.4 只保留原則，實作細節改以連結指向應用層文件。
+
 ### Sprint 1：可啟動的應用層與部署
 
 #### Setup 精靈

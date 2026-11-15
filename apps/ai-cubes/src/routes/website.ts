@@ -142,7 +142,7 @@ export function errorPage(status: number, message: string): Response {
     .replace(/"/g, "&quot;");
   return new Response(
     `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>${status}</title>
-     <link rel="stylesheet" href="/assets/app.css"></head>
+     <!--uno--></head>
      <body class="min-h-screen bg-base-200"><div class="mx-auto max-w-md px-4 py-24">
      <div class="card border border-base-300 bg-base-100"><div class="card-body">
      <h1 class="text-3xl font-semibold">${status}</h1>

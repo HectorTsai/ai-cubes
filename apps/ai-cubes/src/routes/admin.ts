@@ -1,48 +1,80 @@
 import { Hono } from "hono";
 import {
+  clearPageAssistant,
+  createAssistant,
   createSkill,
   cubeHealth,
+  deleteAssistant,
   encryptSecret,
   errorCodeBreakdown,
+  getAssistant,
   getCubeVersion,
   getInstallation,
   getInstallationSecret,
   getPlatformBinding,
   getSkill,
   isBootstrapComplete,
+  listAssistants,
   listAudit,
   listCubeVersions,
   listInstallations,
+  listPageAssistants,
   listSkills,
   recentRuns,
+  setAssistantEnabled,
   setBinding,
+  setPageAssistant,
   setSkillEnabled,
+  updateAssistant,
   updateSkill,
   upsertInstallationSecret,
+  verifyAgainstScope,
   verifyBoundScope,
   writeAudit,
 } from "@aicubes/kernel";
 import { installCubeFromZip } from "@aicubes/cube-loader";
-import type { BindingRow } from "@aicubes/kernel";
+import type { BindingRow, InstallationView } from "@aicubes/kernel";
 import type { CubeVersionRecord, MarketplaceCubeEntry } from "@aicubes/shared";
-import { AppError, Errors, skillSchema } from "@aicubes/shared";
+import { AppError, Errors, assistantSchema, pageAssistantSchema, skillSchema } from "@aicubes/shared";
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { requireAdmin } from "../middleware/session";
 import { ensurePlatformInstallation, isPlatformReady, slotStatuses } from "../services/bootstrap";
-import { loadMarketplace } from "../services/marketplace";
-import { assertQuota, deleteVersion, isVersionBound } from "../services/storage";
+import { downloadMarketplaceEntry, loadMarketplace } from "../services/marketplace";
+import { assertQuota, cleanupUnusedVersions, deleteVersion, isVersionBound, quotaBytes, usedBytes } from "../services/storage";
 import {
   adminAiPage,
+  adminAssistantEditPage,
+  adminAssistantsPage,
   adminAuditPage,
   adminBindingsPage,
   adminCubesPage,
   adminDashboard,
   adminMarketplacePage,
+  adminSettingsPage,
   adminSkillEditPage,
   adminSkillsPage,
   adminUsersPage,
 } from "../views/admin";
+
+/** 解析 Assistant 表單（checkbox 多值要用 FormData.getAll）。 */
+function parseAssistantForm(form: FormData) {
+  const get = (key: string) => String(form.get(key) ?? "");
+  return {
+    slug: get("slug").trim(),
+    name: get("name").trim(),
+    description: get("description").trim(),
+    systemPrompt: get("systemPrompt"),
+    scopeDescription: get("scopeDescription"),
+    outOfScopeReply: get("outOfScopeReply"),
+    skillSlugs: form.getAll("skillSlugs").map(String).filter(Boolean),
+    useTools: get("useTools") === "1",
+    allowedModalities: form.getAll("allowedModalities").map(String),
+    maxInputBytes: Number(get("maxInputBytes") || 32768),
+    maxMessages: Number(get("maxMessages") || 32),
+    enabled: get("enabled") === "1",
+  };
+}
 
 const SLOT_TYPES: Record<string, string> = {
   marketplace: "marketplace-cube",
@@ -68,7 +100,7 @@ function readConfig(value: unknown): Record<string, unknown> {
   } catch {
     // ignore
   }
-  throw new AppError("binding.invalid_config", 400, "Cube 設定必須是合法 JSON 物件");
+  throw Errors.bindingInvalidConfig();
 }
 
 function skillFromBody(body: Record<string, string | File>) {
@@ -299,6 +331,32 @@ export function adminRoutes(deps: Deps) {
     const version = publishedVersionOrThrow(deps, versionId);
     if (version.type !== type) throw Errors.badRequest("選擇的 Cube 版本不適用於此插槽");
     const config = readConfig(body.config);
+    // 綁定即驗證：先在記憶體以候選 installation 驗證契約，失敗不動既有綁定。
+    const candidate: InstallationView = {
+      id: "pending",
+      workspaceId: null,
+      cubeVersionId: version.id,
+      config,
+      status: "unverified",
+      isolationLevel: "worker",
+      version,
+    };
+    const check = verifyAgainstScope(deps.store, candidate, null);
+    if (!check.ok) {
+      writeAudit(deps.store, {
+        actorType: "user",
+        actorId: user.id,
+        action: "binding.platform.update",
+        resource: slot,
+        result: "error",
+        detail: { slot, cubeId: version.cubeId, cubeVersion: version.version },
+      });
+      return c.redirect(
+        `/admin/bindings?error=${encodeURIComponent(
+          `契約驗證未通過，已保留原有綁定：${check.reasons.join("；")}`,
+        )}`,
+      );
+    }
     const installationId = ensurePlatformInstallation(deps, version, config);
     setBinding(deps.store, {
       scope: "platform",
@@ -306,7 +364,7 @@ export function adminRoutes(deps: Deps) {
       installationId,
       allowInherit: body.allowInherit === "1",
     });
-    // 綁定即驗證：通過轉 active，失敗維持 unverified 並回報原因。
+    // 新綁定的 provider 可能讓先前 unverified 的插槽通過，重新驗證整個 scope。
     const results = verifyBoundScope(deps.store, null);
     const failed = results.filter((result) => !result.ok);
     writeAudit(deps.store, {
@@ -360,25 +418,27 @@ export function adminRoutes(deps: Deps) {
     if (!loaded) throw Errors.badRequest("尚未綁定可用的 marketplace Cube");
     const cubeId = c.req.param("id");
     try {
-      const bytes = await loaded.cube.fetchCube(cubeId);
-      assertQuota(deps.store, bytes.byteLength);
-      const version = installCubeFromZip(
-        deps.store,
-        deps.config.paths,
-        new Uint8Array(bytes),
-        { status: "published" },
-      );
+      const entries = await loaded.cube.listCubes();
+      const entry = entries.find((candidate) => candidate.id === cubeId);
+      if (!entry) throw Errors.notFound("市集沒有此項目");
+      const outcome = await downloadMarketplaceEntry(deps, loaded, entry);
       writeAudit(deps.store, {
         actorType: "user",
         actorId: user.id,
         action: "marketplace.download",
-        resource: `${version.cubeId}@${version.version}`,
+        resource: `${entry.id}@${entry.version}`,
         result: "ok",
-        detail: { cubeId: version.cubeId, cubeVersion: version.version },
+        detail: { cubeId: entry.id, cubeVersion: entry.version },
       });
-      return c.redirect(
-        `/admin/marketplace?ok=${encodeURIComponent(`已下載 ${version.cubeId}@${version.version}，綁定時才會驗證契約`)}`,
-      );
+      const message =
+        (entry.kind ?? "cube") === "cube"
+          ? outcome.created
+            ? `已下載 ${outcome.ref}，綁定時才會驗證契約`
+            : `${outcome.ref} 已存在，略過下載`
+          : outcome.created
+            ? `已安裝 ${outcome.kind}：${outcome.ref}`
+            : `已更新 ${outcome.kind}：${outcome.ref}`;
+      return c.redirect(`/admin/marketplace?ok=${encodeURIComponent(message)}`);
     } catch (cause) {
       const message = cause instanceof AppError ? cause.message : (cause as Error).message;
       writeAudit(deps.store, {
@@ -449,9 +509,160 @@ export function adminRoutes(deps: Deps) {
       action: "ai.settings.update",
       resource: current.id,
       result: "ok",
-      detail: { baseUrl: config.baseUrl, model: config.model, secretUpdated: Boolean(apiKey) },
+      detail: { model: config.model, secretUpdated: Boolean(apiKey) },
     });
     return c.redirect(`/admin/ai?ok=${encodeURIComponent("AI 設定已更新")}`);
+  });
+
+  /* ---------------- Assistant（使用者入口層） ---------------- */
+
+  router.get("/admin/assistants", (c) => {
+    const user = requireAdmin(c);
+    return c.html(
+      adminAssistantsPage({
+        user,
+        assistants: listAssistants(deps.store),
+        pages: listPageAssistants(deps.store),
+        ok: c.req.query("ok") ?? null,
+        error: c.req.query("error") ?? null,
+      }),
+    );
+  });
+
+  router.post("/admin/assistants", async (c) => {
+    const user = requireAdmin(c);
+    const parsed = assistantSchema.safeParse(parseAssistantForm(await c.req.formData()));
+    if (!parsed.success) {
+      return c.redirect(
+        `/admin/assistants?error=${encodeURIComponent(parsed.error.issues[0]?.message ?? "輸入不正確")}`,
+      );
+    }
+    const assistant = createAssistant(deps.store, parsed.data, user.id);
+    writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "assistant.create",
+      resource: assistant.slug,
+      result: "ok",
+      detail: { assistant: assistant.slug, enabled: assistant.enabled },
+    });
+    return c.redirect(`/admin/assistants?ok=${encodeURIComponent(`已建立 ${assistant.name}`)}`);
+  });
+
+  // 頁面對應必須排在 /admin/assistants/:id 之前，否則 "pages" 會被當成 id。
+  router.post("/admin/assistants/pages", async (c) => {
+    const user = requireAdmin(c);
+    const body = await c.req.parseBody();
+    const parsed = pageAssistantSchema.safeParse({
+      pageKey: String(body.pageKey ?? "").trim(),
+      assistantSlug: String(body.assistantSlug ?? "").trim(),
+    });
+    if (!parsed.success) {
+      return c.redirect(
+        `/admin/assistants?error=${encodeURIComponent(parsed.error.issues[0]?.message ?? "輸入不正確")}`,
+      );
+    }
+    const assistant = listAssistants(deps.store).find(
+      (item) => item.slug === parsed.data.assistantSlug,
+    );
+    if (!assistant) {
+      return c.redirect(`/admin/assistants?error=${encodeURIComponent("選擇的助手不存在")}`);
+    }
+    setPageAssistant(deps.store, parsed.data.pageKey, assistant.id);
+    writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "assistant.page.update",
+      resource: parsed.data.pageKey,
+      result: "ok",
+      detail: { assistant: assistant.slug },
+    });
+    return c.redirect(
+      `/admin/assistants?ok=${encodeURIComponent(`已設定 ${parsed.data.pageKey} → ${assistant.name}`)}`,
+    );
+  });
+
+  router.post("/admin/assistants/pages/delete", async (c) => {
+    const user = requireAdmin(c);
+    const body = await c.req.parseBody();
+    const pageKey = String(body.pageKey ?? "").trim();
+    if (!pageKey) throw Errors.badRequest("缺少 pageKey");
+    clearPageAssistant(deps.store, pageKey);
+    writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "assistant.page.delete",
+      resource: pageKey,
+      result: "ok",
+    });
+    return c.redirect("/admin/assistants");
+  });
+
+  router.get("/admin/assistants/:id", (c) => {
+    const user = requireAdmin(c);
+    const assistant = getAssistant(deps.store, c.req.param("id"));
+    if (!assistant) throw Errors.notFound("assistant 不存在");
+    return c.html(
+      adminAssistantEditPage({
+        user,
+        assistant,
+        skills: listSkills(deps.store),
+        error: c.req.query("error") ?? null,
+      }),
+    );
+  });
+
+  router.post("/admin/assistants/:id", async (c) => {
+    const user = requireAdmin(c);
+    const id = c.req.param("id");
+    const parsed = assistantSchema.safeParse(parseAssistantForm(await c.req.formData()));
+    if (!parsed.success) {
+      return c.redirect(
+        `/admin/assistants/${id}?error=${encodeURIComponent(parsed.error.issues[0]?.message ?? "輸入不正確")}`,
+      );
+    }
+    const assistant = updateAssistant(deps.store, id, parsed.data);
+    writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "assistant.update",
+      resource: assistant.slug,
+      result: "ok",
+      detail: { assistant: assistant.slug, enabled: assistant.enabled },
+    });
+    return c.redirect(`/admin/assistants?ok=${encodeURIComponent(`已更新 ${assistant.name}`)}`);
+  });
+
+  router.post("/admin/assistants/:id/toggle", (c) => {
+    const user = requireAdmin(c);
+    const assistant = getAssistant(deps.store, c.req.param("id"));
+    if (!assistant) throw Errors.notFound("assistant 不存在");
+    setAssistantEnabled(deps.store, assistant.id, !assistant.enabled);
+    writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "assistant.toggle",
+      resource: assistant.slug,
+      result: "ok",
+      detail: { assistant: assistant.slug, enabled: !assistant.enabled },
+    });
+    return c.redirect("/admin/assistants");
+  });
+
+  router.post("/admin/assistants/:id/delete", (c) => {
+    const user = requireAdmin(c);
+    const assistant = getAssistant(deps.store, c.req.param("id"));
+    if (!assistant) throw Errors.notFound("assistant 不存在");
+    deleteAssistant(deps.store, assistant.id);
+    writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "assistant.delete",
+      resource: assistant.slug,
+      result: "ok",
+      detail: { assistant: assistant.slug },
+    });
+    return c.redirect(`/admin/assistants?ok=${encodeURIComponent(`已刪除 ${assistant.name}`)}`);
   });
 
   router.get("/admin/skills", (c) => {
@@ -535,7 +746,61 @@ export function adminRoutes(deps: Deps) {
 
   router.get("/admin/audit", (c) => {
     const user = requireAdmin(c);
-    return c.html(adminAuditPage({ user, logs: listAudit(deps.store, 200) }));
+    // 管理員僅能查看平台級操作（規劃書 §4.6 / §5.2）。
+    return c.html(
+      adminAuditPage({ user, logs: listAudit(deps.store, { platformOnly: true, limit: 200 }) }),
+    );
+  });
+
+  router.get("/admin/settings", (c) => {
+    const user = requireAdmin(c);
+    const versions = listCubeVersions(deps.store);
+    return c.html(
+      adminSettingsPage({
+        user,
+        quotaBytes: quotaBytes(),
+        usedBytes: usedBytes(deps.store),
+        // 未綁定的版本才可清理；清單同時用來呈現「手動清理」入口（規劃書 §1.1）。
+        versions: versions.map((version) => ({
+          ...version,
+          bound: isVersionBound(deps.store, version.id),
+        })),
+        retentionDays: 30,
+        ok: c.req.query("ok") ?? null,
+        error: c.req.query("error") ?? null,
+      }),
+    );
+  });
+
+  router.post("/admin/settings/cleanup", (c) => {
+    const user = requireAdmin(c);
+    try {
+      const result = cleanupUnusedVersions(deps);
+      writeAudit(deps.store, {
+        actorType: "user",
+        actorId: user.id,
+        action: "storage.cleanup",
+        resource: "sys_cube_versions",
+        result: "ok",
+        detail: { deletedCount: result.deleted.length, freedBytes: result.freedBytes },
+      });
+      return c.redirect(
+        `/admin/settings?ok=${encodeURIComponent(
+          `已清理 ${result.deleted.length} 個未使用版本，釋放 ${(result.freedBytes / 1024).toFixed(1)} KB`,
+        )}`,
+      );
+    } catch (error) {
+      const message = error instanceof AppError ? error.message : (error as Error).message;
+      writeAudit(deps.store, {
+        actorType: "user",
+        actorId: user.id,
+        action: "storage.cleanup",
+        resource: "sys_cube_versions",
+        result: "error",
+        detail: { errorCode: error instanceof AppError ? error.code : "system.internal" },
+      });
+      return c.redirect(`/admin/settings?error=${encodeURIComponent(`清理失敗：${message}`)}`);
+    }
   });
 
   return router;

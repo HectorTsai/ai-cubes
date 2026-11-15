@@ -111,6 +111,10 @@ export const runRequestSchema = z
   .object({
     agent: z.string().max(80).optional(),
     skill: z.string().max(80).optional(),
+    /** 指定本次執行使用的 Assistant slug；未指定時由平台決定（頁面對應 → 全域預設）。 */
+    assistant: z.string().min(1).max(80).optional(),
+    /** 頁面標識，讓平台用 `sys_page_assistants` 的對應挑選助手（例如 `/docs`）。 */
+    page: z.string().min(1).max(200).optional(),
     input: z
       .object({
         messages: z
@@ -231,5 +235,39 @@ export const skillSchema = z
     description: z.string().max(500).default(""),
     content: z.string().min(1).max(40000),
     enabled: z.boolean().default(true),
+  })
+  .strict();
+
+const modalitySchema = z.enum(["text", "image", "audio"]);
+
+/**
+ * Assistant 是「唯一面對使用者的入口層」（規劃書 §8.1）：
+ * systemPrompt 描述它是什麼助手、負責什麼；scopeDescription 界定可回答範圍。
+ */
+export const assistantSchema = z
+  .object({
+    slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,40}$/, "slug 只能使用小寫英數字與連字號"),
+    name: z.string().min(1).max(80),
+    description: z.string().max(500).default(""),
+    systemPrompt: z.string().min(1).max(20000),
+    scopeDescription: z.string().max(2000).default(""),
+    outOfScopeReply: z.string().max(500).default(""),
+    skillSlugs: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]{1,40}$/)).max(50).default([]),
+    useTools: z.boolean().default(true),
+    allowedModalities: z.array(modalitySchema).min(1).default(["text"]),
+    maxInputBytes: z.coerce.number().int().min(256).max(1_048_576).default(32768),
+    maxMessages: z.coerce.number().int().min(1).max(50).default(32),
+    enabled: z.boolean().default(true),
+  })
+  .strict();
+
+/** 管理員設定「哪個頁面用哪個助手」；`*` 是全域預設。 */
+export const pageAssistantSchema = z
+  .object({
+    pageKey: z
+      .string()
+      .regex(/^(\*|\/[A-Za-z0-9\-_/]*)$/, "頁面必須是 * 或以 / 開頭的路徑")
+      .max(200),
+    assistantSlug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,40}$/),
   })
   .strict();

@@ -3,3 +3,4 @@ data/
 dist-cubes/
 *.log
 .DS_Store
+.dsh/

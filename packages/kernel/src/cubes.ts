@@ -12,7 +12,10 @@ import type {
   InstallationStatus,
 } from "@aicubes/shared";
 import type { Store } from "./db";
+import { buildAssistantSystemPrompt } from "./assistants";
+import type { AssistantRecord } from "./assistants";
 import { listEnabledSkills } from "./skills";
+import type { SkillRecord } from "./skills";
 
 export interface VersionRow {
   id: string;
@@ -339,12 +342,42 @@ export function upsertInstallationSecret(
   );
 }
 
+/**
+ * 選出這次執行要帶的 skill（規劃書 §8.1）：
+ * - 沒有 assistant：維持舊行為（全部啟用，或指定單一）。
+ * - `assistant.useTools = false`：一律不帶 skill / tool（例如預設聊天助手）。
+ * - 有 assistant：只允許 assistant 設定的 skill；請求指定的必須在允許清單內。
+ */
+function selectSkills(
+  enabledSkills: SkillRecord[],
+  skillSlug: string | undefined,
+  assistant: AssistantRecord | null | undefined,
+): SkillRecord[] {
+  if (!assistant) {
+    const selected = skillSlug
+      ? enabledSkills.filter((skill) => skill.slug === skillSlug)
+      : enabledSkills;
+    if (skillSlug && selected.length === 0) throw Errors.skillUnavailable(skillSlug);
+    return selected;
+  }
+  if (!assistant.useTools) {
+    if (skillSlug) throw Errors.skillUnavailable(skillSlug);
+    return [];
+  }
+  const allowed = enabledSkills.filter((skill) => assistant.skillSlugs.includes(skill.slug));
+  if (!skillSlug) return allowed;
+  const selected = allowed.filter((skill) => skill.slug === skillSlug);
+  if (selected.length === 0) throw Errors.skillUnavailable(skillSlug);
+  return selected;
+}
+
 export function resolveExecutionPlan(
   store: Store,
   workspaceId: string,
   runId: string,
   policyDecision: "allow" | "rewrite" | "deny" = "allow",
   skillSlug?: string,
+  assistant?: AssistantRecord | null,
 ): ExecutionPlan {
   const agent = resolveSlot(store, workspaceId, "agent");
   const ai = resolveSlot(store, workspaceId, "ai");
@@ -357,12 +390,7 @@ export function resolveExecutionPlan(
   if (policy.status !== "active") throw Errors.installationUnverified("policy");
 
   const enabledSkills = listEnabledSkills(store);
-  const selectedSkills = skillSlug
-    ? enabledSkills.filter((skill) => skill.slug === skillSlug)
-    : enabledSkills;
-  if (skillSlug && selectedSkills.length === 0) {
-    throw Errors.skillUnavailable(skillSlug);
-  }
+  const selectedSkills = selectSkills(enabledSkills, skillSlug, assistant);
 
   const agentEntry = agent.version.manifest.entry ?? null;
   const aiEntry = ai.version.manifest.entry ?? null;
@@ -371,6 +399,13 @@ export function resolveExecutionPlan(
   return {
     runId,
     tenantId: workspaceId,
+    assistant: assistant
+      ? {
+          slug: assistant.slug,
+          name: assistant.name,
+          systemPrompt: buildAssistantSystemPrompt(assistant),
+        }
+      : null,
     agent: {
       id: agent.version.cubeId,
       version: agent.version.version,

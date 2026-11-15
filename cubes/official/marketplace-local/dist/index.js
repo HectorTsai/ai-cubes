@@ -2,8 +2,8 @@
  * Official local-directory marketplace cube (marketplace.registry v1.0).
  *
  * 契約只有兩個方法：
- *   listCubes()      → 回傳 index.json 中的條目
- *   fetchCube(id)    → 回傳該 Cube 的 zip 位元組
+ *   listCubes()      → 回傳 index.json 中的條目（含 kind：cube / skill / assistant）
+ *   fetchCube(id)    → 回傳該條目的檔案位元組（Cube 是 zip，Skill / Assistant 是 JSON）
  *
  * 這個 Cube 不碰 System DB；解壓、驗證與寫入都由 Kernel 負責。
  * index.json 格式：[{ "id", "name", "version", "type", "description?", "sizeBytes?", "checksum?", "file" }]
@@ -37,6 +37,8 @@ export default {
           name: String(entry.name ?? entry.id),
           version: String(entry.version),
           type: String(entry.type),
+          // 省略時視為 cube，維持舊 registry 相容。
+          kind: entry.kind ? String(entry.kind) : "cube",
           description: entry.description ? String(entry.description) : undefined,
           sizeBytes: entry.sizeBytes ? Number(entry.sizeBytes) : undefined,
           checksum: entry.checksum ? String(entry.checksum) : undefined,

@@ -284,12 +284,25 @@ export async function handleInternalRun(
             config: plan.ai.config,
             secrets: { OPENAI_API_KEY: aiApiKey },
           },
-          skills: plan.skills.map((skill) => ({
-            id: skill.id,
-            slug: skill.slug,
-            name: skill.name,
-            content: skill.content,
-          })),
+          // Assistant 的 system prompt 放在所有 system 訊息最前面（領域守門優先）。
+          skills: [
+            ...(plan.assistant
+              ? [
+                  {
+                    id: `assistant:${plan.assistant.slug}`,
+                    slug: plan.assistant.slug,
+                    name: plan.assistant.name,
+                    content: plan.assistant.systemPrompt,
+                  },
+                ]
+              : []),
+            ...plan.skills.map((skill) => ({
+              id: skill.id,
+              slug: skill.slug,
+              name: skill.name,
+              content: skill.content,
+            })),
+          ],
           input,
           limits: plan.limits,
         },

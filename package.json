@@ -11,22 +11,20 @@
     "dev": "bun run scripts/dev.ts",
     "start": "bun apps/ai-cubes/src/index.ts",
     "dev:server": "bun --hot apps/ai-cubes/src/index.ts",
-    "build:css": "bunx @tailwindcss/cli -i packages/ui/src/app.css -o apps/ai-cubes/public/app.css --minify",
     "build:cubes": "bun run scripts/build-cubes.ts",
     "test": "bun test",
     "typecheck": "bunx tsc --noEmit"
   },
   "dependencies": {
+    "alpinejs": "^3.17.5",
     "fflate": "^0.8.2",
     "hono": "^4.6.14",
     "jose": "^5.9.6",
+    "unocss": "^66.13.0",
     "zod": "^3.24.1"
   },
   "devDependencies": {
-    "@tailwindcss/cli": "^4.1.0",
     "@types/bun": "^1.2.0",
-    "daisyui": "^5.0.0",
-    "tailwindcss": "^4.1.0",
     "typescript": "^5.7.0"
   }
 }

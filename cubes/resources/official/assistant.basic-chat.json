@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "assistant",
+  "id": "assistant.basic-chat",
+  "version": "1.0.0",
+  "payload": {
+    "slug": "basic-chat",
+    "name": "預設聊天助手",
+    "description": "全域預設的純聊天助手，不使用任何工具或 skill。",
+    "systemPrompt": "你是 Ai-Cubes 平台的預設聊天助手。\n你協助使用者理解平台功能、操作方式與 API 用法；回答要具體、可執行。",
+    "scopeDescription": "",
+    "outOfScopeReply": "抱歉，我只協助處理與此服務相關的問題。",
+    "skillSlugs": [],
+    "useTools": false,
+    "allowedModalities": ["text"],
+    "maxInputBytes": 32768,
+    "maxMessages": 32,
+    "enabled": true
+  }
+}

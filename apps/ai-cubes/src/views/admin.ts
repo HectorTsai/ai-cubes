@@ -1,4 +1,5 @@
 import type {
+  AssistantRecord,
   AuditRow,
   BindingRow,
   CubeHealthRow,
@@ -20,6 +21,8 @@ const typeNames: Record<string, string> = {
   "store-cube": "Store",
   "auth-cube": "Auth",
   "tool-cube": "Tool",
+  skill: "Skill",
+  assistant: "Assistant",
 };
 
 const slotNames: Record<string, string> = {
@@ -80,7 +83,7 @@ export function adminDashboard(input: {
           <div class="card-body">
             <div class="flex items-center justify-between">
               <h2 class="font-semibold">平台插槽</h2>
-              ${badge(ready ? "已就緒" : `${boundCount}/5`, ready ? "success" : "warning")}
+              ${badge(ready ? "已就緒" : `${boundCount}/${slots.length}`, ready ? "success" : "warning")}
             </div>
             <ul class="mt-3 space-y-2">
               ${slots
@@ -592,3 +595,316 @@ export function adminSkillEditPage(input: {
   });
 }
 
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+/**
+ * 系統設定：磁碟管理（規劃書 §1.1）。
+ * 只顯示容量與未綁定版本；已綁定的版本不提供刪除入口。
+ */
+export function adminSettingsPage(input: {
+  user: SessionUser;
+  quotaBytes: number;
+  usedBytes: number;
+  versions: (CubeVersionRecord & { bound: boolean })[];
+  retentionDays: number;
+  ok?: string | null;
+  error?: string | null;
+}): string {
+  const { user, quotaBytes, usedBytes, versions, retentionDays, ok, error } = input;
+  const percent = quotaBytes > 0 ? Math.min(100, Math.round((usedBytes / quotaBytes) * 100)) : 0;
+  const reapable = versions.filter((version) => !version.bound);
+  const rows = reapable.map(
+    (version) => `<tr>
+      <td>
+        <div class="font-medium">${esc(version.name)}</div>
+        <div class="font-mono text-xs text-base-content/50">${esc(version.cubeId)}</div>
+      </td>
+      <td class="font-mono text-xs">${esc(version.version)}</td>
+      <td class="text-right text-xs">${esc(formatBytes(version.sizeBytes))}</td>
+      <td class="text-xs text-base-content/60">${esc(new Date(version.createdAt).toLocaleString("zh-TW"))}</td>
+      <td class="text-right">
+        <form method="post" action="/admin/cubes/${esc(version.id)}/delete" class="inline"
+          onsubmit="return confirm('刪除 ${esc(version.cubeId)}@${esc(version.version)}？此動作無法復原。')">
+          <button class="btn btn-ghost btn-xs text-error" type="submit">刪除</button>
+        </form>
+      </td>
+    </tr>`,
+  );
+  return layout({
+    title: "系統設定",
+    user,
+    active: "/admin/settings",
+    content: `
+      ${pageHeader("系統設定", "磁碟用量與 Cube 版本清理（規劃書 §1.1）。")}
+      ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined })}
+      <div class="grid gap-5 lg:grid-cols-3">
+        <div class="card border border-base-300 bg-base-100 lg:col-span-2">
+          <div class="card-body">
+            <h2 class="font-semibold">Cube 儲存空間</h2>
+            <div class="mt-2 flex items-end justify-between gap-3">
+              <div class="text-3xl font-semibold">${esc(formatBytes(usedBytes))}</div>
+              <div class="text-sm text-base-content/60">上限 ${esc(formatBytes(quotaBytes))} · 已使用 ${percent}%</div>
+            </div>
+            <progress class="progress ${percent >= 90 ? "progress-error" : percent >= 70 ? "progress-warning" : "progress-primary"} mt-3 w-full" value="${percent}" max="100"></progress>
+            <p class="mt-3 text-xs text-base-content/50">
+              容量上限可用 <code class="font-mono">AICUBES_STORAGE_QUOTA_BYTES</code> 覆寫。
+              下載與匯入前會檢查，滿載時直接拒絕並提示清理。
+            </p>
+          </div>
+        </div>
+        <div class="card border border-base-300 bg-base-100">
+          <div class="card-body">
+            <h2 class="font-semibold">自動清理</h2>
+            <p class="mt-1 text-xs text-base-content/60">
+              每日凌晨刪除「未被任何平台 / 工作區綁定」且「安裝超過 ${esc(retentionDays)} 天」的版本。
+              刪除前會重新查詢綁定，避免競態。
+            </p>
+            <form method="post" action="/admin/settings/cleanup" class="mt-3"
+              onsubmit="return confirm('立即清理未綁定且逾齡的版本？')">
+              <button class="btn btn-outline btn-sm" type="submit" ${reapable.length === 0 ? "disabled" : ""}>
+                立即清理
+              </button>
+            </form>
+            <p class="mt-2 text-xs text-base-content/50">目前有 ${esc(reapable.length)} 個未綁定版本。</p>
+          </div>
+        </div>
+      </div>
+      <div class="mt-6">
+        <h2 class="mb-3 font-semibold">未綁定的版本</h2>
+        <p class="mb-3 text-xs text-base-content/50">已綁定的版本不在此列；請先解除綁定才能刪除。</p>
+        ${table(
+          ["Cube", "版本", "大小", "安裝時間", ""],
+          rows,
+          "沒有未綁定的版本。",
+        )}
+      </div>
+    `,
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Assistant 管理                                                      */
+/* ------------------------------------------------------------------ */
+
+const modalityNames: Record<string, string> = {
+  text: "文字",
+  image: "圖片",
+  audio: "語音",
+};
+
+export function adminAssistantsPage(input: {
+  user: SessionUser;
+  assistants: AssistantRecord[];
+  pages: { pageKey: string; assistantId: string }[];
+  ok?: string | null;
+  error?: string | null;
+}): string {
+  const { user, assistants, pages, ok, error } = input;
+  const byId = new Map(assistants.map((assistant) => [assistant.id, assistant]));
+  const rows = assistants.map((assistant) => {
+    const usedBy = pages.filter((page) => page.assistantId === assistant.id).map((page) => page.pageKey);
+    return `<tr>
+      <td>
+        <div class="font-medium">${esc(assistant.name)}</div>
+        <div class="font-mono text-xs text-base-content/50">${esc(assistant.slug)}</div>
+      </td>
+      <td class="text-xs">${esc(assistant.scopeDescription || "不限範圍")}</td>
+      <td>
+        ${
+          assistant.useTools
+            ? badge(`工具 ${assistant.skillSlugs.length} 個`, "primary")
+            : badge("純聊天（不使用工具）", "neutral")
+        }
+      </td>
+      <td class="text-xs">${usedBy.length ? usedBy.map((key) => `<code class="font-mono">${esc(key)}</code>`).join(" ") : "—"}</td>
+      <td>${badge(assistant.enabled ? "啟用" : "停用", assistant.enabled ? "success" : "neutral")}</td>
+      <td class="text-right">
+        <a class="btn btn-ghost btn-xs" href="/admin/assistants/${esc(assistant.id)}">編輯</a>
+        <form method="post" action="/admin/assistants/${esc(assistant.id)}/toggle" class="inline">
+          <button class="btn btn-ghost btn-xs" type="submit">${assistant.enabled ? "停用" : "啟用"}</button>
+        </form>
+        ${
+          usedBy.length > 0
+            ? `<button class="btn btn-ghost btn-xs text-base-content/40" type="button" disabled title="仍被頁面對應使用">刪除</button>`
+            : `<form method="post" action="/admin/assistants/${esc(assistant.id)}/delete" class="inline"
+                 onsubmit="return confirm('刪除 ${esc(assistant.name)}？此動作無法復原。')">
+                 <button class="btn btn-ghost btn-xs text-error" type="submit">刪除</button>
+               </form>`
+        }
+      </td>
+    </tr>`;
+  });
+
+  const pageRows = pages.map((page) => {
+    const assistant = byId.get(page.assistantId);
+    return `<tr>
+      <td><code class="font-mono">${esc(page.pageKey)}</code></td>
+      <td>${esc(assistant?.name ?? "（助手已刪除）")}</td>
+      <td class="text-right">
+        <form method="post" action="/admin/assistants/pages/delete" class="inline">
+          <input type="hidden" name="pageKey" value="${esc(page.pageKey)}" />
+          <button class="btn btn-ghost btn-xs text-error" type="submit">移除</button>
+        </form>
+      </td>
+    </tr>`;
+  });
+
+  return layout({
+    title: "Assistant",
+    user,
+    active: "/admin/assistants",
+    content: `
+      ${pageHeader("Assistant", "每個頁面可指定一個助手；未指定的頁面使用「*」全域預設。")}
+      ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined })}
+      <div class="grid gap-5 lg:grid-cols-3">
+        <form method="post" action="/admin/assistants" class="card h-fit border border-base-300 bg-base-100">
+          <div class="card-body gap-3">
+            <h2 class="font-semibold">新增助手</h2>
+            <label class="form-control"><span class="label-text">名稱</span>
+              <input class="input input-bordered input-sm" name="name" required maxlength="80" placeholder="訂單助手" />
+            </label>
+            <label class="form-control"><span class="label-text">Slug</span>
+              <input class="input input-bordered input-sm font-mono" name="slug" required pattern="[a-z0-9][a-z0-9-]{1,40}" placeholder="order-helper" />
+            </label>
+            <label class="form-control"><span class="label-text">你是什么助手、負責什麼</span>
+              <textarea class="textarea textarea-bordered textarea-sm" name="systemPrompt" rows="4" required placeholder="你是訂單助手，協助使用者查詢訂單狀態與退款進度。"></textarea>
+            </label>
+            <label class="form-control"><span class="label-text">服務範圍（不相關就委婉拒絕）</span>
+              <textarea class="textarea textarea-bordered textarea-sm" name="scopeDescription" rows="3" placeholder="只處理訂單查詢、退款進度與配送狀態。"></textarea>
+            </label>
+            <label class="label cursor-pointer justify-start gap-2">
+              <input class="checkbox checkbox-sm" type="checkbox" name="enabled" value="1" checked />
+              <span class="label-text text-xs">建立後立即啟用</span>
+            </label>
+            <input type="hidden" name="outOfScopeReply" value="" />
+            <input type="hidden" name="maxInputBytes" value="32768" />
+            <input type="hidden" name="maxMessages" value="32" />
+            <input type="hidden" name="allowedModalities" value="text" />
+            <button class="btn btn-primary btn-sm" type="submit">建立</button>
+            <p class="text-xs text-base-content/50">建立後再到編輯頁設定工具、模態與上限。</p>
+          </div>
+        </form>
+        <div class="lg:col-span-2">
+          ${table(["助手", "服務範圍", "工具", "使用頁面", "狀態", ""], rows, "尚未建立任何助手。")}
+        </div>
+      </div>
+
+      <div class="mt-6 grid gap-5 lg:grid-cols-3">
+        <form method="post" action="/admin/assistants/pages" class="card h-fit border border-base-300 bg-base-100">
+          <div class="card-body gap-3">
+            <h2 class="font-semibold">頁面 → 助手</h2>
+            <p class="text-xs text-base-content/60">頁面填 <code class="font-mono">*</code> 代表全域預設。</p>
+            <label class="form-control"><span class="label-text">頁面路徑</span>
+              <input class="input input-bordered input-sm font-mono" name="pageKey" required placeholder="/docs" value="/docs" />
+            </label>
+            <label class="form-control"><span class="label-text">助手</span>
+              <select class="select select-bordered select-sm" name="assistantSlug" required>
+                ${assistants
+                  .filter((assistant) => assistant.enabled)
+                  .map(
+                    (assistant) =>
+                      `<option value="${esc(assistant.slug)}">${esc(assistant.name)}（${esc(assistant.slug)}）</option>`,
+                  )
+                  .join("")}
+              </select>
+            </label>
+            <button class="btn btn-primary btn-sm" type="submit">儲存對應</button>
+          </div>
+        </form>
+        <div class="lg:col-span-2">
+          ${table(["頁面", "助手", ""], pageRows, "尚未設定任何頁面對應，所有頁面會使用全域預設。")}
+        </div>
+      </div>
+    `,
+  });
+}
+
+export function adminAssistantEditPage(input: {
+  user: SessionUser;
+  assistant: AssistantRecord;
+  skills: SkillRecord[];
+  error?: string | null;
+}): string {
+  const { user, assistant, skills, error } = input;
+  const skillChecks = skills
+    .map(
+      (skill) => `<label class="label cursor-pointer justify-start gap-2">
+        <input class="checkbox checkbox-sm checkbox-primary" type="checkbox" name="skillSlugs" value="${esc(skill.slug)}"
+          ${assistant.skillSlugs.includes(skill.slug) ? "checked" : ""} />
+        <span class="label-text text-xs">${esc(skill.name)} <code class="font-mono text-base-content/50">${esc(skill.slug)}</code></span>
+      </label>`,
+    )
+    .join("");
+  const modalityChecks = ["text", "image", "audio"]
+    .map(
+      (modality) => `<label class="label cursor-pointer justify-start gap-2">
+        <input class="checkbox checkbox-sm" type="checkbox" name="allowedModalities" value="${modality}"
+          ${assistant.allowedModalities.includes(modality) ? "checked" : ""} />
+        <span class="label-text text-xs">${esc(modalityNames[modality] ?? modality)}</span>
+      </label>`,
+    )
+    .join("");
+  return layout({
+    title: `編輯 ${assistant.name}`,
+    user,
+    active: "/admin/assistants",
+    content: `
+      ${pageHeader("編輯助手", "修改後會立即影響下一次執行。", `<a class="btn btn-ghost btn-sm" href="/admin/assistants">返回</a>`)}
+      ${error ? `<div class="alert alert-error mb-4"><span>${esc(error)}</span></div>` : ""}
+      <form method="post" action="/admin/assistants/${esc(assistant.id)}" class="card max-w-3xl border border-base-300 bg-base-100">
+        <div class="card-body gap-3">
+          <div class="grid gap-3 md:grid-cols-2">
+            <label class="form-control"><span class="label-text">名稱</span>
+              <input class="input input-bordered" name="name" required maxlength="80" value="${esc(assistant.name)}" />
+            </label>
+            <label class="form-control"><span class="label-text">Slug</span>
+              <input class="input input-bordered font-mono" name="slug" required pattern="[a-z0-9][a-z0-9-]{1,40}" value="${esc(assistant.slug)}" />
+            </label>
+          </div>
+          <label class="form-control"><span class="label-text">說明</span>
+            <input class="input input-bordered" name="description" maxlength="500" value="${esc(assistant.description)}" />
+          </label>
+          <label class="form-control"><span class="label-text">你是什么助手、負責什麼</span>
+            <textarea class="textarea textarea-bordered" name="systemPrompt" rows="6" required maxlength="20000">${esc(assistant.systemPrompt)}</textarea>
+          </label>
+          <label class="form-control"><span class="label-text">服務範圍（留空 = 不限）</span>
+            <textarea class="textarea textarea-bordered" name="scopeDescription" rows="3" maxlength="2000">${esc(assistant.scopeDescription)}</textarea>
+          </label>
+          <label class="form-control"><span class="label-text">超範圍固定回覆</span>
+            <input class="input input-bordered" name="outOfScopeReply" maxlength="500" value="${esc(assistant.outOfScopeReply)}" />
+          </label>
+          <fieldset class="rounded-lg border border-base-300 p-3">
+            <legend class="px-1 text-xs font-medium">可用工具（Skill）</legend>
+            ${skillChecks || `<p class="text-xs text-base-content/50">目前沒有任何 skill，請先到「Skills」建立。</p>`}
+          </fieldset>
+          <div class="grid gap-3 md:grid-cols-3">
+            <label class="form-control"><span class="label-text">最大輸入（bytes）</span>
+              <input class="input input-bordered input-sm" type="number" name="maxInputBytes" min="256" max="1048576" value="${esc(assistant.maxInputBytes)}" />
+            </label>
+            <label class="form-control"><span class="label-text">最大訊息數</span>
+              <input class="input input-bordered input-sm" type="number" name="maxMessages" min="1" max="50" value="${esc(assistant.maxMessages)}" />
+            </label>
+            <div class="form-control"><span class="label-text">允許模態</span>${modalityChecks}</div>
+          </div>
+          <div class="flex flex-wrap gap-4">
+            <label class="label cursor-pointer justify-start gap-2">
+              <input class="checkbox checkbox-sm" type="checkbox" name="useTools" value="1" ${assistant.useTools ? "checked" : ""} />
+              <span class="label-text text-xs">允許使用工具與 skill</span>
+            </label>
+            <label class="label cursor-pointer justify-start gap-2">
+              <input class="checkbox checkbox-sm" type="checkbox" name="enabled" value="1" ${assistant.enabled ? "checked" : ""} />
+              <span class="label-text text-xs">啟用</span>
+            </label>
+          </div>
+          <button class="btn btn-primary btn-sm" type="submit">儲存</button>
+        </div>
+      </form>
+    `,
+  });
+}

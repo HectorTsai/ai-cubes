@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "skill",
+  "id": "skill.json-output",
+  "version": "1.0.0",
+  "payload": {
+    "slug": "json-output",
+    "name": "JSON 輸出",
+    "description": "要求模型只輸出合法 JSON，不加任何說明文字。",
+    "content": "# JSON 輸出\n\n- 只輸出一個合法 JSON 物件或陣列，不要包 code fence，不要加任何說明。\n- 字串一律使用雙引號，不得有尾隨逗號或註解。\n- 若無法依要求產生 JSON，輸出 {\"error\":\"<原因>\"}。",
+    "enabled": true
+  }
+}

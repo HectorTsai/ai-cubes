@@ -73,12 +73,24 @@ export function verifyContract(
   return { ok: reasons.length === 0, reasons };
 }
 
-function checkInstallation(store: Store, installation: InstallationView): ContractCheckResult {
+/**
+ * 綁定前預檢：以「候選 installation」驗證契約，**不寫入 DB**。
+ * 綁定流程必須先通過此檢查才可改動既有綁定（規劃書 §1.2 / §4.3）。
+ */
+export function verifyAgainstScope(
+  store: Store,
+  installation: InstallationView,
+  workspaceId: string | null,
+): ContractCheckResult {
   const excludeSlot = slotOfType(installation.version.type);
-  const providers = installation.workspaceId
-    ? workspaceProviders(store, installation.workspaceId, excludeSlot)
+  const providers = workspaceId
+    ? workspaceProviders(store, workspaceId, excludeSlot)
     : platformProviders(store, excludeSlot);
-  const result = verifyContract(installation, providers);
+  return verifyContract(installation, providers);
+}
+
+function checkInstallation(store: Store, installation: InstallationView): ContractCheckResult {
+  const result = verifyAgainstScope(store, installation, installation.workspaceId);
   if (result.ok) markInstallationVerified(store, installation.id);
   return result;
 }

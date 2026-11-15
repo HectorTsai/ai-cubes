@@ -30,6 +30,26 @@ const ALLOWED_DETAIL_KEYS = new Set([
   "errorCode",
   "ip",
   "userAgent",
+  "status",
+  "model",
+  "promptTokens",
+  "completionTokens",
+  "latencyMs",
+  "checksum",
+  "sizeBytes",
+  "enabled",
+  "scopes",
+  "agent",
+  "ai",
+  "assistant",
+  "decision",
+  "policyDecision",
+  "reasonCount",
+  "secretUpdated",
+  "auditId",
+  "freedBytes",
+  "deletedCount",
+  "retentionDays",
 ]);
 
 function sanitizeDetail(detail: Record<string, unknown>): Record<string, string | number | boolean> {
@@ -95,9 +115,27 @@ export interface AuditRow {
   hash: string;
 }
 
-export function listAudit(store: Store, limit = 100): AuditRow[] {
+export interface AuditQuery {
+  limit?: number;
+  /** 只看平台級操作（workspace_id IS NULL）；管理員後台用（規劃書 §4.6）。 */
+  platformOnly?: boolean;
+  /** 只看指定 workspace；開發者看自己的紀錄用。 */
+  workspaceId?: string;
+}
+
+export function listAudit(store: Store, options: AuditQuery = {}): AuditRow[] {
+  const { limit = 100, platformOnly = false, workspaceId } = options;
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+  if (platformOnly) clauses.push("workspace_id IS NULL");
+  if (workspaceId) {
+    clauses.push("workspace_id = ?");
+    params.push(workspaceId);
+  }
   return store.all<AuditRow>(
-    "SELECT * FROM sys_audit_logs ORDER BY ts DESC, rowid DESC LIMIT ?",
+    `SELECT * FROM sys_audit_logs ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
+     ORDER BY ts DESC, rowid DESC LIMIT ?`,
+    ...params,
     limit,
   );
 }

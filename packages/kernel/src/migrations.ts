@@ -211,4 +211,32 @@ export const MIGRATIONS: string[] = [
   DROP TABLE sys_bindings;
   ALTER TABLE sys_bindings_v2 RENAME TO sys_bindings;
   `,
+  // v3：Assistant（使用者入口層的領域守門員）與「頁面 → 助手」對應。
+  `
+  CREATE TABLE IF NOT EXISTS sys_assistants (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    system_prompt TEXT NOT NULL,
+    scope_description TEXT NOT NULL DEFAULT '',
+    out_of_scope_reply TEXT NOT NULL DEFAULT '',
+    skill_slugs TEXT NOT NULL DEFAULT '[]',
+    use_tools INTEGER NOT NULL DEFAULT 1,
+    allowed_modalities TEXT NOT NULL DEFAULT 'text',
+    max_input_bytes INTEGER NOT NULL DEFAULT 32768,
+    max_messages INTEGER NOT NULL DEFAULT 32,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_assistants_enabled ON sys_assistants(enabled, updated_at);
+
+  CREATE TABLE IF NOT EXISTS sys_page_assistants (
+    page_key TEXT PRIMARY KEY,
+    assistant_id TEXT NOT NULL REFERENCES sys_assistants(id) ON DELETE CASCADE,
+    updated_at INTEGER NOT NULL
+  );
+  `,
 ];

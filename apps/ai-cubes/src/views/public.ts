@@ -3,12 +3,12 @@ import { layout, pageHeader } from "./layout";
 
 export function landingPage(): string {
   return `<!doctype html>
-<html lang="zh-Hant" data-theme="aicubes">
+<html lang="zh-Hant">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Ai-Cubes · 開發者的 AI Agent 平台</title>
-  <link rel="stylesheet" href="/assets/app.css" />
+  <!--uno-->
 </head>
 <body class="min-h-screen bg-base-200">
   <div class="mx-auto max-w-6xl px-4 py-10">

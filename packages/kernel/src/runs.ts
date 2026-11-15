@@ -99,6 +99,49 @@ export function usageSummary(store: Store, workspaceId: string, days = 30): Usag
   );
 }
 
+/** 全平台彙總：管理員用量頁使用，只呈現數字，不含任何訊息內容（規劃書 §5.2）。 */
+export function usageSummaryAll(store: Store, days = 30): UsageSummary {
+  const since = Date.now() - days * 24 * 60 * 60 * 1000;
+  return (
+    store.get<UsageSummary>(
+      `SELECT COUNT(*) AS total_runs,
+              COALESCE(SUM(prompt_tokens), 0) AS total_prompt_tokens,
+              COALESCE(SUM(completion_tokens), 0) AS total_completion_tokens,
+              COALESCE(SUM(latency_ms), 0) AS total_latency_ms
+         FROM sys_usage_records WHERE ts >= ?`,
+      since,
+    ) ?? { total_runs: 0, total_prompt_tokens: 0, total_completion_tokens: 0, total_latency_ms: 0 }
+  );
+}
+
+export interface WorkspaceUsageRow extends UsageSummary {
+  workspace_id: string;
+  workspace_name: string | null;
+  workspace_slug: string | null;
+}
+
+/** 各 Workspace 用量排行（管理員專用）：只有 slug、名稱與數字。 */
+export function usageByWorkspace(store: Store, days = 30, limit = 10): WorkspaceUsageRow[] {
+  const since = Date.now() - days * 24 * 60 * 60 * 1000;
+  return store.all<WorkspaceUsageRow>(
+    `SELECT u.workspace_id,
+            w.name  AS workspace_name,
+            w.slug  AS workspace_slug,
+            COUNT(*) AS total_runs,
+            COALESCE(SUM(u.prompt_tokens), 0) AS total_prompt_tokens,
+            COALESCE(SUM(u.completion_tokens), 0) AS total_completion_tokens,
+            COALESCE(SUM(u.latency_ms), 0) AS total_latency_ms
+       FROM sys_usage_records u
+       LEFT JOIN sys_workspaces w ON w.id = u.workspace_id
+      WHERE u.ts >= ?
+      GROUP BY u.workspace_id
+      ORDER BY total_runs DESC
+      LIMIT ?`,
+    since,
+    limit,
+  );
+}
+
 export interface RecentRun {
   id: string;
   workspace_id: string;

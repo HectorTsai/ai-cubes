@@ -10,24 +10,47 @@ import { internalApiRoutes } from "./routes/internal-api";
 import { publicApiRoutes } from "./routes/public-api";
 import { setupRoutes } from "./routes/setup";
 import { errorPage, websiteRoutes } from "./routes/website";
+import { unoCssFor } from "./services/uno";
 
-const cssPath = new URL("../public/app.css", import.meta.url).pathname;
+/** layout 會在 <head> 留這個佔位符，回應前換成即時產生的 CSS。 */
+export const UNO_PLACEHOLDER = "<!--uno-->";
+
+const alpinePath = new URL(import.meta.resolve("alpinejs/dist/cdn.min.js")).pathname;
+
+/** HTML 回應後處理：把佔位符換成 UnoCSS 即時產生的樣式（不經事先編譯）。 */
+async function unoMiddleware(c: Parameters<Parameters<Hono<AppEnv>["use"]>[1]>[0], next: () => Promise<void>): Promise<void> {
+  await next();
+  const res = c.res;
+  const contentType = res.headers.get("content-type") ?? "";
+  if (!contentType.includes("text/html") || !res.body) return;
+  // 用 clone 讀取，避免消耗原 response 的 body。
+  const html = await res.clone().text();
+  if (!html.includes(UNO_PLACEHOLDER)) return;
+  const css = await unoCssFor(html);
+  const headers = new Headers(res.headers);
+  headers.delete("content-length");
+  c.res = new Response(html.replace(UNO_PLACEHOLDER, `<style>${css}</style>`), {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
+}
 
 /** 對外 app：主網站 + 公開區 + 控制台。 */
 export function createApp(deps: Deps) {
   const app = new Hono<AppEnv>();
 
   app.use("*", sessionMiddleware(deps));
+  app.use("*", unoMiddleware);
 
-  app.get("/assets/app.css", (c) => {
-    if (!existsSync(cssPath)) {
-      return c.text("/* run: bun run build:css */", 200, {
-        "content-type": "text/css; charset=utf-8",
-      });
-    }
-    return c.body(readFileSync(cssPath, "utf8"), 200, {
-      "content-type": "text/css; charset=utf-8",
-      "cache-control": "public, max-age=300",
+  // Alpine.js 由官方發佈的單檔 bundle 提供，不經打包步驟。
+  app.get("/assets/alpine.js", (c) => {
+    if (!existsSync(alpinePath)) return c.text("/* alpine.js not found */", 200, {
+      "content-type": "text/javascript; charset=utf-8",
+    });
+    return c.body(readFileSync(alpinePath, "utf8"), 200, {
+      "content-type": "text/javascript; charset=utf-8",
+      "cache-control": "public, max-age=86400",
     });
   });
 

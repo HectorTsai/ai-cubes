@@ -2,8 +2,14 @@ import { describe, expect, test } from "bun:test";
 import type { CubeCapability, CubeManifest } from "@aicubes/shared";
 import { openStore } from "./db";
 import type { InstallationView } from "./cubes";
-import { createInstallation, getInstallation, setBinding } from "./cubes";
-import { PLATFORM_API_VERSION, slotOfType, verifyBoundInstallation, verifyContract } from "./contract";
+import { createInstallation, getInstallation, resolveSlot, setBinding } from "./cubes";
+import {
+  PLATFORM_API_VERSION,
+  slotOfType,
+  verifyAgainstScope,
+  verifyBoundInstallation,
+  verifyContract,
+} from "./contract";
 
 function capability(capability: string, version: string): CubeCapability {
   return { capability, version };
@@ -51,6 +57,27 @@ function installationWith(cubeManifest: CubeManifest): InstallationView {
       createdAt: Date.now(),
     },
   };
+}
+
+function insertVersion(store: ReturnType<typeof openStore>, cubeManifest: CubeManifest): string {
+  const id = `cv_${cubeManifest.id.replace(/[^a-z0-9]/g, "_")}`;
+  store.run(
+    `INSERT INTO sys_cube_versions
+      (id, cube_id, version, type, name, manifest_json, zip_path, checksum, size_bytes, status, published_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', ?, ?)`,
+    id,
+    cubeManifest.id,
+    cubeManifest.version,
+    cubeManifest.type,
+    cubeManifest.name,
+    JSON.stringify(cubeManifest),
+    `/tmp/${cubeManifest.id}.zip`,
+    "deadbeef",
+    1,
+    Date.now(),
+    Date.now(),
+  );
+  return id;
 }
 
 describe("slotOfType", () => {
@@ -109,27 +136,6 @@ describe("verifyContract", () => {
 
 /** 關聯式契約驗證：綁定即驗證會把通過的 installation 轉為 active。 */
 describe("verifyBoundInstallation", () => {
-  function insertVersion(store: ReturnType<typeof openStore>, cubeManifest: CubeManifest): string {
-    const id = `cv_${cubeManifest.id.replace(/[^a-z0-9]/g, "_")}`;
-    store.run(
-      `INSERT INTO sys_cube_versions
-        (id, cube_id, version, type, name, manifest_json, zip_path, checksum, size_bytes, status, published_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', ?, ?)`,
-      id,
-      cubeManifest.id,
-      cubeManifest.version,
-      cubeManifest.type,
-      cubeManifest.name,
-      JSON.stringify(cubeManifest),
-      `/tmp/${cubeManifest.id}.zip`,
-      "deadbeef",
-      1,
-      Date.now(),
-      Date.now(),
-    );
-    return id;
-  }
-
   test("provider 先綁定後，consumer 驗證通過並轉為 active", () => {
     const store = openStore(":memory:");
     const aiVersion = insertVersion(
@@ -164,6 +170,101 @@ describe("verifyBoundInstallation", () => {
     const result = verifyBoundInstallation(store, agentInst.id);
     expect(result.ok).toBe(false);
     expect(getInstallation(store, agentInst.id)?.status).toBe("unverified");
+    store.close();
+  });
+
+  test("verifyAgainstScope 只預檢、不寫入 DB（綁定失敗可保留舊綁定）", () => {
+    const store = openStore(":memory:");
+    const agentVersion = insertVersion(
+      store,
+      manifest({ id: "official.agent", requires: [capability("ai.provider", "1.0")] }),
+    );
+    const agentInst = createInstallation(store, { workspaceId: null, versionId: agentVersion });
+    setBinding(store, { scope: "platform", slot: "agent", installationId: agentInst.id });
+
+    const probe: InstallationView = {
+      id: "pending",
+      workspaceId: null,
+      cubeVersionId: agentVersion,
+      config: {},
+      status: "unverified",
+      isolationLevel: "worker",
+      version: getInstallation(store, agentInst.id)!.version,
+    };
+    const result = verifyAgainstScope(store, probe, null);
+    expect(result.ok).toBe(false);
+    expect(getInstallation(store, "pending")).toBeNull();
+    expect(getInstallation(store, agentInst.id)?.status).toBe("unverified");
+    store.close();
+  });
+});
+
+describe("resolveSlot 綁定解析順序（§4.4）", () => {
+  const WS = "ws_test";
+
+  function boundPlatformAi(store: ReturnType<typeof openStore>, allowInherit: boolean) {
+    const versionId = insertVersion(
+      store,
+      manifest({ id: "official.ai", type: "ai-cube", provides: [capability("ai.provider", "1.0")] }),
+    );
+    const installation = createInstallation(store, { workspaceId: null, versionId });
+    setBinding(store, { scope: "platform", slot: "ai", installationId: installation.id, allowInherit });
+    return installation;
+  }
+
+  test("workspace 未綁定時繼承平台（allow_inherit = true）", () => {
+    const store = openStore(":memory:");
+    const platform = boundPlatformAi(store, true);
+    expect(resolveSlot(store, WS, "ai")?.id).toBe(platform.id);
+    store.close();
+  });
+
+  test("平台未開放繼承時 workspace 拿不到", () => {
+    const store = openStore(":memory:");
+    boundPlatformAi(store, false);
+    expect(resolveSlot(store, WS, "ai")).toBeNull();
+    store.close();
+  });
+
+  test("workspace none 阻斷平台 fallback", () => {
+    const store = openStore(":memory:");
+    boundPlatformAi(store, true);
+    setBinding(store, {
+      scope: "workspace",
+      workspaceId: WS,
+      slot: "ai",
+      installationId: null,
+      bindingMode: "none",
+    });
+    expect(resolveSlot(store, WS, "ai")).toBeNull();
+    store.close();
+  });
+
+  test("workspace bound 指向他人 installation 時不 fallback 回平台", () => {
+    const store = openStore(":memory:");
+    const platform = boundPlatformAi(store, true);
+    setBinding(store, {
+      scope: "workspace",
+      workspaceId: WS,
+      slot: "ai",
+      installationId: platform.id,
+    });
+    expect(resolveSlot(store, WS, "ai")).toBeNull();
+    store.close();
+  });
+
+  test("db 插槽不可開放繼承", () => {
+    const store = openStore(":memory:");
+    const versionId = insertVersion(store, manifest({ id: "official.db", type: "db-cube" }));
+    const installation = createInstallation(store, { workspaceId: null, versionId });
+    expect(() =>
+      setBinding(store, {
+        scope: "platform",
+        slot: "db",
+        installationId: installation.id,
+        allowInherit: true,
+      }),
+    ).toThrow();
     store.close();
   });
 });

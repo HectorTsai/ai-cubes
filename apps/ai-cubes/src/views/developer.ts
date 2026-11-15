@@ -1,10 +1,12 @@
 import type { CubeVersionRecord, SessionUser } from "@aicubes/shared";
 import type {
   ApiKeyView,
+  AuditRow,
   InstallationView,
   RecentRun,
   SkillRecord,
   UsageSummary,
+  WorkspaceUsageRow,
 } from "@aicubes/kernel";
 import { badge, esc, flashBlock, layout, pageHeader, statCard, table } from "./layout";
 
@@ -26,6 +28,8 @@ const typeNames: Record<string, string> = {
   "store-cube": "Store",
   "auth-cube": "Auth",
   "tool-cube": "Tool",
+  skill: "Skill",
+  assistant: "Assistant",
 };
 
 export function developerDashboard(input: {
@@ -253,41 +257,61 @@ export function bindingsPage(input: {
   user: SessionUser;
   slots: {
     slot: string;
-    current: InstallationView | null;
+    mode: "inherit" | "bound" | "none";
+    installation: InstallationView | null;
     versions: CubeVersionRecord[];
+    inheritable: boolean;
   }[];
   ok?: string | null;
   error?: string | null;
 }): string {
   const { user, slots, ok, error } = input;
   const cards = slots
-    .map(({ slot, current, versions }) => {
+    .map(({ slot, mode, installation, versions, inheritable }) => {
       const options = versions
         .map(
           (version) =>
-            `<option value="${esc(version.id)}" ${current?.cubeVersionId === version.id ? "selected" : ""}>${esc(version.name)} · ${esc(version.version)}</option>`,
+            `<option value="${esc(version.id)}" ${
+              mode === "bound" && installation?.cubeVersionId === version.id ? "selected" : ""
+            }>${esc(version.name)} · ${esc(version.version)}</option>`,
         )
         .join("");
-      const statusBadge = current
-        ? current.status === "active"
-          ? badge("已驗證", "success")
-          : badge("未驗證", "warning")
-        : badge("繼承平台", "neutral");
+      const statusBadge =
+        mode === "none"
+          ? badge("拒絕繼承", "warning")
+          : mode === "bound"
+            ? installation
+              ? installation.status === "active"
+                ? badge("已驗證", "success")
+                : badge("未驗證", "warning")
+              : badge("綁定異常", "error")
+            : badge("繼承平台", "neutral");
+      const currentText =
+        mode === "none"
+          ? "不使用平台預設（已阻斷 fallback）"
+          : mode === "bound"
+            ? installation
+              ? `${installation.version.name} ${installation.version.version}`
+              : "綁定資料異常"
+            : "未綁定，使用平台預設";
       return `<form method="post" action="/app/bindings/${esc(slot)}" class="card border border-base-300 bg-base-100">
         <div class="card-body gap-3">
           <div class="flex items-center justify-between">
             <h3 class="font-semibold">${esc(slotNames[slot] ?? slot)}</h3>
             ${statusBadge}
           </div>
-          <div class="text-xs text-base-content/50">
-            目前：${current ? `${esc(current.version.name)} ${esc(current.version.version)}` : "未綁定"}
-          </div>
-          <select class="select select-bordered select-sm" name="versionId" ${versions.length === 0 ? "disabled" : ""}>
-            <option value="">— 使用平台預設 —</option>
+          <div class="text-xs text-base-content/50">目前：${esc(currentText)}</div>
+          <select class="select select-bordered select-sm" name="versionId">
+            <option value="" ${mode === "inherit" ? "selected" : ""}>— 繼承平台預設 —</option>
+            ${
+              inheritable
+                ? `<option value="__none__" ${mode === "none" ? "selected" : ""}>— 拒絕繼承（不使用）—</option>`
+                : ""
+            }
             ${options}
           </select>
-          <textarea class="textarea textarea-bordered textarea-sm font-mono text-xs" name="config" rows="4">${esc(JSON.stringify(current?.config ?? {}, null, 2))}</textarea>
-          <button class="btn btn-sm btn-primary" type="submit" ${versions.length === 0 ? "disabled" : ""}>儲存綁定</button>
+          <textarea class="textarea textarea-bordered textarea-sm font-mono text-xs" name="config" rows="4">${esc(JSON.stringify(installation?.config ?? {}, null, 2))}</textarea>
+          <button class="btn btn-sm btn-primary" type="submit">儲存綁定</button>
         </div>
       </form>`;
     })
@@ -297,7 +321,7 @@ export function bindingsPage(input: {
     user,
     active: "/app/bindings",
     content: `
-      ${pageHeader("工作區綁定", "未設定的插槽會繼承平台預設。")}
+      ${pageHeader("工作區綁定", "未設定的插槽會繼承平台預設；只有 AI / Agent / Policy 可以選擇拒絕繼承。")}
       ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined })}
       <div class="grid gap-4 md:grid-cols-2">${cards}</div>
     `,
@@ -387,19 +411,71 @@ export function playgroundPage(user: SessionUser, current: { agent: Installation
   });
 }
 
-export function usagePage(user: SessionUser, summary: UsageSummary, runs: RecentRun[]): string {
+export function usagePage(
+  user: SessionUser,
+  summary: UsageSummary,
+  runs: RecentRun[],
+  platform?: { summary: UsageSummary; workspaces: WorkspaceUsageRow[] } | null,
+): string {
+  const platformBlock = platform
+    ? `
+      <div class="card mt-6 border border-base-300 bg-base-100">
+        <div class="card-body">
+          <div class="flex items-center justify-between">
+            <h2 class="font-semibold">全平台彙總</h2>
+            ${badge("僅系統管理員可見", "primary")}
+          </div>
+          <p class="text-xs text-base-content/50">近 30 天所有 Workspace 的加總；只含數字統計，不含任何訊息內容。</p>
+          <div class="mt-4 grid gap-4 md:grid-cols-4">
+            ${statCard("請求數", platform.summary.total_runs)}
+            ${statCard("Prompt tokens", platform.summary.total_prompt_tokens)}
+            ${statCard("Completion tokens", platform.summary.total_completion_tokens)}
+            ${statCard(
+              "平均延遲",
+              platform.summary.total_runs
+                ? `${Math.round(platform.summary.total_latency_ms / platform.summary.total_runs)} ms`
+                : "—",
+            )}
+          </div>
+          <div class="mt-5">
+            ${table(
+              ["Workspace", "名稱", "請求數", "Prompt", "Completion", "平均延遲"],
+              platform.workspaces.map(
+                (row) => `<tr>
+                  <td class="font-mono text-xs">${esc(row.workspace_slug ?? row.workspace_id)}</td>
+                  <td>${esc(row.workspace_name ?? "—")}</td>
+                  <td class="text-right">${esc(row.total_runs)}</td>
+                  <td class="text-right">${esc(row.total_prompt_tokens)}</td>
+                  <td class="text-right">${esc(row.total_completion_tokens)}</td>
+                  <td class="text-right">${
+                    row.total_runs ? `${Math.round(row.total_latency_ms / row.total_runs)} ms` : "—"
+                  }</td>
+                </tr>`,
+              ),
+              "全平台還沒有用量紀錄。",
+            )}
+          </div>
+        </div>
+      </div>`
+    : "";
   return layout({
     title: "用量",
     user,
     active: "/app/usage",
     content: `
-      ${pageHeader("用量", "近 30 天統計，資料來自 System SQLite。")}
+      ${pageHeader(
+        "用量",
+        platform
+          ? "近 30 天統計，資料來自 System SQLite。上方是本工作區，下方是全平台彙總。"
+          : "近 30 天統計，資料來自 System SQLite。",
+      )}
       <div class="grid gap-4 md:grid-cols-4">
         ${statCard("請求數", summary.total_runs)}
         ${statCard("Prompt tokens", summary.total_prompt_tokens)}
         ${statCard("Completion tokens", summary.total_completion_tokens)}
         ${statCard("平均延遲", summary.total_runs ? `${Math.round(summary.total_latency_ms / summary.total_runs)} ms` : "—")}
       </div>
+      ${platformBlock}
       <div class="mt-6">
         ${table(
           ["Run", "Model", "狀態", "Prompt", "Completion", "延遲", "時間"],
@@ -417,6 +493,34 @@ export function usagePage(user: SessionUser, summary: UsageSummary, runs: Recent
           "還沒有用量紀錄。",
         )}
       </div>
+    `,
+  });
+}
+
+export function developerAuditPage(input: { user: SessionUser; logs: AuditRow[] }): string {
+  const { user, logs } = input;
+  return layout({
+    title: "稽核日誌",
+    user,
+    active: "/app/audit",
+    content: `
+      ${pageHeader("稽核日誌", "只顯示此工作區的操作紀錄；不含訊息內容。")}
+      ${table(
+        ["時間", "動作", "角色 / 對象", "結果", "Hash"],
+        logs.map(
+          (log) => `<tr>
+            <td class="whitespace-nowrap text-xs text-base-content/60">${esc(new Date(log.ts).toLocaleString("zh-TW"))}</td>
+            <td class="font-medium">${esc(log.action)}</td>
+            <td class="text-xs">${esc(log.actor_type)}${log.actor_id ? ` · ${esc(log.actor_id)}` : ""}</td>
+            <td>${badge(
+              log.result === "deny" || log.result === "error" ? "失敗" : "成功",
+              log.result === "deny" || log.result === "error" ? "error" : "success",
+            )}</td>
+            <td class="font-mono text-[10px] text-base-content/50">${esc(log.hash.slice(0, 10))}…</td>
+          </tr>`,
+        ),
+        "目前沒有稽核紀錄。",
+      )}
     `,
   });
 }
