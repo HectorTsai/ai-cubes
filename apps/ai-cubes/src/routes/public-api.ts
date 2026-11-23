@@ -19,7 +19,7 @@ export function publicApiRoutes(deps: Deps) {
 
   router.post("/v1/runs", async (c) => {
     const apiKey = bearer(c);
-    const auth = authenticateApiKey(deps.store, apiKey, deps.config.apiKeyPepper);
+    const auth = await authenticateApiKey(deps.store, apiKey, deps.config.apiKeyPepper);
     if (!auth) throw Errors.invalidKey();
     if (!auth.key.scopes.split(",").includes("runs:create")) {
       throw Errors.forbidden("此 API Key 沒有 runs:create 權限");
@@ -36,14 +36,14 @@ export function publicApiRoutes(deps: Deps) {
     return result.response;
   });
 
-  router.get("/v1/models", (c) => {
+  router.get("/v1/models", async (c) => {
     const apiKey = bearer(c);
-    const auth = authenticateApiKey(deps.store, apiKey, deps.config.apiKeyPepper);
+    const auth = await authenticateApiKey(deps.store, apiKey, deps.config.apiKeyPepper);
     if (!auth) throw Errors.invalidKey();
     if (!auth.key.scopes.split(",").includes("models:list")) {
       throw Errors.forbidden("此 API Key 沒有 models:list 權限");
     }
-    const ai = resolveSlot(deps.store, auth.workspace.id, "ai");
+    const ai = await resolveSlot(deps.store, auth.workspace.id, "ai");
     if (!ai) throw Errors.agentUnavailable();
     const model = String(ai.config.model ?? "unknown");
     return c.json({

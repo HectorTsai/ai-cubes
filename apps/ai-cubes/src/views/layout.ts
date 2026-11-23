@@ -1,4 +1,5 @@
-import type { SessionUser } from "@aicubes/shared";
+import type { PageModel, SessionUser } from "@aicubes/shared";
+import { currentPlatformSettings } from "../services/platform-settings";
 
 export function esc(value: unknown): string {
   return String(value ?? "")
@@ -9,14 +10,36 @@ export function esc(value: unknown): string {
     .replace(/'/g, "&#39;");
 }
 
+/**
+ * 把 JSON 塞進 `<script type="application/json">`。
+ *
+ * 一定要跳脫 `<`、`>`、`&`：頁面資料裡只要出現一個 `</script>`，瀏覽器就會把
+ * 標籤提早收掉，剩下的 JSON 變成 HTML —— 這是最典型的一種 XSS 入口。
+ */
+function scriptJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
 export function badge(text: string, kind: "success" | "warning" | "error" | "neutral" | "primary" = "neutral"): string {
   return `<span class="badge badge-${kind} badge-sm">${esc(text)}</span>`;
 }
 
-export function flashBlock(flash?: { ok?: string; error?: string } | null): string {
+export function flashBlock(
+  flash?: { ok?: string; error?: string; warn?: string } | null,
+): string {
   if (!flash) return "";
   if (flash.error) {
     return `<div class="alert alert-error mb-4"><span>${esc(flash.error)}</span></div>`;
+  }
+  // 「存了，但還沒完成」：不是錯誤（東西真的存進去了），也還不能算成功（插槽會
+  // 一直是待設定）。用橘色另外講，免得管理員看到綠字就以為結束了。
+  if (flash.warn) {
+    return `<div class="alert alert-warning mb-4"><span>${esc(flash.warn)}</span></div>`;
   }
   if (flash.ok) {
     return `<div class="alert alert-success mb-4"><span>${esc(flash.ok)}</span></div>`;
@@ -53,14 +76,10 @@ function navigation(user: SessionUser | null, active: string): string {
         "平台管理",
         [
           navLink("/admin", "總覽", active),
-          navLink("/admin/users", "使用者", active),
+          navLink("/admin/bindings", "平台綁定", active),
           navLink("/admin/cubes", "Cube 資源庫", active),
           navLink("/admin/marketplace", "市集", active),
-          navLink("/admin/skills", "Skills", active),
-          navLink("/admin/assistants", "Assistant", active),
-          navLink("/admin/bindings", "平台綁定", active),
-          navLink("/admin/ai", "AI 設定", active),
-          navLink("/admin/audit", "稽核", active),
+          navLink("/admin/users", "使用者", active),
           navLink("/admin/settings", "系統設定", active),
         ].join(""),
       ) + workspaceLinks
@@ -81,105 +100,260 @@ function navigation(user: SessionUser | null, active: string): string {
 }
 
 /**
- * 右側 AI 對話抽屜（規劃書 §5.3）。
- * 依目前頁面路徑由後端解析助手（精確頁面 → `*` → 內建預設）。
+ * 右側 AI 對話面板（平台規劃書 §5.3、應用層規劃書 §4.5）。
+ *
+ * 跟左側選單同一套規則：寬度 ≥ `xl`（80rem）時**固定張開，佔版面一欄**（內容區
+ * `.shell-main` 讓出 20rem），更窄才退回「💬 對話」＋浮動抽屜（`.is-open`、半透明遮罩）。
+ * 固不固定完全由 `SHELL_CSS` 的 media query 決定，不看 `chatOpen` —— 面板被鎖開時
+ * 那顆 ✕ 沒有任何意義，所以它在 xl 一併被收起來（`body .shell-chat-close`）。
+ *
+ * 助手由後端依目前頁面路徑解析（精確頁面 → `*` → 全域預設）。面板只做三件事：
+ * 把助手的身分講清楚、把串流顯示乾淨、**照助手宣告的政策**對待對話歷史
+ * （`none` 關掉即清空；`browser` 只留在這台瀏覽器，平台不存）。
  */
 function chatPanel(user: SessionUser | null): string {
   if (!user || user.id === "system") return "";
   return `
-    <aside class="shell-chat translate-x-full transition-transform duration-200"
-      :class="chatOpen ? 'translate-x-0' : 'translate-x-full'"
+    <aside class="shell-chat"
+      :class="chatOpen ? 'is-open' : ''"
       x-data="chatWidget()">
-      <div class="flex items-center justify-between border-b border-base-300 px-4 py-3">
-        <div>
+      <div class="flex items-start justify-between gap-2 border-b border-base-300 px-4 py-3">
+        <div class="min-w-0">
           <div class="text-sm font-semibold">AI 對話</div>
-          <div class="text-[11px] text-base-content/50" x-text="assistant || '這個頁面的助手'"></div>
+          <div class="truncate text-[11px] text-base-content/50" x-text="assistantName || '正在確認這個頁面的助手…'"></div>
         </div>
-        <button type="button" class="btn btn-ghost btn-xs" @click="chatOpen = false" aria-label="關閉對話">✕</button>
+        <div class="flex shrink-0 items-center gap-1">
+          <button type="button" class="btn btn-ghost btn-xs" x-show="messages.length > 0" @click="clear()"
+            :title="history.mode === 'browser' ? '清除對話，並刪掉這台瀏覽器留下的紀錄' : '清除對話'">清除</button>
+          <button type="button" class="btn btn-ghost btn-xs shell-chat-close" @click="chatOpen = false" aria-label="關閉對話">✕</button>
+        </div>
       </div>
-      <div class="flex-1 space-y-3 overflow-y-auto px-4 py-4 text-sm" x-ref="log">
-        <div class="rounded-lg bg-base-200 p-3 text-xs text-base-content/60">
-          你好，我是這個頁面的助手。有操作或設定上的問題都可以問我。
-        </div>
+      <div class="flex-1 space-y-3 overflow-y-auto px-4 py-4 text-sm" x-ref="log" aria-live="polite">
+        <div class="chat-bubble rounded-lg p-3 text-xs leading-5 text-base-content/70" x-text="greeting"></div>
         <template x-for="(message, index) in messages" :key="index">
           <div class="rounded-lg p-3"
-            :class="message.role === 'user' ? 'ml-6 bg-primary text-primary-content' : 'mr-6 bg-base-200'"
-            x-text="message.content"></div>
+            :class="message.role === 'user' ? 'ml-6 chat-bubble-self' : 'chat-bubble mr-6'"
+            x-show="message.content || busy">
+            <span class="block whitespace-pre-wrap break-words" x-show="message.content"
+              x-text="message.content"></span>
+            <span class="chat-typing" x-show="!message.content && busy" role="status" aria-label="助手正在思考">
+              <i></i><i></i><i></i><span>正在思考…</span>
+            </span>
+          </div>
         </template>
       </div>
       <form class="border-t border-base-300 p-3" @submit.prevent="send()">
-        <div class="flex items-end gap-2">
-          <textarea class="textarea textarea-bordered textarea-sm h-20 flex-1" x-model="input"
-            @keydown.enter.prevent="send()" placeholder="輸入訊息…（Enter 送出）" maxlength="4000"></textarea>
-          <button class="btn btn-primary btn-sm" type="submit" :disabled="busy">送出</button>
+        <textarea class="textarea textarea-bordered textarea-sm block h-20 w-full" x-model="input"
+          @keydown.enter="if (!$event.shiftKey && !$event.isComposing) { $event.preventDefault(); send(); }"
+          placeholder="輸入訊息…（Enter 送出、Shift+Enter 換行）" maxlength="4000"></textarea>
+        <div class="mt-2 flex items-center justify-end gap-1">
+          <button class="btn btn-ghost btn-xs" type="button" x-show="busy" @click="stop()">停止</button>
+          <button class="btn btn-primary btn-sm" type="submit" :disabled="busy || !ready">送出</button>
         </div>
-        <div class="mt-1 text-[11px] text-base-content/40" x-text="meta"></div>
+        <div class="mt-1 flex items-center justify-between gap-2 text-[11px] text-base-content/40">
+          <span x-text="meta"></span>
+          <span x-show="history.mode === 'browser'" class="shrink-0">對話只留在這台瀏覽器</span>
+        </div>
       </form>
     </aside>`;
 }
 
-/** Alpine 元件：串流對話（SSE）。 */
+/**
+ * Alpine 元件：串流對話（SSE）。
+ *
+ * `chatWidget({ assistant: "slug" })` 可指定助手（管理後台「試聊」就是這樣用），
+ * 其餘情況由 `GET /app/chat/context` 依頁面解析。歷史政策也從那裡來：
+ * `browser` 才寫 localStorage，`none` 連寫都不寫。
+ */
 const ALPINE_BOOT = `
   <script>
     document.addEventListener('alpine:init', function () {
-      Alpine.data('chatWidget', function () {
+      Alpine.data('chatWidget', function (options) {
+        var config = options || {};
         return {
+          page: config.page || window.location.pathname,
+          endpoint: config.endpoint || '/app/chat',
+          hasContext: config.context !== false,
+          assistantSlug: config.assistant || '',
+          assistantName: '',
+          greeting: config.greeting || '你好，我是這個頁面的助手。有操作或設定上的問題都可以問我。',
+          history: { mode: 'none', maxMessages: 20 },
           messages: [],
           input: '',
           busy: false,
+          // 解析不到助手（連根路徑的對應都沒設）時 false：輸入框鎖住並把原因寫清楚，
+          // 不要讓使用者送出後才在對話裡看到一串錯誤。
+          // 注意：這段字串會原樣送進瀏覽器，反引號會直接截斷這個 template literal。
+          ready: true,
           meta: '',
-          assistant: '',
+          controller: null,
+          // 這一頁的資訊（script#page-model，由 layout() 內嵌）。
+          // 有它助手才知道「這一頁有什麼」，不然只知道路徑。
+          pageModel: null,
+          async init() {
+            this.pageModel = this.readPageModel();
+            if (this.hasContext) await this.loadContext();
+            this.restore();
+          },
+          readPageModel() {
+            if (!this.hasContext) return null;
+            try {
+              var el = document.getElementById('page-model');
+              if (!el || !el.textContent) return null;
+              var parsed = JSON.parse(el.textContent);
+              return parsed && parsed.path ? parsed : null;
+            } catch (error) {
+              // 壞掉的頁面資料只影響助手看得到多少，不該讓對話框打不開。
+              return null;
+            }
+          },
+          storageKey() {
+            if (this.history.mode !== 'browser' || !this.assistantSlug) return '';
+            return 'aicubes.chat.' + this.assistantSlug + '.' + (this.page || '/');
+          },
+          async loadContext() {
+            try {
+              var query = '?page=' + encodeURIComponent(this.page);
+              if (this.assistantSlug) query += '&assistant=' + encodeURIComponent(this.assistantSlug);
+              var res = await fetch('/app/chat/context' + query, { headers: { accept: 'application/json' } });
+              if (!res.ok) return;
+              var data = await res.json();
+              var assistant = data && data.assistant;
+              if (!assistant) {
+                this.ready = false;
+                this.meta = '尚未設定預設助手';
+                this.greeting =
+                  '這個頁面沒有對應的助手，預設助手（頁面對應 /）也還沒設定。' +
+                  '請系統管理員到「Assistant → 頁面 → 助手」填一條 /，這裡就會有人回答。';
+                return;
+              }
+              this.assistantSlug = assistant.slug;
+              this.assistantName = assistant.name;
+              if (assistant.description) this.greeting = assistant.description;
+              if (assistant.history) this.history = assistant.history;
+            } catch (error) {
+              // 脈絡抓不到不影響使用：送出時後端仍會自己解析助手。
+            }
+          },
+          restore() {
+            if (this.history.mode !== 'browser') return;
+            try {
+              var raw = localStorage.getItem(this.storageKey());
+              if (!raw) return;
+              var stored = JSON.parse(raw);
+              if (Array.isArray(stored)) this.messages = stored.slice(-this.history.maxMessages);
+            } catch (error) {
+              // 壞掉的本機資料就當沒有，不要讓面板打不開。
+            }
+          },
+          persist() {
+            if (this.history.mode !== 'browser') return;
+            var key = this.storageKey();
+            if (!key) return;
+            try {
+              var keep = this.messages.filter(function (message) { return message.content; }).slice(-this.history.maxMessages);
+              localStorage.setItem(key, JSON.stringify(keep));
+            } catch (error) {
+              this.meta = '本機儲存空間已滿，這次對話不會被保留';
+            }
+          },
+          clear() {
+            this.stop();
+            this.messages = [];
+            this.meta = '';
+            try { if (this.storageKey()) localStorage.removeItem(this.storageKey()); } catch (error) {}
+          },
+          stop() {
+            if (!this.controller) return;
+            try { this.controller.abort(); } catch (error) {}
+          },
           async send() {
-            const text = (this.input || '').trim();
-            if (!text || this.busy) return;
+            var text = (this.input || '').trim();
+            if (!text || this.busy || !this.ready) return;
+            var that = this;
             this.input = '';
             this.busy = true;
             this.meta = '';
             this.messages.push({ role: 'user', content: text });
-            const answer = { role: 'assistant', content: '' };
-            this.messages.push(answer);
+            var index = this.messages.length;
+            this.messages.push({ role: 'assistant', content: '' });
             this.scroll();
+            this.controller = new AbortController();
+
+            // 一定要透過 this.messages[index] 改：直接改區域變數不會觸發 Alpine 的響應式更新。
+            function append(delta) {
+              var message = that.messages[index];
+              if (message) message.content += delta;
+            }
+            function fail(message) {
+              var target = that.messages[index];
+              if (target && !target.content) target.content = message;
+            }
 
             try {
-              const res = await fetch('/app/chat', {
+              var res = await fetch(this.endpoint, {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
+                signal: this.controller.signal,
                 body: JSON.stringify({
-                  page: window.location.pathname,
+                  assistant: this.assistantSlug || undefined,
+                  page: this.page,
+                  pageModel: this.pageModel || undefined,
                   input: { messages: this.messages.filter(function (m) { return m.content; }).slice(-20) },
                   stream: true
                 })
               });
               if (!res.ok) {
-                let detail = 'HTTP ' + res.status;
-                try { const body = await res.json(); detail = body.message || body.error?.message || detail; } catch (e) {}
-                answer.content = '錯誤：' + detail;
+                var detail = 'HTTP ' + res.status;
+                try { var body = await res.json(); detail = body.message || body.error?.message || detail; } catch (error) {}
+                fail('錯誤：' + detail);
                 return;
               }
-              const reader = res.body.getReader();
-              const decoder = new TextDecoder();
-              let buffer = '';
+              var reader = res.body.getReader();
+              var decoder = new TextDecoder();
+              var buffer = '';
               while (true) {
-                const read = await reader.read();
+                var read = await reader.read();
                 if (read.done) break;
                 buffer += decoder.decode(read.value, { stream: true });
-                const parts = buffer.split('\\n\\n');
+                var parts = buffer.split('\\n\\n');
                 buffer = parts.pop();
-                for (const part of parts) {
-                  const line = part.split('\\n').find(function (row) { return row.startsWith('data:'); });
+                for (var i = 0; i < parts.length; i++) {
+                  var line = parts[i].split('\\n').filter(function (row) { return row.indexOf('data:') === 0; })[0];
                   if (!line) continue;
-                  let data;
-                  try { data = JSON.parse(line.slice(5).trim()); } catch (e) { continue; }
-                  if (data.type === 'run.started') this.assistant = data.assistant || data.agent || '';
-                  else if (data.type === 'message.delta') { answer.content += data.delta; this.scroll(); }
-                  else if (data.type === 'usage') this.meta = 'tokens ' + data.promptTokens + ' / ' + data.completionTokens;
-                  else if (data.type === 'run.failed') this.meta = data.code || '執行失敗';
+                  var data;
+                  try { data = JSON.parse(line.slice(5).trim()); } catch (error) { continue; }
+                  if (data.type === 'run.started') {
+                    if (!this.assistantName && data.assistant) this.assistantName = data.assistant;
+                  } else if (data.type === 'message.delta') {
+                    append(data.delta);
+                    this.scroll();
+                  } else if (data.type === 'usage') {
+                    this.meta = 'tokens ' + data.promptTokens + ' / ' + data.completionTokens;
+                  } else if (data.type === 'run.failed') {
+                    this.meta = data.code || '執行失敗';
+                  }
                 }
               }
             } catch (error) {
-              answer.content = answer.content || ('錯誤：' + error.message);
+              if (error && error.name === 'AbortError') {
+                fail('（已停止）');
+                this.meta = '已停止';
+              } else {
+                var raw = error && error.message ? error.message : String(error);
+                // 瀏覽器對「連線被拒／中途斷線」只丟 TypeError 的幾句原文
+                // （Failed to fetch、network error、Load failed），照抄給使用者看等於沒說。
+                var dropped = /failed to fetch|networkerror|network error|load failed|network connection was lost|terminated/i.test(raw);
+                fail('錯誤：' + (dropped ? '連線中斷（伺服器可能正在重啟或連不上），請再送一次' : raw));
+              }
             } finally {
               this.busy = false;
+              this.controller = null;
+              // 串流結束卻一個字都沒收到（例如模型把 token 全花在思考階段）：
+              // 留著一個看不見的空氣泡會讓人以為壞掉，補一句看得懂的說明。
+              var last = this.messages[index];
+              if (last && !last.content) last.content = '（沒有收到內容，請再試一次）';
+              this.persist();
               this.scroll();
             }
           },
@@ -194,35 +368,141 @@ const ALPINE_BOOT = `
     });
   </script>`;
 
+/**
+ * 內嵌版對話面板（管理後台的「試聊」）。
+ *
+ * 跟右側抽屜共用同一個 `chatWidget` 元件 —— 兩邊各寫一份串流邏輯，遲早會有一邊
+ * 漏掉錯誤處理。差別只有兩個參數：`endpoint`（試聊打管理員專用路由）與
+ * `context: false`（助手是欽點的，不需要再問後端「這一頁配到誰」）。
+ */
+export function inlineChatPanel(input: {
+  assistant: string;
+  endpoint: string;
+  greeting: string;
+}): string {
+  const options = esc(
+    JSON.stringify({
+      assistant: input.assistant,
+      endpoint: input.endpoint,
+      context: false,
+      greeting: input.greeting,
+    }),
+  );
+  return `
+    <div class="card border border-base-300 bg-base-100" x-data="chatWidget(${options})">
+      <div class="card-body gap-3">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <h2 class="font-semibold">試聊</h2>
+            <p class="mt-1 text-xs text-base-content/60">
+              用這個助手目前的設定真的跑一次（<strong>會計入用量，也會寫 run.request 稽核</strong>）。
+              不經過頁面對應，也不受其他助手的設定影響。
+            </p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-xs" x-show="messages.length > 0" @click="clear()">清除</button>
+        </div>
+        <div class="h-64 space-y-2 overflow-y-auto rounded-lg bg-base-200/40 p-3 text-sm" x-ref="log" aria-live="polite">
+          <div class="text-xs leading-5 text-base-content/50" x-text="greeting"></div>
+          <template x-for="(message, index) in messages" :key="index">
+            <div class="rounded-lg p-2"
+              :class="message.role === 'user' ? 'ml-6 chat-bubble-self' : 'mr-6 bg-base-100'"
+              x-show="message.content || busy">
+              <span class="block whitespace-pre-wrap break-words" x-show="message.content"
+                x-text="message.content"></span>
+              <span class="chat-typing" x-show="!message.content && busy" role="status" aria-label="助手正在思考">
+                <i></i><i></i><i></i><span>正在思考…</span>
+              </span>
+            </div>
+          </template>
+        </div>
+        <form @submit.prevent="send()">
+          <textarea class="textarea textarea-bordered textarea-sm block h-16 w-full" x-model="input"
+            @keydown.enter="if (!$event.shiftKey && !$event.isComposing) { $event.preventDefault(); send(); }"
+            placeholder="輸入訊息…（Enter 送出、Shift+Enter 換行）" maxlength="4000"></textarea>
+          <div class="mt-2 flex items-center justify-end gap-1">
+            <button class="btn btn-ghost btn-xs" type="button" x-show="busy" @click="stop()">停止</button>
+            <button class="btn btn-primary btn-sm" type="submit" :disabled="busy || !ready">送出</button>
+          </div>
+        </form>
+        <div class="text-[11px] text-base-content/40" x-text="meta"></div>
+      </div>
+    </div>`;
+}
+
+export function themeHead(): string {
+  return `<script>
+  (function () {
+    var KEY = 'aicubes-theme';
+    var root = document.documentElement;
+    var media = window.matchMedia('(prefers-color-scheme: dark)');
+    function stored() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
+    function apply(dark) {
+      root.classList.toggle('dark', dark);
+      root.style.colorScheme = dark ? 'dark' : 'light';
+    }
+    var saved = stored();
+    apply(saved ? saved === 'dark' : media.matches);
+    // 使用者沒有手動選擇時，系統切換就跟著切。
+    var onChange = function (event) { if (!stored()) apply(event.matches); };
+    if (media.addEventListener) media.addEventListener('change', onChange);
+    else if (media.addListener) media.addListener(onChange);
+    document.addEventListener('click', function (event) {
+      var target = event.target;
+      if (!target || !target.closest || !target.closest('[data-theme-toggle]')) return;
+      var dark = !root.classList.contains('dark');
+      apply(dark);
+      try { localStorage.setItem(KEY, dark ? 'dark' : 'light'); } catch (e) {}
+    });
+  })();
+  </script>`;
+}
+
+/** 右上角太陽／月亮切換鈕；圖示由 CSS 依 `.dark` 決定，不需要 JS 改 DOM。 */
+export function themeToggle(): string {
+  return `<button type="button" data-theme-toggle class="btn btn-ghost btn-sm" aria-label="切換深色／淺色主題" title="切換深色／淺色主題">
+            <span class="theme-icon-moon">🌙</span><span class="theme-icon-sun">☀️</span>
+          </button>`;
+}
+
 export function layout(input: {
   title: string;
   user: SessionUser | null;
   active?: string;
   content: string;
   flash?: { ok?: string; error?: string } | null;
+  /**
+   * 這一頁的中繼資料（`pageModelSchema`）：同一份資料餵給右側助手。
+   *
+   * 頁面自己把它需要的資料整理成 JSON，畫頁面用它、跟助手說話也用它 ——
+   * 助手就不必猜「這一頁有什麼」，也不必從 DOM 抓文字（那會夾帶表格與金鑰）。
+   */
+  pageModel?: PageModel;
 }): string {
-  const { title, user, active = "", content, flash } = input;
+  const { title, user, active = "", content, flash, pageModel } = input;
   const roleLabel =
     user?.role === "system_admin" ? "系統管理員" : user?.role === "developer" ? "開發者" : "訪客";
+  // 站名來自系統設定（`services/platform-settings.ts`）；測試與尚未載入時是 "Ai-Cubes"。
+  const siteName = currentPlatformSettings().siteName;
   const hasChat = Boolean(user && user.id !== "system");
   return `<!doctype html>
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${esc(title)} · Ai-Cubes</title>
+  <title>${esc(title)} · ${esc(siteName)}</title>
+  ${themeHead()}
   <!--uno-->
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧊</text></svg>" />
   <script defer src="/assets/alpine.js"></script>
 </head>
 <body class="min-h-screen" x-data="{ sidebarOpen: false, chatOpen: false }">
 
-  <aside class="shell-sidebar -translate-x-full transition-transform duration-200 lg:translate-x-0"
-    :class="sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'">
+  <aside class="shell-sidebar"
+    :class="sidebarOpen ? 'is-open' : ''">
     <div class="mb-5 flex items-center gap-2 px-2">
       <a href="${user ? (user.role === "system_admin" ? "/admin" : "/app") : "/"}" class="flex items-center gap-2">
-        <span class="grid h-9 w-9 place-items-center rounded-xl bg-primary text-lg font-black text-white">A</span>
-        <span class="text-lg font-semibold tracking-tight">Ai-Cubes</span>
+        <span class="grid h-9 w-9 place-items-center rounded-xl bg-primary-solid text-lg font-black text-white">${esc(siteName.slice(0, 1).toUpperCase())}</span>
+        <span class="text-lg font-semibold tracking-tight">${esc(siteName)}</span>
       </a>
     </div>
     <nav>${navigation(user, active)}</nav>
@@ -231,8 +511,14 @@ export function layout(input: {
   <div class="fixed inset-0 z-40 bg-black/40 lg:hidden" x-show="sidebarOpen" x-cloak
     @click="sidebarOpen = false"></div>
 
-  <div class="min-h-screen transition-[padding] duration-200 lg:pl-60"
-    :class="chatOpen ? 'lg:pr-[22rem]' : ''">
+  ${
+    hasChat
+      ? `<div class="fixed inset-0 z-40 bg-black/40 xl:hidden" x-show="chatOpen" x-cloak
+    @click="chatOpen = false"></div>`
+      : ""
+  }
+
+  <div class="min-h-screen transition-[padding] duration-200 lg:pl-60${hasChat ? " shell-main" : ""}">
     <header class="sticky top-0 z-30 border-b border-base-300 bg-base-100">
       <div class="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3">
         <button type="button" class="btn btn-ghost btn-sm lg:hidden" @click="sidebarOpen = true" aria-label="開啟選單">☰</button>
@@ -249,9 +535,10 @@ export function layout(input: {
         }
         ${
           hasChat
-            ? `<button type="button" class="btn btn-outline btn-sm" @click="chatOpen = !chatOpen" aria-label="開啟 AI 對話">💬 對話</button>`
+            ? `<button type="button" class="btn btn-outline btn-sm shell-chat-toggle" @click="chatOpen = !chatOpen" aria-label="開啟 AI 對話">💬 對話</button>`
             : ""
         }
+        ${themeToggle()}
       </div>
     </header>
     <main class="mx-auto max-w-6xl px-4 py-6">
@@ -259,23 +546,35 @@ export function layout(input: {
       ${content}
     </main>
     <footer class="mx-auto max-w-6xl px-4 pb-8 pt-4 text-xs text-base-content/50">
-      Ai-Cubes · 萬物皆 Cube · Bun + Hono + SQLite
+      ${esc(siteName)} · 萬物皆 Cube · Bun + Hono + SQLite
     </footer>
   </div>
 
+  ${pageModel ? `<script type="application/json" id="page-model">${scriptJson(pageModel)}</script>` : ""}
   ${chatPanel(user)}
   ${hasChat ? ALPINE_BOOT : ""}
 </body>
 </html>`;
 }
 
-export function pageHeader(title: string, description?: string, actions?: string): string {
+/**
+ * 頁首。`nameEn` 是那個資源的英文副名（全小寫 kebab-case），畫在標題下面
+ * 那一行小字 —— 命名公約是「中文主名 + 英文副名」，非中文使用者靠那一行
+ * 認出這是什麼（見 `cubes/naming.test.ts`）。
+ */
+export function pageHeader(
+  title: string,
+  description?: string,
+  actions?: string,
+  nameEn?: string,
+): string {
   return `<div class="mb-5 flex flex-wrap items-end justify-between gap-3">
     <div>
       <h1 class="text-2xl font-semibold tracking-tight">${esc(title)}</h1>
+      ${nameEn ? `<div class="mt-0.5 font-mono text-xs text-base-content/50">${esc(nameEn)}</div>` : ""}
       ${description ? `<p class="mt-1 text-sm text-base-content/60">${esc(description)}</p>` : ""}
     </div>
-    ${actions ? `<div class="flex gap-2">${actions}</div>` : ""}
+    ${actions ? `<div class="flex max-w-full flex-wrap justify-end gap-2">${actions}</div>` : ""}
   </div>`;
 }
 
@@ -298,5 +597,59 @@ export function table(headers: string[], rows: string[], emptyText = "目前沒�
       <thead><tr>${headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>
       <tbody>${rows.join("")}</tbody>
     </table>
+  </div>`;
+}
+
+export interface PagerInput {
+  basePath: string;
+  /** 1-based 的目前頁；呼叫端負責夾在 1..pageCount。 */
+  page: number;
+  pageCount: number;
+  /** 符合篩選條件的總筆數（不是本頁筆數）。 */
+  total: number;
+  perPage: number;
+  /** 分頁連結要保留的篩選參數。 */
+  params?: Record<string, string>;
+}
+
+function pagerHref(basePath: string, params: Record<string, string>, page: number): string {
+  const search = new URLSearchParams(params);
+  if (page > 1) search.set("page", String(page));
+  else search.delete("page");
+  const query = search.toString();
+  return query ? `${basePath}?${query}` : basePath;
+}
+
+/**
+ * 分頁列：左邊「共 N 筆 · 第 x / y 頁」，右邊第一頁／上一頁／下一頁／最後一頁。
+ *
+ * 邊界時不給連結（用 `<span>`），避免出現「點了沒反應」的按鈕。
+ */
+export function pager(input: PagerInput): string {
+  const { basePath, page, pageCount, total, perPage, params = {} } = input;
+  const pages = Math.max(1, pageCount);
+  const current = Math.min(Math.max(1, page), pages);
+  const link = (target: number, label: string): string =>
+    current === target
+      ? `<span class="btn btn-outline btn-sm opacity-40 cursor-not-allowed" aria-disabled="true">${esc(label)}</span>`
+      : `<a class="btn btn-outline btn-sm" href="${esc(pagerHref(basePath, params, target))}">${esc(label)}</a>`;
+  const next = current >= pages ? current : current + 1;
+  const previous = current <= 1 ? 1 : current - 1;
+  // 只有一頁時只留摘要：四個全部反灰的按鈕只是噪音。
+  const nav =
+    pages > 1
+      ? `<div class="flex flex-wrap items-center gap-2">
+      ${link(1, "« 第一頁")}
+      ${link(previous, "‹ 上一頁")}
+      ${link(next, "下一頁 ›")}
+      ${link(pages, "最後一頁 »")}
+    </div>`
+      : "";
+  return `<div class="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-base-content/60">
+    <div>
+      共 <span class="font-semibold text-base-content">${esc(total)}</span> 筆 ·
+      第 ${esc(current)} / ${esc(pages)} 頁（每頁 ${esc(perPage)} 筆）
+    </div>
+    ${nav}
   </div>`;
 }

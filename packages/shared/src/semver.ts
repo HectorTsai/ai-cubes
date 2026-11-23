@@ -57,6 +57,19 @@ function compare(a: ParsedVersion, b: ParsedVersion): number {
   return comparePrerelease(a.prerelease, b.prerelease);
 }
 
+/**
+ * 比較兩個版本的先後：`a < b` → -1、相同 → 0、`a > b` → 1；無法解析回 `null`。
+ *
+ * 只給「哪一個版本比較新」用（資源庫的安全刪除、綁定頁的更新提示），
+ * 不是範圍判定 —— 範圍請用 `satisfies()`。
+ */
+export function compareVersions(a: string, b: string): number | null {
+  const left = parse(a);
+  const right = parse(b);
+  if (!left || !right) return null;
+  return compare(left, right);
+}
+
 /** 回傳正規化後的範圍字串；不合法則回傳 null（對齊 semver.validRange）。 */
 export function validRange(range: string): string | null {
   return RANGE_RE.test(range.trim()) ? range.trim() : null;

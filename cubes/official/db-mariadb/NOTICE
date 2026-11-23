@@ -1,0 +1,11 @@
+圖示來源與商標
+================
+
+icon.png 的圖形取自 MariaDB 官方標誌的符號部分
+（https://mariadb.com/about-us/logos/）：未改色、未旋轉、等比縮放，僅從橫式鎖圖
+裁掉文字部分；淺色圓角底板由 Ai-Cubes 加上，因為官方標誌是單色黑，深色主題下會看不見。
+
+MariaDB 是 MariaDB plc 的商標。這裡只用來辨識「這個 Cube 連線到 MariaDB」，
+不代表 MariaDB plc 對 Ai-Cubes 的背書或合作關係。
+
+再製方式與原始檔：scripts/brand-icons/（在 Ai-Cubes 的 repo 裡，不隨套件散佈）。

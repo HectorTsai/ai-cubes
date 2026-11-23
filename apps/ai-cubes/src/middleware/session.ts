@@ -46,8 +46,8 @@ export interface AppEnv {
 export function sessionMiddleware(deps: Deps) {
   return async (c: Context<AppEnv>, next: () => Promise<void>) => {
     const token = getCookie(c, SESSION_COOKIE);
-    let user = token ? getSessionUser(deps.store, token) : null;
-    if (!user && !getPlatformBinding(deps.store, "auth")) user = VIRTUAL_ADMIN;
+    let user = token ? await getSessionUser(deps.store, token) : null;
+    if (!user && !(await getPlatformBinding(deps.store, "auth"))) user = VIRTUAL_ADMIN;
     c.set("user", user);
     await next();
   };

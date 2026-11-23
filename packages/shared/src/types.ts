@@ -9,6 +9,7 @@ export const CORE_CUBE_TYPES = [
   "policy-cube",
   "store-cube",
   "marketplace-cube",
+  "schedule-cube",
   "tool-cube",
 ] as const;
 
@@ -24,31 +25,42 @@ export function isCoreCubeType(type: string): type is CoreCubeType {
   return (CORE_CUBE_TYPES as readonly string[]).includes(type);
 }
 
-/** 七大核心插槽，不可刪除。 */
-export const CORE_SLOTS = [
-  "marketplace",
-  "ai",
-  "agent",
-  "policy",
-  "db",
-  "store",
-  "auth",
+/**
+ * 插槽識別碼（`sys_bindings.slot`、網址 `/admin/bindings/<key>` 的值）。
+ *
+ * **插槽不是平台程式碼裡的常數**：定義存在資料庫（`sys_slots`），由市集資源
+ * （`kind: "slot"`）安裝與更新，所以型別是開放的 `string`。想知道某個插槽要
+ * 什麼，一律查 `getSlot()`／`listSlots()`（`packages/kernel/src/slots.ts`）。
+ */
+export type Slot = string;
+
+/**
+ * 插槽在機器人身上的位置。純 UI；不影響綁定。
+ *
+ * **「身上」＝核心插槽**：`head`／`body`／`footLeft`／`footRight`／`badgeLeft`／
+ * `badgeRight` 是身體本體，`bagLeft`／`clockRight` 是腳邊的配件（購物袋／鬧鐘）。
+ * 八個位子剛好給八個核心插槽 —— 這是刻意的上限：再多的插槽就是選配，放 `rack`。
+ * 左右手（`handLeft`／`handRight`）不是插槽，是 Skill／Assistant 管理頁的捷徑，
+ * 見 `apps/ai-cubes/src/services/slots.ts`。
+ */
+export const SLOT_PLACES = [
+  "head",
+  "body",
+  "handLeft",
+  "handRight",
+  "footLeft",
+  "footRight",
+  "badgeLeft",
+  "badgeRight",
+  /** 左腳外側的購物袋：市集插槽。 */
+  "bagLeft",
+  /** 右腳外側的鬧鐘：排程插槽。 */
+  "clockRight",
+  /** 機器人下方的擴充排：不佔身體部位的插槽一律放這裡。 */
+  "rack",
 ] as const;
 
-export type CoreSlot = (typeof CORE_SLOTS)[number];
-
-/** 核心插槽 + 市集下載的選配插槽（如 sandbox、backup、comms）。 */
-export type Slot = CoreSlot | (string & {});
-
-/** 永遠不得由平台 L1 繼承的插槽：開發者必須自備。 */
-export const NON_INHERITABLE_SLOTS: readonly string[] = ["db", "store", "auth"];
-
-/** 平台 L1 允許開放的插槽。 */
-export const INHERITABLE_SLOTS: readonly string[] = ["marketplace", "ai", "agent", "policy"];
-
-export function isCoreSlot(slot: string): slot is CoreSlot {
-  return (CORE_SLOTS as readonly string[]).includes(slot);
-}
+export type SlotPlace = (typeof SLOT_PLACES)[number];
 
 /** bound = 明確綁定；inherit = 交還上層；none = 拒絕繼承（阻斷 fallback）。 */
 export type BindingMode = "bound" | "inherit" | "none";
@@ -60,18 +72,124 @@ export interface CubeCapability {
   version: string;
 }
 
+/**
+ * 插槽附屬頁面的一條連結：`{ href: "/admin/audit", label: "稽核紀錄" }`。
+ *
+ * 附屬頁面是「屬於這個插槽、但不是它的綁定頁」的頁面。一個插槽可以有**多條**
+ * （稽核紀錄、匯出、報表⋯⋯）：Cube 只會越來越複雜，一條不夠用時往
+ * `SlotDefinition.extraLinks` 加一條就好，不必改平台程式。
+ */
+export interface SlotExtraLink {
+  /** 站內路徑；必須以 `/` 開頭（不開放外部網址，避免插槽變成跳板）。 */
+  href: string;
+  /** 連結上的短標籤（例：`稽核紀錄`）；太長會在地狹處被省略號截掉。 */
+  label: string;
+}
+
+/**
+ * 插槽定義 —— **存在資料庫**（`sys_slots`），由市集資源安裝與更新。
+ *
+ * 為什麼要進資料庫：插槽的 API 需求會變（今天 `audit` 要 `audit.entry@1`，
+ * 明天可能要 `audit.entry@2`）。寫在程式碼裡的話，改一個 API 就得發一次平台
+ * 版本，而且改下去會立刻讓既有綁定在重驗時失敗。放進資料庫之後，插槽定義
+ * 跟 Cube 一樣是**有版本、可更新**的資源：市集換一版，平台不必重新發佈。
+ *
+ * `core: true` 的插槽（八大核心）不可刪除、不可改 `key`／`cubeType`：平台自己
+ * 的執行流程直接呼叫它們的 API，那屬於平台契約的一部分。選配插槽則完全由
+ * 市集決定，管理員下載什麼就有什麼。
+ */
+export interface SlotDefinition {
+  /** 穩定標識，也是 `sys_bindings.slot` 的值；換了等於換一個插槽。 */
+  key: string;
+  /** 給人看的中文主名，一律以「插槽」結尾（例：`人工智慧插槽`）。 */
+  name: string;
+  /**
+   * 英文副名：全小寫 kebab-case，以 `-slot` 結尾（例：`ai-slot`）。
+   *
+   * 畫在中文名下面那一行小字，給看不懂中文的人看；也順便隔開「插槽」與
+   * 「Cube」——插槽不是 Cube，英文名不該再出現 cube。沒填就退回 `key`。
+   */
+  nameEn?: string;
+  /** 一句話說明這個插槽負責什麼。 */
+  hint: string;
+  /** 只接受這個 type 的 Cube（`ai-cube`、`audit-cube`…）。 */
+  cubeType: string;
+  /**
+   * 核心插槽（八大）：不可刪除、不可改 key／cubeType，且參與「平台就緒」判斷。
+   * 選配插槽（`audit`、`sandbox`…）不影響就緒，沒綁就是該能力不存在。
+   */
+  core: boolean;
+  /**
+   * 平台綁定可否開放給工作區繼承。
+   *
+   * `db`／`store`／`auth` 這類開發者必須自備的插槽一律 `false`（規劃書 §4.1）；
+   * 未宣告的插槽預設 `false` —— 繼承是特許，不是預設值。
+   */
+  inheritable: boolean;
+  /** 畫在機器人哪個部位；預設 `rack`（擴充排）。 */
+  place?: SlotPlace;
+  /** 綁定時**必須**由這顆 Cube 的 `provides` 滿足的 API。 */
+  capabilities: CubeCapability[];
+  /**
+   * 有就用、沒有也能綁的 API。
+   *
+   * 這一欄是為了「加 API 不用改版」：新增一個「能用更好」的能力放這裡，既有
+   * Cube 不會因此被判定不相容；真正必要的才放 `capabilities`。
+   */
+  optionalCapabilities?: CubeCapability[];
+  /**
+   * 插槽自己的附屬頁面（例：`audit` → 稽核紀錄）。
+   *
+   * 用陣列而不是單一組 `href`／`label`：Cube 會越來越複雜，一個插槽遲早會有
+   * 匯出、報表、排程等好幾頁，之後加一條只是多一個元素，不必再改一次契約。
+   * 空陣列＝這個插槽沒有附屬頁面。畫在擴充排 chip 裡（一條一行、往下疊）與
+   * 插槽頁的標題列（橫向按鈕）。
+   */
+  extraLinks: SlotExtraLink[];
+  /** 排序（由小到大）；核心插槽通常在 10–70，選配從 80 起。 */
+  sortOrder?: number;
+}
+
 export interface CubeManifest {
   schemaVersion: string;
   id: string;
+  /** 中文主名（例：`MariaDB 資料庫`）；專有名詞可保留原文，但不要夾 `Cube`／`AI` 尾巴。 */
   name: string;
+  /**
+   * 英文副名：全小寫 kebab-case，以 `-cube` 結尾（例：`mariadb-db-cube`）。
+   *
+   * 畫在中文名下面那一行小字，給看不懂中文的人看。沒填就退回 `id`——
+   * 第三方 Cube 可以不填，官方資源一律要填（`cubes/naming.test.ts` 守著）。
+   */
+  nameEn?: string;
   version: string;
   type: CubeType;
   apiVersion: string;
   runtime: "worker" | "inline";
   entry?: string;
   configSchema?: string;
+  /**
+   * 這顆 Cube 自己的圖示：套件內的 PNG 相對路徑（官方公約是根目錄的 `icon.png`）。
+   *
+   * 圖示跟著套件走，不是平台的類型圖：市集卡片畫它、安裝後資源庫也畫它 ——
+   * 兩顆同類型的 Cube（例如 MariaDB 與 SQLite）在畫面上分得出來。沒填就退回
+   * 類型圖（`public/icons/<type>.png`），所以第三方舊 Cube 不會變空白。
+   */
+  icon?: string;
   provides: CubeCapability[];
   requires: CubeCapability[];
+  /**
+   * 這顆 Cube 需要**哪些插槽先有綁定**才會動（例：`["db"]`）。
+   *
+   * `requires` 講的是「能力」，這一個講的是「插槽」：`official.audit.db` 要把
+   * 稽核寫進資料庫，它需要的是 `db` 插槽已經綁好，而不只是某個 `db.*` 能力
+   * 存在 —— 使用者要看到的是「請先綁定資料庫插槽」，不是能力代號。
+   *
+   * 解析範圍跟著綁定走：平台插槽看平台綁定，工作區插槽看該工作區（含可繼承
+   * 的向上解析）。缺一個就不給綁定（`verifyAgainstScope`），執行期由載入器把
+   * 那個插槽的 handle 注入 `ctx.slots`（見 `apps/ai-cubes/src/services/audit-sink.ts`）。
+   */
+  requiresSlots?: string[];
   permissions: string[];
   secrets: { key: string; required: boolean }[];
   limits: { timeoutMs: number; maxConcurrency: number; memoryMb: number };
@@ -201,25 +319,72 @@ export interface InstallationRecord {
 /**
  * 市集條目的資源種類（規劃書 §8.3）。
  *
- * Cube 是壓縮檔（`cube.json` + entry）；Skill / Assistant 不是 Cube（規劃書 §2），
- * 以 JSON 形式隨市集發佈，由 Kernel 分流寫入 `sys_skills` / `sys_assistants`。
+ * Cube 是壓縮檔（`cube.json` + entry）；Skill / Assistant / Slot 不是 Cube
+ * （規劃書 §2），以 JSON 形式隨市集發佈，由 Kernel 分流寫入 `sys_skills` /
+ * `sys_assistants` / `sys_slots`。
  */
-export type MarketplaceResourceKind = "cube" | "skill" | "assistant";
+export type MarketplaceResourceKind = "cube" | "skill" | "assistant" | "slot";
+
+/**
+ * 官方市集的 Cubic id。
+ *
+ * 平台的內建 fallback（`loadBundledMarketplace`）靠它找到「最後一個可用的市集
+ * 來源」，所以它不能被刪到一個 published 版本都不剩（見 `deleteVersion`）。
+ */
+export const OFFICIAL_MARKETPLACE_CUBE_ID = "official.marketplace.local";
+
+/** 市集條目的一個版本（`versions` 陣列的元素；新→舊排序由市集自行負責）。 */
+export interface MarketplaceVersion {
+  version: string;
+  /**
+   * registry 內的檔名。舊市集可以省略（平台只知道目前版本的檔名）；
+   * 新市集一律給，這樣「安裝舊版」才找得到檔案。
+   */
+  file?: string;
+  sizeBytes?: number;
+  checksum?: string;
+}
 
 export interface MarketplaceCubeEntry {
   id: string;
+  /** 中文主名（給人看的主標題）。 */
   name: string;
+  /** 英文副名（中文名下面那行小字）；沒給就退回 `id`。舊市集可以沒有這一欄。 */
+  nameEn?: string;
   version: string;
-  /** Cube 用 `<slot>-cube`；Skill / Assistant 資源用 `skill` / `assistant`。 */
-  type: CubeType | "skill" | "assistant";
+  /** Cube 用 `<slot>-cube`；其餘資源用 `skill` / `assistant` / `slot`。 */
+  type: CubeType | "skill" | "assistant" | "slot";
   /** 省略時視為 `cube`，維持舊市集相容。 */
   kind?: MarketplaceResourceKind;
   description?: string;
   sizeBytes?: number;
   checksum?: string;
+  /**
+   * 同一個商品的歷史版本（含最新；新→舊）。
+   *
+   * 舊市集沒有這一欄＝只有目前版本，平台就只能安裝 `version`。市集保留舊版的
+   * 意義是「出問題時可以自己裝回舊版」，不是平台自己的回滾功能。
+   */
+  versions?: MarketplaceVersion[];
 }
 
 export interface MarketplaceCubeContract {
   listCubes(): Promise<MarketplaceCubeEntry[]>;
+  /** 抓目前版本（`entry.version`）；舊市集唯一實作的方法。 */
   fetchCube(id: string): Promise<Uint8Array>;
+  /**
+   * 選填：抓指定版本。沒實作＝這個市集不保留舊版，平台只能安裝最新版。
+   *
+   * 用選填方法而不是把 `fetchCube` 改成兩個參數：舊市集不必跟著改，平台也
+   * 只需要在「選了非最新版」時才要求這個能力。
+   */
+  fetchCubeVersion?(id: string, version: string): Promise<Uint8Array>;
+  /**
+   * 選填：這個條目自己的圖示（PNG 位元組），沒有就回 `null`。
+   *
+   * 為什麼不在 `listCubes()` 裡塞 base64：圖示是二進位、每張 10–20KB，
+   * 塞進每一份清單只是讓列表變肥。平台按需要才來拿一次，並在記憶體裡快取。
+   * 沒實作這個方法的舊市集照樣能用 —— 平台退回類型圖。
+   */
+  fetchIcon?(id: string): Promise<Uint8Array | null>;
 }

@@ -17,5 +17,6 @@
       "@aicubes/cube-sdk": ["packages/cube-sdk/src/index.ts"]
     }
   },
-  "include": ["apps", "packages", "scripts", "tests"]
+  "include": ["apps", "packages", "scripts", "tests", "cubes"],
+  "exclude": ["node_modules", "cubes/official/*/dist"]
 }

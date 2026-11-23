@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "slot",
+  "id": "official.slot.schedule",
+  "version": "1.0.0",
+  "payload": {
+    "key": "schedule",
+    "name": "排程插槽",
+    "nameEn": "schedule-slot",
+    "hint": "週期性工作的時間來源（每日清理、稽核保留期、版本的淘汰）。平台只負責「時間到了就做」，幾點做、做什麼是這顆 Cube 的設定；沒綁定就沒有週期性工作，平台照常執行，只是不會自己打掃。掛在機器人右腳旁。",
+    "cubeType": "schedule-cube",
+    "core": true,
+    "inheritable": false,
+    "place": "clockRight",
+    "capabilities": [
+      {
+        "capability": "schedule.job",
+        "version": "^1.0"
+      }
+    ],
+    "optionalCapabilities": [],
+    "sortOrder": 90
+  }
+}

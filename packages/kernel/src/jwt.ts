@@ -10,7 +10,7 @@ import {
 } from "jose";
 import type { EnvelopeClaims } from "@aicubes/shared";
 import { newId } from "@aicubes/shared";
-import type { Store } from "./db";
+import type { PlatformStore } from "./platform-store";
 import { decryptSecret, encryptSecret } from "./crypto";
 
 export interface JwtKeyRow {
@@ -24,11 +24,11 @@ export interface JwtKeyRow {
 }
 
 export async function ensureJwtKey(
-  store: Store,
+  store: PlatformStore,
   masterKey: Buffer,
   publicPemPath: string,
 ): Promise<JwtKeyRow> {
-  const existing = store.get<JwtKeyRow>(
+  const existing = await store.get<JwtKeyRow>(
     "SELECT * FROM sys_jwt_keys WHERE active = 1 ORDER BY created_at DESC LIMIT 1",
   );
   if (existing) {
@@ -47,7 +47,7 @@ export async function ensureJwtKey(
     active: 1,
     created_at: Date.now(),
   };
-  store.run(
+  await store.run(
     `INSERT INTO sys_jwt_keys (id, kid, alg, public_pem, private_pem_enc, active, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
     row.id,
@@ -62,7 +62,7 @@ export async function ensureJwtKey(
   return row;
 }
 
-export function getActiveJwtKey(store: Store): JwtKeyRow | null {
+export function getActiveJwtKey(store: PlatformStore): Promise<JwtKeyRow | null> {
   return store.get<JwtKeyRow>(
     "SELECT * FROM sys_jwt_keys WHERE active = 1 ORDER BY created_at DESC LIMIT 1",
   );
@@ -71,11 +71,11 @@ export function getActiveJwtKey(store: Store): JwtKeyRow | null {
 export const ENVELOPE_TTL_SECONDS = 60;
 
 export async function signEnvelope(
-  store: Store,
+  store: PlatformStore,
   masterKey: Buffer,
   claims: EnvelopeClaims,
 ): Promise<string> {
-  const key = getActiveJwtKey(store);
+  const key = await getActiveJwtKey(store);
   if (!key) throw new Error("JWT key not initialized");
   const privateKey = await importPKCS8(decryptSecret(key.private_pem_enc, masterKey), "EdDSA");
   const now = Math.floor(Date.now() / 1000);

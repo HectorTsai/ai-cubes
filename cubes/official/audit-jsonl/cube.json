@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "1.0",
+  "id": "official.audit.jsonl",
+  "name": "JSONL 稽核日誌",
+  "nameEn": "jsonl-audit-log-cube",
+  "version": "1.3.0",
+  "type": "audit-cube",
+  "apiVersion": "^1.0.0",
+  "runtime": "inline",
+  "entry": "dist/index.js",
+  "configSchema": "config.schema.json",
+  "provides": [
+    {
+      "capability": "audit.entry",
+      "version": "1.0"
+    }
+  ],
+  "requires": [],
+  "permissions": [
+    "fs:data",
+    "log:write"
+  ],
+  "secrets": [],
+  "limits": {
+    "timeoutMs": 5000,
+    "maxConcurrency": 8,
+    "memoryMb": 32
+  },
+  "owner": "Ai-Cubes",
+  "license": "internal",
+  "description": "稽核插槽的預設綁定。一筆一行 JSON，依本地日期分檔（YYYY-MM-DD.jsonl），hash 串接前一筆。保留天數與每頁筆數是這顆 Cube 自己的設定（config.schema.json）；保留期到就把整個檔案刪掉，不做匯出——匯出是另一個 Cube（規劃書 §4.6）。",
+  "defaultConfig": {
+    "dir": "",
+    "retentionDays": 180,
+    "pageSize": 200
+  },
+  "icon": "icon.png"
+}

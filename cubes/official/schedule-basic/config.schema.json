@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "每日排程設定",
+  "type": "object",
+  "properties": {
+    "runOnStart": {
+      "type": "boolean",
+      "title": "開機先跑一次",
+      "description": "平台重新啟動後，把今天還沒跑過的每日工作先補跑一次。關掉的話，重啟當天要等到設定的時間才會清理（適合只在半夜有負載的機器）。",
+      "default": true,
+      "x-group": "行為"
+    },
+    "jobs": {
+      "type": "array",
+      "title": "每日工作",
+      "description": "每天要執行的工作，一筆一個物件：{ \"id\": \"清理版本\", \"target\": \"<slot>.<action>\", \"at\": \"HH:MM\", \"enabled\": true }。target 可以是平台動作（storage.cleanup、audit.purge），也可以是任何已綁定插槽的動作（例：security.scan、sandbox.check）——加一種新工作只要多一筆，不必改平台。",
+      "x-widget": "json-editor@1",
+      "x-group": "時間表",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "工作 id",
+            "description": "給記錄與去重用，不能重複。"
+          },
+          "target": {
+            "type": "string",
+            "title": "平台動作",
+            "description": "<slot>.<action>；到期時平台呼叫插槽的 run(action)。"
+          },
+          "at": {
+            "type": "string",
+            "title": "時間",
+            "description": "本地時間的 HH:MM（24 小時制）。"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "啟用",
+            "description": "關掉就保留設定但不執行。"
+          }
+        },
+        "required": [
+          "id",
+          "target",
+          "at"
+        ]
+      }
+    }
+  }
+}

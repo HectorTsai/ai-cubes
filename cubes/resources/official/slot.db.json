@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "slot",
+  "id": "official.slot.db",
+  "version": "1.1.0",
+  "payload": {
+    "key": "db",
+    "name": "資料庫插槽",
+    "nameEn": "db-slot",
+    "hint": "連上你準備的 MariaDB；平台不託管資料庫，資料留在你的伺服器上。開發者的業務資料也是 BYO DB。",
+    "cubeType": "db-cube",
+    "core": true,
+    "inheritable": false,
+    "place": "footLeft",
+    "capabilities": [
+      {
+        "capability": "db.provider",
+        "version": "^1.0"
+      }
+    ],
+    "optionalCapabilities": [],
+    "sortOrder": 50
+  }
+}

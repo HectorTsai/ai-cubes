@@ -1,9 +1,24 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SQLite db-cube Config",
+  "title": "SQLite 資料庫設定",
+  "description": "平台 db 插槽的預設綁定會用它開本機檔案。管理員通常不用改這個設定。",
   "type": "object",
   "properties": {
-    "engine": { "type": "string", "enum": ["sqlite"] }
+    "engine": {
+      "type": "string",
+      "enum": [
+        "sqlite"
+      ],
+      "default": "sqlite"
+    },
+    "path": {
+      "type": "string",
+      "title": "資料庫檔案路徑",
+      "description": "平台系統資料的 sqlite 檔案。留空時由平台填入預設值（data/system.db）。"
+    }
   },
+  "required": [
+    "path"
+  ],
   "additionalProperties": false
 }

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "資料庫稽核日誌設定",
+  "type": "object",
+  "properties": {
+    "retentionDays": {
+      "type": "integer",
+      "title": "保留天數",
+      "description": "從現在往回推 N 天，比門檻更早的紀錄在每日凌晨直接 DELETE，不先匯出（匯出是另一顆 audit-cube 的事）。",
+      "minimum": 1,
+      "maximum": 3650,
+      "default": 180,
+      "x-group": "保留期"
+    },
+    "pageSize": {
+      "type": "integer",
+      "title": "每頁筆數",
+      "description": "稽核頁一頁顯示幾筆。查詢時沒有指定 limit 就用這個值。",
+      "minimum": 25,
+      "maximum": 500,
+      "default": 200,
+      "x-group": "保留期"
+    }
+  }
+}

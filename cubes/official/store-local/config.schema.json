@@ -1,9 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Local Filesystem store-cube Config",
+  "title": "本機檔案儲存設定",
   "type": "object",
   "properties": {
-    "baseDir": { "type": "string", "minLength": 1 }
+    "baseDir": {
+      "type": "string",
+      "minLength": 1
+    }
   },
   "additionalProperties": false
 }

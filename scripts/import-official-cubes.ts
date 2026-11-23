@@ -6,7 +6,7 @@
  *   bun run scripts/import-official-cubes.ts
  */
 
-import { mkdirSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { zipSync } from "fflate";
 import { installCubeFromZip } from "@aicubes/cube-loader";
@@ -20,12 +20,16 @@ const STORE_DIR = join(ROOT, "data");
 const config = loadConfig();
 ensureDirs(config.paths);
 
-const store = getStore(config.paths.systemDb);
+const store = await getStore(config.paths.systemDb);
 await ensureJwtKey(store, config.masterKey, config.paths.jwtPublicPem);
 
 // 1. 打包所有官方 cube
 const zips: { id: string; name: string; bytes: Uint8Array }[] = [];
-const cubeDirs = readdirSync(CUBES_DIR).sort();
+// 只看目錄：`cubes/official/` 裡常會有 `.DS_Store`、`.gitkeep` 之類的檔案，
+// 直接 readdir 進去會炸 ENOTDIR。目錄名以 `.` 開頭的一律跳過。
+const cubeDirs = readdirSync(CUBES_DIR)
+  .filter((name) => !name.startsWith(".") && statSync(join(CUBES_DIR, name)).isDirectory())
+  .sort();
 
 for (const dir of cubeDirs) {
   const cubePath = join(CUBES_DIR, dir);
@@ -64,8 +68,18 @@ for (const { id, bytes } of zips) {
 console.log(`\n[import] 開始導入 ${zips.length} 個 cube...`);
 
 for (const { id, bytes } of zips) {
-  const record = installCubeFromZip(store, config.paths, bytes);
-  console.log(`[ok] ${record.name} ${record.version} (${record.type})`);
+  // 版本已存在不是錯：這個腳本會被重複執行（發版、補發、換機器）。
+  // 要更新既有版本得先調高 `cube.json` 的 `version`，同版號不覆蓋。
+  try {
+    const record = await installCubeFromZip(store, config.paths, bytes);
+    console.log(`[ok] ${record.name} ${record.version} (${record.type})`);
+  } catch (error) {
+    if ((error as { code?: string }).code === "cube.version_exists") {
+      console.log(`[skip] ${id}：同版號已存在（要更新請先調高 version）`);
+      continue;
+    }
+    throw error;
+  }
 }
 
 console.log(`\n[done] 共 ${zips.length} 個 cube 已導入 store。`);

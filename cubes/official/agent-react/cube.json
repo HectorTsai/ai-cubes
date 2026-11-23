@@ -1,22 +1,40 @@
 {
   "schemaVersion": "1.0",
   "id": "official.agent.react",
-  "name": "ReAct Agent Cube",
-  "version": "1.0.0",
+  "name": "ReAct 代理",
+  "nameEn": "react-agent-cube",
+  "version": "1.2.0",
   "type": "agent-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
   "entry": "dist/index.js",
   "configSchema": "config.schema.json",
-  "provides": [{ "capability": "agent.runtime", "version": "1.0" }],
-  "requires": [
-    { "capability": "ai.provider", "version": "1.0" }
+  "provides": [
+    {
+      "capability": "agent.runtime",
+      "version": "1.0"
+    }
   ],
-  "permissions": ["log:write"],
+  "requires": [
+    {
+      "capability": "ai.provider",
+      "version": "1.0"
+    }
+  ],
+  "permissions": [
+    "log:write"
+  ],
   "secrets": [],
-  "limits": { "timeoutMs": 120000, "maxConcurrency": 8, "memoryMb": 256 },
+  "limits": {
+    "timeoutMs": 120000,
+    "maxConcurrency": 8,
+    "memoryMb": 256
+  },
   "owner": "Ai-Cubes",
   "license": "internal",
-  "description": "最小可用的 Agent 策略：載入 skill prompt、呼叫 AI Cube、串流輸出。",
-  "defaultConfig": { "temperature": 0.7 }
+  "description": "最小可用的代理策略：載入技能提示、呼叫語言模型、串流輸出。",
+  "defaultConfig": {
+    "temperature": 0.7
+  },
+  "icon": "icon.png"
 }

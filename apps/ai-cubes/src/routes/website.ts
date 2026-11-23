@@ -12,6 +12,7 @@ import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { clearSessionCookie, setSessionCookie, SESSION_COOKIE } from "../middleware/session";
 import { isAuthBound } from "../services/bootstrap";
+import { loadPlatformSettings } from "../services/platform-settings";
 import { authIssueToken, authLogin, authRegister } from "../services/platform-auth";
 import { docsPage, landingPage, loginPage, registerPage } from "../views/public";
 
@@ -23,25 +24,26 @@ function homeFor(role: string): string {
 export function websiteRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
-  router.get("/", (c) => {
-    if (!isBootstrapComplete(deps.store)) return c.redirect("/setup");
+  router.get("/", async (c) => {
+    if (!(await isBootstrapComplete(deps.store))) return c.redirect("/setup");
     return c.html(landingPage());
   });
 
   router.get("/docs", (c) => c.html(docsPage(c.get("user"))));
 
-  router.get("/login", (c) => {
-    if (!isBootstrapComplete(deps.store)) return c.redirect("/setup");
+  router.get("/login", async (c) => {
+    if (!(await isBootstrapComplete(deps.store))) return c.redirect("/setup");
     // auth 尚未綁定時還沒有登入機制，直接以系統管理員身分進入後台。
-    if (!isAuthBound(deps.store)) return c.redirect("/admin");
+    if (!(await isAuthBound(deps.store))) return c.redirect("/admin");
     const user = c.get("user");
     if (user) return c.redirect(homeFor(user.role));
-    return c.html(loginPage());
+    const settings = await loadPlatformSettings(deps.store);
+    return c.html(loginPage(undefined, { allowRegister: settings.registration }));
   });
 
   router.post("/login", async (c) => {
-    if (!isBootstrapComplete(deps.store)) return c.redirect("/setup");
-    if (!isAuthBound(deps.store)) return c.redirect("/admin");
+    if (!(await isBootstrapComplete(deps.store))) return c.redirect("/setup");
+    if (!(await isAuthBound(deps.store))) return c.redirect("/admin");
     const body = await c.req.parseBody();
     const parsed = loginSchema.safeParse({
       email: String(body.email ?? ""),
@@ -56,7 +58,7 @@ export function websiteRoutes(deps: Deps) {
         userAgent: c.req.header("user-agent") ?? null,
       });
       setSessionCookie(c, session.token, session.expiresAt, deps.config.publicUrl);
-      writeAudit(deps.store, {
+      await writeAudit(deps.store, {
         actorType: "user",
         actorId: user.id,
         action: "auth.login",
@@ -70,36 +72,53 @@ export function websiteRoutes(deps: Deps) {
     }
   });
 
-  router.get("/register", (c) => {
-    if (!isBootstrapComplete(deps.store)) return c.redirect("/setup");
-    if (!isAuthBound(deps.store)) return c.redirect("/admin");
+  router.get("/register", async (c) => {
+    if (!(await isBootstrapComplete(deps.store))) return c.redirect("/setup");
+    if (!(await isAuthBound(deps.store))) return c.redirect("/admin");
     const user = c.get("user");
     if (user) return c.redirect(homeFor(user.role));
-    return c.html(registerPage());
+    const settings = await loadPlatformSettings(deps.store);
+    // 關掉註冊不是 404：這是管理員的選擇，直接說明白，不讓人以為網址打錯。
+    if (!settings.registration) {
+      return c.html(loginPage("這個站台目前不開放註冊，請聯絡管理員。"), 403);
+    }
+    return c.html(registerPage(undefined, { passwordMinLength: settings.passwordMinLength }));
   });
 
   router.post("/register", async (c) => {
-    if (!isBootstrapComplete(deps.store)) return c.redirect("/setup");
-    if (!isAuthBound(deps.store)) return c.redirect("/admin");
+    if (!(await isBootstrapComplete(deps.store))) return c.redirect("/setup");
+    if (!(await isAuthBound(deps.store))) return c.redirect("/admin");
+    const settings = await loadPlatformSettings(deps.store);
+    if (!settings.registration) {
+      return c.html(loginPage("這個站台目前不開放註冊，請聯絡管理員。"), 403);
+    }
     const body = await c.req.parseBody();
     const parsed = registerSchema.safeParse({
       displayName: String(body.displayName ?? ""),
       email: String(body.email ?? ""),
       password: String(body.password ?? ""),
     });
+    const passwordPolicyOptions = { passwordMinLength: settings.passwordMinLength };
     if (!parsed.success) {
-      return c.html(registerPage(parsed.error.issues[0]?.message ?? "輸入資料不正確"), 400);
+      return c.html(registerPage(parsed.error.issues[0]?.message ?? "輸入資料不正確", passwordPolicyOptions), 400);
+    }
+    // `registerSchema` 的下限是 8；管理員可以把政策調更高（只會更嚴，不會更鬆）。
+    if (parsed.data.password.length < settings.passwordMinLength) {
+      return c.html(
+        registerPage(`密碼至少需要 ${settings.passwordMinLength} 碼`, passwordPolicyOptions),
+        400,
+      );
     }
     try {
       const user = await authRegister(deps, { ...parsed.data, role: "developer" });
-      const workspace = createWorkspace(deps.store, user.id, parsed.data.displayName);
+      const workspace = await createWorkspace(deps.store, user.id, parsed.data.displayName);
       const session = await authIssueToken(deps, {
         userId: user.id,
         ip: c.req.header("x-forwarded-for") ?? null,
         userAgent: c.req.header("user-agent") ?? null,
       });
       setSessionCookie(c, session.token, session.expiresAt, deps.config.publicUrl);
-      writeAudit(deps.store, {
+      await writeAudit(deps.store, {
         actorType: "user",
         actorId: user.id,
         workspaceId: workspace.id,
@@ -109,17 +128,17 @@ export function websiteRoutes(deps: Deps) {
       return c.redirect("/app");
     } catch (error) {
       const message = (error as Error).message;
-      return c.html(registerPage(message.includes("email") ? "此 Email 已註冊" : message), 400);
+      return c.html(registerPage(message.includes("email") ? "此 Email 已註冊" : message, passwordPolicyOptions), 400);
     }
   });
 
-  router.post("/logout", (c) => {
+  router.post("/logout", async (c) => {
     const token = getCookie(c, SESSION_COOKIE);
     if (token) {
-      const user = getSessionUser(deps.store, token);
-      deleteSession(deps.store, token);
+      const user = await getSessionUser(deps.store, token);
+      await deleteSession(deps.store, token);
       if (user) {
-        writeAudit(deps.store, {
+        await writeAudit(deps.store, {
           actorType: "user",
           actorId: user.id,
           action: "auth.logout",

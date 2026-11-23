@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { Store, Paths } from "@aicubes/kernel";
+import type { PlatformStore, Paths } from "@aicubes/kernel";
 import { deriveSubkey, ensureDirs, getMasterKey, resolvePaths } from "@aicubes/kernel";
 
 /** 單一 Ai-Cubes 服務的執行期設定：主網站 / 公開區 / 內部區共用同一程序。 */
@@ -18,7 +18,7 @@ export interface AppConfig {
 }
 
 export interface Deps {
-  store: Store;
+  store: PlatformStore;
   config: AppConfig;
 }
 

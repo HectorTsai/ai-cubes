@@ -1,7 +1,14 @@
-import type { Store } from "./db";
+import type { PlatformStore } from "./platform-store";
 
-export function getSetting<T>(store: Store, key: string, fallback: T): T {
-  const row = store.get<{ value: string }>("SELECT value FROM sys_settings WHERE key = ?", key);
+export async function getSetting<T>(
+  store: PlatformStore,
+  key: string,
+  fallback: T,
+): Promise<T> {
+  const row = await store.get<{ value: string }>(
+    "SELECT `value` FROM sys_settings WHERE `key` = ?",
+    key,
+  );
   if (!row) return fallback;
   try {
     return JSON.parse(row.value) as T;
@@ -10,21 +17,27 @@ export function getSetting<T>(store: Store, key: string, fallback: T): T {
   }
 }
 
-export function setSetting(store: Store, key: string, value: unknown): void {
-  store.run(
-    `INSERT INTO sys_settings (key, value, updated_at) VALUES (?, ?, ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+export async function setSetting(
+  store: PlatformStore,
+  key: string,
+  value: unknown,
+): Promise<void> {
+  // DELETE + INSERT 而不用 `ON CONFLICT`：後者是 SQLite／PostgreSQL 語法，
+  // MariaDB 要寫成 `ON DUPLICATE KEY UPDATE`。一個 key 不值得長出方言分支。
+  await store.run("DELETE FROM sys_settings WHERE `key` = ?", key);
+  await store.run(
+    "INSERT INTO sys_settings (`key`, `value`, updated_at) VALUES (?, ?, ?)",
     key,
     JSON.stringify(value),
     Date.now(),
   );
 }
 
-export function isBootstrapComplete(store: Store): boolean {
-  return getSetting<boolean>(store, "bootstrap.completed", false) === true;
+export async function isBootstrapComplete(store: PlatformStore): Promise<boolean> {
+  return (await getSetting<boolean>(store, "bootstrap.completed", false)) === true;
 }
 
-export function markBootstrapComplete(store: Store): void {
-  setSetting(store, "bootstrap.completed", true);
-  setSetting(store, "bootstrap.completed_at", new Date().toISOString());
+export async function markBootstrapComplete(store: PlatformStore): Promise<void> {
+  await setSetting(store, "bootstrap.completed", true);
+  await setSetting(store, "bootstrap.completed_at", new Date().toISOString());
 }

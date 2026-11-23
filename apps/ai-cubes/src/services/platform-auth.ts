@@ -76,19 +76,19 @@ interface AuthCubeCtx {
   config: Record<string, unknown>;
   log: (...args: unknown[]) => void;
   accounts: {
-    findByEmail(email: string): AuthAccountView | null;
+    findByEmail(email: string): Promise<AuthAccountView | null>;
     create(input: {
       email: string;
       displayName: string;
       credential: string;
       role: Role;
-    }): AuthAccountView;
+    }): Promise<AuthAccountView>;
   };
   sessions: {
     issue(
       userId: string,
       meta: { ip?: string | null; userAgent?: string | null; ttlMs?: number },
-    ): AuthSessionResult;
+    ): Promise<AuthSessionResult>;
   };
 }
 
@@ -111,12 +111,12 @@ function buildCtx(deps: Deps, installation: InstallationView): AuthCubeCtx {
     config: { ...(installation.version.manifest.defaultConfig ?? {}), ...installation.config },
     log: (...args: unknown[]) => console.log("[auth]", ...args),
     accounts: {
-      findByEmail(email: string) {
-        const row = findUserByEmail(deps.store, email);
+      async findByEmail(email: string) {
+        const row = await findUserByEmail(deps.store, email);
         return row ? toAccountView(row) : null;
       },
-      create(input) {
-        const row = createUser(deps.store, {
+      async create(input) {
+        const row = await createUser(deps.store, {
           email: input.email,
           displayName: input.displayName,
           passwordHash: input.credential,
@@ -151,9 +151,9 @@ function isAuthProvider(cube: unknown): cube is AuthProviderCube {
 
 /** 載入平台槽位（platform scope）綁定的 auth cube；未綁定或非法時回傳 null。 */
 export async function loadAuthCube(deps: Deps): Promise<AuthProviderCube | null> {
-  const binding = getPlatformBinding(deps.store, "auth");
+  const binding = await getPlatformBinding(deps.store, "auth");
   if (!binding?.installation_id) return null;
-  const installation = getInstallation(deps.store, binding.installation_id);
+  const installation = await getInstallation(deps.store, binding.installation_id);
   if (!installation || installation.status !== "active") return null;
 
   const key = `${installation.id}@${installation.version.version}`;

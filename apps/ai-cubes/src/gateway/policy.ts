@@ -32,7 +32,7 @@ function fallbackEvaluate(input: { messages?: { content?: string }[] }): PolicyR
 }
 
 async function loadPolicy(deps: Deps, workspaceId: string) {
-  const installation = resolveSlot(deps.store, workspaceId, "policy");
+  const installation = await resolveSlot(deps.store, workspaceId, "policy");
   if (!installation) return null;
   const key = `${installation.id}@${installation.version.version}`;
   const cached = cache.get(key);

@@ -1,0 +1,47 @@
+{
+  "schemaVersion": "1.0",
+  "id": "official.schedule.basic",
+  "name": "每日排程",
+  "nameEn": "daily-schedule-cube",
+  "version": "1.0.1",
+  "type": "schedule-cube",
+  "apiVersion": "^1.0.0",
+  "runtime": "inline",
+  "entry": "dist/index.js",
+  "configSchema": "config.schema.json",
+  "provides": [
+    {
+      "capability": "schedule.job",
+      "version": "1.0"
+    }
+  ],
+  "requires": [],
+  "permissions": [],
+  "secrets": [],
+  "limits": {
+    "timeoutMs": 5000,
+    "maxConcurrency": 1,
+    "memoryMb": 16
+  },
+  "owner": "Ai-Cubes",
+  "license": "internal",
+  "description": "排程插槽的預設綁定。只回答「哪些每日工作在什麼時候到期」，自己不持有計時器：平台每分鐘問一次，時間表就是這顆 Cube 的設定。預設每天清理未使用的 Cube 版本與逾期的稽核紀錄；`runOnStart` 讓重啟後補跑一次，清理不會因為當天重開機就延後一整天。",
+  "defaultConfig": {
+    "runOnStart": true,
+    "jobs": [
+      {
+        "id": "storage.cleanup",
+        "target": "storage.cleanup",
+        "at": "00:10",
+        "enabled": true
+      },
+      {
+        "id": "audit.purge",
+        "target": "audit.purge",
+        "at": "00:20",
+        "enabled": true
+      }
+    ]
+  },
+  "icon": "icon.png"
+}

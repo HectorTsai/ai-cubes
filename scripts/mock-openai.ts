@@ -16,6 +16,23 @@ const server = Bun.serve({
     const url = new URL(request.url);
     if (url.pathname === "/healthz") return Response.json({ ok: true });
 
+    // 設定頁的「抓取模型」：`GET <baseUrl>/models`。故意放一個嵌入模型，
+    // 讓「清單照單全收、不偷偷過濾」這件事在畫面上看得出來。
+    if (request.method === "GET" && url.pathname.endsWith("/models")) {
+      const auth = request.headers.get("authorization") || "";
+      if (process.env.MOCK_OPENAI_REQUIRE_KEY === "1" && !auth.startsWith("Bearer ")) {
+        return Response.json({ error: { message: "missing api key" } }, { status: 401 });
+      }
+      return Response.json({
+        object: "list",
+        data: [
+          { id: "mock-1", object: "model" },
+          { id: "mock-small", object: "model" },
+          { id: "mock-embedding", object: "model" },
+        ],
+      });
+    }
+
     if (request.method !== "POST" || !url.pathname.endsWith("/chat/completions")) {
       return Response.json({ error: "not found" }, { status: 404 });
     }

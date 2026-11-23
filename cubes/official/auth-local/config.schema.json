@@ -1,10 +1,19 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Local Auth Cube Config",
+  "title": "本機帳密驗證設定",
   "type": "object",
   "properties": {
-    "mode": { "type": "string", "enum": ["password"] },
-    "sessionTtlHours": { "type": "integer", "minimum": 1, "maximum": 720 }
+    "mode": {
+      "type": "string",
+      "enum": [
+        "password"
+      ]
+    },
+    "sessionTtlHours": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 720
+    }
   },
   "additionalProperties": false
 }

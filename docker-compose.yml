@@ -1,7 +1,9 @@
 services:
   ai-cubes:
     build: .
-    image: ai-cubes:latest
+    # 版本 tag：值來自 .env 的 AICUBES_VERSION（沒有 .env 就用預設）。
+    # 更新時先改版本號再 build，舊版映像會留著，出事可以指回舊 tag。
+    image: ai-cubes:${AICUBES_VERSION:-0.1.0}
     container_name: ai-cubes
     ports:
       - "7000:7000"

@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "slot",
+  "id": "official.slot.policy",
+  "version": "1.1.0",
+  "payload": {
+    "key": "policy",
+    "name": "政策插槽",
+    "nameEn": "policy-slot",
+    "hint": "每次執行前的輸入檢查：大小、注入樣式、個資。",
+    "cubeType": "policy-cube",
+    "core": true,
+    "inheritable": true,
+    "place": "badgeRight",
+    "capabilities": [
+      {
+        "capability": "policy.hook",
+        "version": "^1.0"
+      }
+    ],
+    "optionalCapabilities": [],
+    "sortOrder": 40
+  }
+}

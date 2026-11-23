@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { Store } from "./db";
+import type { PlatformStore } from "./platform-store";
 import { hashToken, hmacApiKey, safeEqualHex } from "./crypto";
 import { isBootstrapComplete, markBootstrapComplete } from "./settings";
 import { Errors, newId, randomToken, slugify } from "@aicubes/shared";
@@ -27,15 +27,15 @@ export interface WorkspaceRow {
   created_at: number;
 }
 
-export function createUser(
-  store: Store,
+export async function createUser(
+  store: PlatformStore,
   input: { email: string; displayName: string; passwordHash: string; role: Role },
-): UserRow {
+): Promise<UserRow> {
   const email = input.email.trim().toLowerCase();
-  const existing = store.get<UserRow>("SELECT * FROM sys_users WHERE email = ?", email);
+  const existing = await store.get<UserRow>("SELECT * FROM sys_users WHERE email = ?", email);
   if (existing) throw Errors.badRequest("此 Email 已註冊");
   const id = newId("usr");
-  store.run(
+  await store.run(
     `INSERT INTO sys_users (id, email, display_name, password_hash, role, status, created_at)
      VALUES (?, ?, ?, ?, ?, 'active', ?)`,
     id,
@@ -45,19 +45,23 @@ export function createUser(
     input.role,
     Date.now(),
   );
-  return store.get<UserRow>("SELECT * FROM sys_users WHERE id = ?", id)!;
+  return (await store.get<UserRow>("SELECT * FROM sys_users WHERE id = ?", id))!;
 }
 
-export function createWorkspace(store: Store, ownerId: string, displayName: string): WorkspaceRow {
-  let base = slugify(displayName);
+export async function createWorkspace(
+  store: PlatformStore,
+  ownerId: string,
+  displayName: string,
+): Promise<WorkspaceRow> {
+  const base = slugify(displayName);
   let slug = base;
   let attempt = 0;
-  while (store.get<{ id: string }>("SELECT id FROM sys_workspaces WHERE slug = ?", slug)) {
+  while (await store.get<{ id: string }>("SELECT id FROM sys_workspaces WHERE slug = ?", slug)) {
     attempt += 1;
     slug = `${base}-${randomBytes(2).toString("hex")}${attempt > 1 ? attempt : ""}`;
   }
   const id = newId("ws");
-  store.run(
+  await store.run(
     `INSERT INTO sys_workspaces (id, owner_id, name, slug, status, created_at)
      VALUES (?, ?, ?, ?, 'active', ?)`,
     id,
@@ -66,47 +70,47 @@ export function createWorkspace(store: Store, ownerId: string, displayName: stri
     slug,
     Date.now(),
   );
-  return store.get<WorkspaceRow>("SELECT * FROM sys_workspaces WHERE id = ?", id)!;
+  return (await store.get<WorkspaceRow>("SELECT * FROM sys_workspaces WHERE id = ?", id))!;
 }
 
 /**
  * v1 Setup：交易內完成「檢查空 DB → 建立 system_admin → 標記完成」，
  * 避免併發請求建立多個管理員。
+ *
+ * 交易內一律用傳進來的 `tx`，不要用外層的 `store` —— 外層的每個操作都要先
+ * 取得序列鎖，而鎖已經被這個交易握著，用 `store` 會直接死鎖。
  */
-export function bootstrapSystemAdmin(
-  store: Store,
+export async function bootstrapSystemAdmin(
+  store: PlatformStore,
   input: { email: string; displayName: string; passwordHash: string },
-): { user: UserRow; workspace: WorkspaceRow } {
-  return store.transaction(() => {
-    if (isBootstrapComplete(store)) throw Errors.setupDisabled();
-    const existingAdmin = store.get<{ id: string }>(
+): Promise<{ user: UserRow; workspace: WorkspaceRow }> {
+  return store.transaction(async (tx) => {
+    if (await isBootstrapComplete(tx)) throw Errors.setupDisabled();
+    const existingAdmin = await tx.get<{ id: string }>(
       "SELECT id FROM sys_users WHERE role = 'system_admin' LIMIT 1",
     );
     if (existingAdmin) throw Errors.setupDisabled();
-    const user = createUser(store, { ...input, role: "system_admin" });
-    const workspace = createWorkspace(store, user.id, input.displayName);
-    markBootstrapComplete(store);
+    const user = await createUser(tx, { ...input, role: "system_admin" });
+    const workspace = await createWorkspace(tx, user.id, input.displayName);
+    await markBootstrapComplete(tx);
     return { user, workspace };
   });
 }
 
-export function findUserByEmail(store: Store, email: string): UserRow | null {
-  return store.get<UserRow>(
-    "SELECT * FROM sys_users WHERE email = ?",
-    email.trim().toLowerCase(),
-  );
+export function findUserByEmail(store: PlatformStore, email: string): Promise<UserRow | null> {
+  return store.get<UserRow>("SELECT * FROM sys_users WHERE email = ?", email.trim().toLowerCase());
 }
 
-export function createSession(
-  store: Store,
+export async function createSession(
+  store: PlatformStore,
   userId: string,
   meta: { ip?: string | null; userAgent?: string | null },
   ttlMs: number = SESSION_TTL_MS,
-): { token: string; expiresAt: number } {
+): Promise<{ token: string; expiresAt: number }> {
   const token = randomToken(32);
   const id = newId("ses");
   const expiresAt = Date.now() + ttlMs;
-  store.run(
+  await store.run(
     `INSERT INTO sys_sessions (id, user_id, token_hash, expires_at, created_at, ip, user_agent)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
     id,
@@ -117,16 +121,19 @@ export function createSession(
     meta.ip ?? null,
     meta.userAgent ?? null,
   );
-  store.run("UPDATE sys_users SET last_login_at = ? WHERE id = ?", Date.now(), userId);
+  await store.run("UPDATE sys_users SET last_login_at = ? WHERE id = ?", Date.now(), userId);
   return { token, expiresAt };
 }
 
-export function deleteSession(store: Store, token: string): void {
-  store.run("DELETE FROM sys_sessions WHERE token_hash = ?", hashToken(token));
+export async function deleteSession(store: PlatformStore, token: string): Promise<void> {
+  await store.run("DELETE FROM sys_sessions WHERE token_hash = ?", hashToken(token));
 }
 
-export function getSessionUser(store: Store, token: string): SessionUser | null {
-  const row = store.get<
+export async function getSessionUser(
+  store: PlatformStore,
+  token: string,
+): Promise<SessionUser | null> {
+  const row = await store.get<
     UserRow & { expires_at: number; workspace_id: string | null; workspace_slug: string | null }
   >(
     `SELECT u.*, s.expires_at,
@@ -151,8 +158,8 @@ export function getSessionUser(store: Store, token: string): SessionUser | null 
   };
 }
 
-export function purgeExpiredSessions(store: Store): void {
-  store.run("DELETE FROM sys_sessions WHERE expires_at <= ?", Date.now());
+export async function purgeExpiredSessions(store: PlatformStore): Promise<void> {
+  await store.run("DELETE FROM sys_sessions WHERE expires_at <= ?", Date.now());
 }
 
 export interface ApiKeyRow {
@@ -176,16 +183,16 @@ export function generateApiKey(): { id: string; plain: string; prefix: string } 
   return { id, plain, prefix: plain.slice(0, 22) };
 }
 
-export function createApiKey(
-  store: Store,
+export async function createApiKey(
+  store: PlatformStore,
   workspaceId: string,
   createdBy: string,
   input: { name: string; scopes: string[]; expiresAt?: number | null },
   pepper: Buffer,
-): { row: ApiKeyRow; plain: string } {
+): Promise<{ row: ApiKeyRow; plain: string }> {
   const key = generateApiKey();
   const keyHash = hmacApiKey(key.plain, pepper);
-  store.run(
+  await store.run(
     `INSERT INTO sys_api_keys
       (id, workspace_id, created_by, name, prefix, key_hash, scopes, created_at, expires_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -200,40 +207,44 @@ export function createApiKey(
     input.expiresAt ?? null,
   );
   return {
-    row: store.get<ApiKeyRow>("SELECT * FROM sys_api_keys WHERE id = ?", key.id)!,
+    row: (await store.get<ApiKeyRow>("SELECT * FROM sys_api_keys WHERE id = ?", key.id))!,
     plain: key.plain,
   };
 }
 
-export function authenticateApiKey(
-  store: Store,
+export async function authenticateApiKey(
+  store: PlatformStore,
   plain: string,
   pepper: Buffer,
-): { key: ApiKeyRow; workspace: WorkspaceRow } | null {
+): Promise<{ key: ApiKeyRow; workspace: WorkspaceRow } | null> {
   if (!plain.startsWith("sk_live_")) return null;
   const prefix = plain.slice(0, 22);
-  const key = store.get<ApiKeyRow>("SELECT * FROM sys_api_keys WHERE prefix = ?", prefix);
+  const key = await store.get<ApiKeyRow>("SELECT * FROM sys_api_keys WHERE prefix = ?", prefix);
   if (!key || key.revoked_at) return null;
   const expected = hmacApiKey(plain, pepper);
   if (!safeEqualHex(expected, key.key_hash)) return null;
   if (key.expires_at && key.expires_at <= Date.now()) return null;
-  const workspace = store.get<WorkspaceRow>(
+  const workspace = await store.get<WorkspaceRow>(
     "SELECT * FROM sys_workspaces WHERE id = ? AND status = 'active'",
     key.workspace_id,
   );
   if (!workspace) return null;
-  store.run("UPDATE sys_api_keys SET last_used_at = ? WHERE id = ?", Date.now(), key.id);
+  await store.run("UPDATE sys_api_keys SET last_used_at = ? WHERE id = ?", Date.now(), key.id);
   return { key, workspace };
 }
 
-export function revokeApiKey(store: Store, workspaceId: string, id: string): boolean {
-  const existing = store.get<{ id: string }>(
+export async function revokeApiKey(
+  store: PlatformStore,
+  workspaceId: string,
+  id: string,
+): Promise<boolean> {
+  const existing = await store.get<{ id: string }>(
     "SELECT id FROM sys_api_keys WHERE id = ? AND workspace_id = ? AND revoked_at IS NULL",
     id,
     workspaceId,
   );
   if (!existing) return false;
-  store.run("UPDATE sys_api_keys SET revoked_at = ? WHERE id = ?", Date.now(), existing.id);
+  await store.run("UPDATE sys_api_keys SET revoked_at = ? WHERE id = ?", Date.now(), existing.id);
   return true;
 }
 
@@ -248,7 +259,7 @@ export interface ApiKeyView {
   revoked_at: number | null;
 }
 
-export function listApiKeys(store: Store, workspaceId: string): ApiKeyView[] {
+export function listApiKeys(store: PlatformStore, workspaceId: string): Promise<ApiKeyView[]> {
   return store.all<ApiKeyView>(
     `SELECT id, name, prefix, scopes, created_at, last_used_at, expires_at, revoked_at
        FROM sys_api_keys WHERE workspace_id = ? ORDER BY created_at DESC`,

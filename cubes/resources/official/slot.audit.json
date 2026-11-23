@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "slot",
+  "id": "official.slot.audit",
+  "version": "1.2.0",
+  "payload": {
+    "key": "audit",
+    "name": "稽核插槽",
+    "nameEn": "audit-slot",
+    "hint": "稽核日誌的儲存後端。官方 JSONL 版一天一檔、保留期到就刪檔；資料庫版寫進資料庫插槽裡的那顆資料庫（要先綁定資料庫插槽才能選它）；換綁定就能換成匯出版 / 安全版 / email 版。選配插槽：沒綁定就不記錄稽核。",
+    "cubeType": "audit-cube",
+    "core": false,
+    "inheritable": false,
+    "place": "rack",
+    "capabilities": [
+      {
+        "capability": "audit.entry",
+        "version": "^1.0"
+      }
+    ],
+    "optionalCapabilities": [],
+    "extraLinks": [
+      {
+        "href": "/admin/audit",
+        "label": "稽核紀錄"
+      }
+    ],
+    "sortOrder": 80
+  }
+}

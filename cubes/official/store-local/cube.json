@@ -1,20 +1,35 @@
 {
   "schemaVersion": "1.0",
   "id": "official.store.local",
-  "name": "Local Filesystem store-cube",
-  "version": "1.0.0",
+  "name": "本機檔案儲存",
+  "nameEn": "local-filesystem-store-cube",
+  "version": "1.2.0",
   "type": "store-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
   "entry": "dist/index.js",
   "configSchema": "config.schema.json",
-  "provides": [{ "capability": "store.provider", "version": "1.0" }],
+  "provides": [
+    {
+      "capability": "store.provider",
+      "version": "1.0"
+    }
+  ],
   "requires": [],
-  "permissions": ["log:write"],
+  "permissions": [
+    "log:write"
+  ],
   "secrets": [],
-  "limits": { "timeoutMs": 30000, "maxConcurrency": 8, "memoryMb": 64 },
+  "limits": {
+    "timeoutMs": 30000,
+    "maxConcurrency": 8,
+    "memoryMb": 64
+  },
   "owner": "Ai-Cubes",
   "license": "internal",
-  "description": "本機目錄檔案儲存；平台不託管檔案，開發者須自備 store-cube。",
-  "defaultConfig": { "baseDir": "data/store" }
+  "description": "本機目錄檔案儲存；平台不託管檔案，開發者須自備儲存 Cube。",
+  "defaultConfig": {
+    "baseDir": "data/store"
+  },
+  "icon": "icon.png"
 }

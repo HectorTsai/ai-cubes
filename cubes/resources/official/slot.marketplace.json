@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "slot",
+  "id": "official.slot.marketplace",
+  "version": "1.2.0",
+  "payload": {
+    "key": "marketplace",
+    "name": "市集插槽",
+    "nameEn": "marketplace-slot",
+    "hint": "資源市集來源；未綁定時退回已安裝的官方市集（平台規劃書 §7.3）。掛在機器人左腳旁：沒有市集就下載不了任何套件。",
+    "cubeType": "marketplace-cube",
+    "core": true,
+    "inheritable": true,
+    "place": "bagLeft",
+    "capabilities": [
+      {
+        "capability": "marketplace.registry",
+        "version": "^1.0"
+      }
+    ],
+    "optionalCapabilities": [],
+    "sortOrder": 10
+  }
+}

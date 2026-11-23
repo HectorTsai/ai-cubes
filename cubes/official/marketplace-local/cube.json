@@ -1,20 +1,35 @@
 {
   "schemaVersion": "1.0",
   "id": "official.marketplace.local",
-  "name": "Local Directory Marketplace Cube",
-  "version": "1.0.0",
+  "name": "本機目錄市集",
+  "nameEn": "local-directory-marketplace-cube",
+  "version": "1.4.0",
   "type": "marketplace-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
   "entry": "dist/index.js",
   "configSchema": "config.schema.json",
-  "provides": [{ "capability": "marketplace.registry", "version": "1.0" }],
+  "provides": [
+    {
+      "capability": "marketplace.registry",
+      "version": "1.0"
+    }
+  ],
   "requires": [],
-  "permissions": ["log:write"],
+  "permissions": [
+    "log:write"
+  ],
   "secrets": [],
-  "limits": { "timeoutMs": 30000, "maxConcurrency": 8, "memoryMb": 64 },
+  "limits": {
+    "timeoutMs": 30000,
+    "maxConcurrency": 8,
+    "memoryMb": 64
+  },
   "owner": "Ai-Cubes",
   "license": "internal",
-  "description": "從本機目錄（index.json 索引 + zip 檔）提供市集列表與下載；不碰 System DB。",
-  "defaultConfig": { "registryDir": "data/marketplace" }
+  "description": "從本機目錄（index.json 索引 + zip 檔 + icons/）提供市集列表、圖示與下載；不碰 System DB。",
+  "defaultConfig": {
+    "registryDir": "data/marketplace"
+  },
+  "icon": "icon.png"
 }

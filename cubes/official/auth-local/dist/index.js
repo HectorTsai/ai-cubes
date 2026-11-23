@@ -1,7 +1,7 @@
 /**
  * Official local password platform auth cube (auth.provider v1.0).
- * Account data is mandated to live in System SQLite; the host exposes
- * ctx.accounts / ctx.sessions bridges. This cube owns the credential
+ * Account data lives in the platform database (the `db` slot's platform
+ * binding); the host exposes ctx.accounts / ctx.sessions bridges. This cube owns the credential
  * scheme (argon2id) and session token issuance policy.
  */
 export default {
@@ -35,7 +35,7 @@ export default {
     }
 
     async function verify({ email, password }) {
-      const account = ctx.accounts.findByEmail(email);
+      const account = await ctx.accounts.findByEmail(email);
       if (!account || account.status !== "active") {
         return { ok: false, reason: "invalid_credentials" };
       }
@@ -52,7 +52,7 @@ export default {
       async describe() {
         return {
           mode: ctx.config.mode || "password",
-          accountStorage: "system-sqlite",
+          accountStorage: "platform-db",
           sessionTtlHours: Number(ctx.config.sessionTtlHours || 168),
         };
       },
@@ -68,7 +68,7 @@ export default {
 
       async register({ email, displayName, password, role }) {
         const credential = await hashCredential(password);
-        const account = ctx.accounts.create({ email, displayName, credential, role });
+        const account = await ctx.accounts.create({ email, displayName, credential, role });
         return { ok: true, user: publicUser(account) };
       },
 

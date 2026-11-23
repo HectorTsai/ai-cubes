@@ -1,4 +1,4 @@
-import { esc } from "./layout";
+import { esc, themeHead, themeToggle } from "./layout";
 
 /** 初次啟動的精靈頁；只在資料庫為空時顯示。 */
 export function setupPage(error?: string): string {
@@ -8,13 +8,17 @@ export function setupPage(error?: string): string {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>初始化 · Ai-Cubes</title>
+  ${themeHead()}
   <!--uno-->
 </head>
 <body class="min-h-screen bg-base-200">
   <div class="mx-auto max-w-xl px-4 py-12">
-    <div class="mb-6 flex items-center gap-2">
-      <span class="grid h-10 w-10 place-items-center rounded-xl bg-primary text-xl font-black text-primary-content">A</span>
-      <span class="text-xl font-semibold">Ai-Cubes</span>
+    <div class="mb-6 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <span class="grid h-10 w-10 place-items-center rounded-xl bg-primary-solid text-xl font-black text-primary-content">A</span>
+        <span class="text-xl font-semibold">Ai-Cubes</span>
+      </div>
+      ${themeToggle()}
     </div>
 
     <div class="alert alert-error mb-6" role="alert">

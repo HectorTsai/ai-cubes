@@ -1,44 +1,49 @@
-import { Database } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
 import type { Paths } from "./config";
+import { openRawStore } from "./db";
 import { newId } from "@aicubes/shared";
 
 // 開發者業務資料採 BYO DB：平台不代建、不託管工作區資料庫，
 // 開發者自行準備資料庫並透過所選的 db-cube 接入。
-export function provisionSharedDb(paths: Paths): string {
-  mkdirSync(dirname(paths.sharedDb), { recursive: true });
-  const db = new Database(paths.sharedDb, { create: true });
-  db.exec("PRAGMA journal_mode = WAL;");
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS shared_kv (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL,
-      updated_at INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS shared_notes (
-      id TEXT PRIMARY KEY,
-      title TEXT NOT NULL,
-      body TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    );
-  `);
-  db.close();
+//
+// 這裡的 `shared.db` 只是「平台共用資料」的示範容器，不是平台的系統資料庫。
+// 系統資料（帳號、綁定、稽核…）在 db 插槽綁定的資料庫裡，預設是
+// `official.db.sqlite` → `data/system.db`。
+export async function provisionSharedDb(paths: Paths): Promise<string> {
+  const store = openRawStore(paths.sharedDb);
+  try {
+    await store.exec(`
+      CREATE TABLE IF NOT EXISTS shared_kv (
+        key VARCHAR(255) PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at BIGINT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS shared_notes (
+        id VARCHAR(64) PRIMARY KEY,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_at BIGINT NOT NULL
+      );
+    `);
+  } finally {
+    await store.close();
+  }
   return paths.sharedDb;
 }
 
-export function seedSharedData(paths: Paths): void {
-  const db = new Database(paths.sharedDb, { create: true });
-  const exists = db.query("SELECT id FROM shared_notes LIMIT 1").get();
-  if (!exists) {
-    db.query(
-      "INSERT INTO shared_notes (id, title, body, created_at) VALUES (?, ?, ?, ?)",
-    ).run(
-      newId("note"),
-      "平台公告",
-      "歡迎使用 Ai-Cubes。此資料存放在平台共用的 db-cube。",
-      Date.now(),
-    );
+export async function seedSharedData(paths: Paths): Promise<void> {
+  const store = openRawStore(paths.sharedDb);
+  try {
+    const exists = await store.get("SELECT id FROM shared_notes LIMIT 1");
+    if (!exists) {
+      await store.run(
+        "INSERT INTO shared_notes (id, title, body, created_at) VALUES (?, ?, ?, ?)",
+        newId("note"),
+        "平台公告",
+        "歡迎使用 Ai-Cubes。此資料存放在平台共用的 db-cube。",
+        Date.now(),
+      );
+    }
+  } finally {
+    await store.close();
   }
-  db.close();
 }

@@ -1,13 +1,36 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "OpenAI Compatible AI Cube Config",
+  "title": "OpenAI 相容模型設定",
   "type": "object",
   "properties": {
-    "baseUrl": { "type": "string", "format": "uri" },
-    "model": { "type": "string" },
-    "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
-    "maxTokens": { "type": "integer", "minimum": 1, "maximum": 32768 }
+    "baseUrl": {
+      "type": "string",
+      "format": "uri"
+    },
+    "model": {
+      "type": "string"
+    },
+    "temperature": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 2
+    },
+    "maxTokens": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 32768
+    },
+    "extraBody": {
+      "type": "object",
+      "title": "額外請求參數",
+      "description": "原樣併入 /chat/completions 請求內容的額外欄位，用來送端點特有的參數（例如 chat_template_kwargs）。model、messages、stream、stream_options、temperature、max_tokens 由平台帶，寫在這裡會被忽略。",
+      "default": {},
+      "additionalProperties": true
+    }
   },
-  "required": ["baseUrl", "model"],
+  "required": [
+    "baseUrl",
+    "model"
+  ],
   "additionalProperties": false
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { satisfies, validRange } from "./semver";
+import { compareVersions, satisfies, validRange } from "./semver";
 import { satisfiesVersion, verifyCapabilities } from "./schemas";
 import type { CubeCapability } from "./types";
 
@@ -116,5 +116,26 @@ describe("verifyCapabilities", () => {
 
   test("沒有 requires 一律通過", () => {
     expect(verifyCapabilities([], []).ok).toBe(true);
+  });
+});
+
+describe("compareVersions", () => {
+  test("依 major / minor / patch 排序", () => {
+    expect(compareVersions("1.2.3", "1.2.4")).toBe(-1);
+    expect(compareVersions("1.3.0", "1.2.9")).toBe(1);
+    expect(compareVersions("2.0.0", "1.9.9")).toBe(1);
+    expect(compareVersions("1.2.3", "1.2.3")).toBe(0);
+  });
+
+  test("寬鬆版本與 prerelease", () => {
+    expect(compareVersions("1.0", "1.0.0")).toBe(0);
+    expect(compareVersions("1.7", "1.7.0")).toBe(0);
+    expect(compareVersions("1.0.0-beta.1", "1.0.0")).toBe(-1);
+    expect(compareVersions("1.0.0-beta.2", "1.0.0-beta.10")).toBe(-1);
+  });
+
+  test("非法輸入回傳 null", () => {
+    expect(compareVersions("abc", "1.0.0")).toBeNull();
+    expect(compareVersions("1.0.0", "1.x")).toBeNull();
   });
 });

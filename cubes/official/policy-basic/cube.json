@@ -1,18 +1,31 @@
 {
   "schemaVersion": "1.0",
   "id": "official.policy.basic",
-  "name": "Basic Guard Policy Cube",
-  "version": "1.0.0",
+  "name": "基礎防護政策",
+  "nameEn": "basic-guard-policy-cube",
+  "version": "1.2.0",
   "type": "policy-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
   "entry": "dist/index.js",
   "configSchema": "config.schema.json",
-  "provides": [{ "capability": "policy.hook", "version": "1.0" }],
+  "provides": [
+    {
+      "capability": "policy.hook",
+      "version": "1.0"
+    }
+  ],
   "requires": [],
-  "permissions": ["log:write", "audit:write"],
+  "permissions": [
+    "log:write",
+    "audit:write"
+  ],
   "secrets": [],
-  "limits": { "timeoutMs": 10000, "maxConcurrency": 16, "memoryMb": 64 },
+  "limits": {
+    "timeoutMs": 10000,
+    "maxConcurrency": 16,
+    "memoryMb": 64
+  },
   "owner": "Ai-Cubes",
   "license": "internal",
   "description": "第一道稽核：大小限制、prompt injection 特徵、PII 提示。",
@@ -20,5 +33,6 @@
     "maxInputBytes": 32768,
     "blockInjection": true,
     "maskPii": false
-  }
+  },
+  "icon": "icon.png"
 }

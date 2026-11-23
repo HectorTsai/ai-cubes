@@ -25,6 +25,14 @@ export interface ExecuteInput {
   apiKey?: string;
   user?: SessionUser;
   request: RunRequest;
+  /**
+   * 要不要採用請求裡的 `pageModel`（頁面自己整理的資料）。
+   *
+   * 預設關：公開 API `/v1/runs` 的呼叫者可以直接寫任何字串進去，而它會被塞進
+   * **system prompt**；只有同源的 `/app/chat`（右側對話框）才打開 —— 那份資料是
+   * 頁面自己渲染出來的，不是使用者輸入的。
+   */
+  allowPageModel?: boolean;
 }
 
 export interface ExecuteResult {
@@ -39,9 +47,9 @@ interface Actor {
   actorId: string;
 }
 
-function resolveActor(deps: Deps, input: ExecuteInput): Actor {
+async function resolveActor(deps: Deps, input: ExecuteInput): Promise<Actor> {
   if (input.apiKey) {
-    const auth = authenticateApiKey(deps.store, input.apiKey, deps.config.apiKeyPepper);
+    const auth = await authenticateApiKey(deps.store, input.apiKey, deps.config.apiKeyPepper);
     if (!auth) throw Errors.invalidKey();
     return {
       workspaceId: auth.workspace.id,
@@ -74,20 +82,20 @@ function createFinalizer(
   state: StreamState,
 ) {
   let done = false;
-  return () => {
+  return async () => {
     if (done) return;
     done = true;
     const latencyMs = Date.now() - ctx.startedAt;
     const status = state.status ?? "failed";
     const runStatus = status === "completed" ? "completed" : "failed";
-    finishRun(deps.store, ctx.runId, {
+    await finishRun(deps.store, ctx.runId, {
       status: runStatus,
       errorCode: state.errorCode,
       promptTokens: state.promptTokens,
       completionTokens: state.completionTokens,
       latencyMs,
     });
-    recordUsage(deps.store, {
+    await recordUsage(deps.store, {
       id: newId("usg"),
       workspaceId: ctx.workspaceId,
       runId: ctx.runId,
@@ -97,7 +105,7 @@ function createFinalizer(
       latencyMs,
       status: runStatus,
     });
-    writeAudit(deps.store, {
+    await writeAudit(deps.store, {
       actorType: ctx.actor.actorType,
       actorId: ctx.actor.actorId,
       workspaceId: ctx.workspaceId,
@@ -202,25 +210,39 @@ function enforceAssistantInput(
 }
 
 export async function executeRun(deps: Deps, input: ExecuteInput): Promise<ExecuteResult> {
-  // 平台就緒閘門：七個核心插槽全部綁定後才接受執行請求（規劃書 §6）。
-  if (!isPlatformReady(deps.store)) {
+  // 平台就緒閘門：核心插槽（8 個）全部綁定後才接受執行請求（規劃書 §6）。
+  if (!(await isPlatformReady(deps.store))) {
     throw Errors.platformNotReady();
   }
 
-  const actor = resolveActor(deps, input);
+  const actor = await resolveActor(deps, input);
   const workspaceId = actor.workspaceId;
 
   // Assistant 是唯一面對使用者的入口層（規劃書 §8.1）：
   // 先決定本次用哪個助手，再跑第一道安全檢查，之後才進 policy / agent。
-  const assistant = resolveAssistantForRun(deps.store, {
+  const assistant = await resolveAssistantForRun(deps.store, {
     slug: input.request.assistant,
     pageKey: input.request.page,
   });
+  // 解析不到助手＝設定缺了預設那一條（頁面對應 `/`）。不能默默跑一場沒有
+  // system prompt、也跳過助手模態／大小限制的對話 —— 那等於繞過入口層。
+  if (!assistant) {
+    const unresolved = Errors.assistantUnresolved(input.request.page || "/");
+    await writeAudit(deps.store, {
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      workspaceId,
+      action: "run.assistant_rejected",
+      result: "deny",
+      detail: { assistant: null, errorCode: unresolved.code, page: input.request.page ?? null },
+    });
+    throw unresolved;
+  }
   try {
     if (assistant) enforceAssistantInput(assistant, input.request.input);
   } catch (error) {
     if (error instanceof AppError && error.code.startsWith("assistant.")) {
-      writeAudit(deps.store, {
+      await writeAudit(deps.store, {
         actorType: actor.actorType,
         actorId: actor.actorId,
         workspaceId,
@@ -238,7 +260,7 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
 
   const policy = await evaluatePolicy(deps, workspaceId, input.request.input);
   if (policy.decision === "deny") {
-    writeAudit(deps.store, {
+    await writeAudit(deps.store, {
       actorType: actor.actorType,
       actorId: actor.actorId,
       workspaceId,
@@ -249,15 +271,19 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
     throw Errors.policy("請求未通過內容政策檢查", policy.reasons);
   }
 
+  const pageModel = input.allowPageModel ? (input.request.pageModel ?? null) : null;
+
   let plan: ExecutionPlan;
   try {
-    plan = resolveExecutionPlan(
+    plan = await resolveExecutionPlan(
       deps.store,
       workspaceId,
       newId("run"),
       policy.decision,
       input.request.skill,
       assistant,
+      input.request.page,
+      pageModel,
     );
   } catch (error) {
     // skill 錯誤要原樣回傳（404），不要被吞成 platform.not_ready。
@@ -266,13 +292,17 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
     throw Errors.platformNotReady(message);
   }
 
-  const aiInstallation = resolveSlot(deps.store, workspaceId, "ai");
-  if (!aiInstallation) throw Errors.platformNotReady("工作區尚未綁定 AI Cube");
-  let aiSecret = getInstallationSecret(deps.store, aiInstallation.id, "OPENAI_API_KEY");
+  const aiInstallation = await resolveSlot(deps.store, workspaceId, "ai");
+  if (!aiInstallation) throw Errors.platformNotReady("工作區尚未綁定人工智慧插槽");
+  let aiSecret = await getInstallationSecret(deps.store, aiInstallation.id, "OPENAI_API_KEY");
   if (!aiSecret && aiInstallation.workspaceId) {
-    const platformAi = getPlatformBinding(deps.store, "ai");
+    const platformAi = await getPlatformBinding(deps.store, "ai");
     if (platformAi?.installation_id) {
-      aiSecret = getInstallationSecret(deps.store, platformAi.installation_id, "OPENAI_API_KEY");
+      aiSecret = await getInstallationSecret(
+        deps.store,
+        platformAi.installation_id,
+        "OPENAI_API_KEY",
+      );
     }
   }
   if (!aiSecret) {
@@ -282,7 +312,7 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
   const runId = plan.runId;
   const model = String(plan.ai.config.model ?? "unknown");
   const planHash = sha256Hex(stableStringify(plan));
-  const auditId = writeAudit(deps.store, {
+  const auditId = await writeAudit(deps.store, {
     actorType: actor.actorType,
     actorId: actor.actorId,
     workspaceId,
@@ -328,7 +358,7 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
   };
   const token = await signEnvelope(deps.store, deps.config.masterKey, claims);
 
-  startRun(deps.store, {
+  await startRun(deps.store, {
     id: runId,
     workspaceId,
     apiKeyId: actor.apiKeyId,
@@ -348,12 +378,12 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
       input: input.request.input,
     });
   } catch (error) {
-    finishRun(deps.store, runId, {
+    await finishRun(deps.store, runId, {
       status: "failed",
       errorCode: "internal.unreachable",
       latencyMs: Date.now() - startedAt,
     });
-    writeAudit(deps.store, {
+    await writeAudit(deps.store, {
       actorType: actor.actorType,
       actorId: actor.actorId,
       workspaceId,
@@ -367,12 +397,12 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
 
   if (!agentResponse.ok || !agentResponse.body) {
     await agentResponse.text().catch(() => "");
-    finishRun(deps.store, runId, {
+    await finishRun(deps.store, runId, {
       status: "failed",
       errorCode: `internal.http_${agentResponse.status}`,
       latencyMs: Date.now() - startedAt,
     });
-    writeAudit(deps.store, {
+    await writeAudit(deps.store, {
       actorType: actor.actorType,
       actorId: actor.actorId,
       workspaceId,
@@ -399,7 +429,7 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
   if (input.request.stream === false) {
     const text = await agentResponse.text();
     for (const frame of text.split("\n\n")) readSseFrame(frame, state);
-    finalize();
+    await finalize();
     const output = text
       .split("\n")
       .filter((line) => line.startsWith("data:"))
@@ -457,14 +487,14 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
         consume(decoder.decode());
         if (buffer) readSseFrame(buffer, state);
         finalized = true;
-        finalize();
+        await finalize();
         streamController.close();
       } catch (error) {
         if (!finalized) {
           finalized = true;
           state.status = state.status ?? "failed";
           state.errorCode = state.errorCode ?? "stream.error";
-          finalize();
+          await finalize();
         }
         streamController.error(error);
       } finally {
@@ -476,7 +506,7 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
         finalized = true;
         state.status = state.status ?? "cancelled";
         state.errorCode = state.errorCode ?? "run.cancelled";
-        finalize();
+        void finalize();
       }
       agentReader?.cancel().catch(() => {});
     },

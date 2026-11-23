@@ -1,20 +1,41 @@
 {
   "schemaVersion": "1.0",
   "id": "official.db.sqlite",
-  "name": "SQLite db-cube",
-  "version": "1.0.0",
+  "name": "SQLite 資料庫",
+  "nameEn": "sqlite-db-cube",
+  "version": "1.4.0",
   "type": "db-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
   "entry": "dist/index.js",
   "configSchema": "config.schema.json",
-  "provides": [{ "capability": "db.provider", "version": "1.0" }],
+  "provides": [
+    {
+      "capability": "db.provider",
+      "version": "1.0"
+    },
+    {
+      "capability": "db.platform",
+      "version": "1.0"
+    }
+  ],
   "requires": [],
-  "permissions": ["db:own", "log:write"],
+  "permissions": [
+    "db:own",
+    "log:write",
+    "fs:data"
+  ],
   "secrets": [],
-  "limits": { "timeoutMs": 30000, "maxConcurrency": 8, "memoryMb": 128 },
+  "limits": {
+    "timeoutMs": 30000,
+    "maxConcurrency": 8,
+    "memoryMb": 128
+  },
   "owner": "Ai-Cubes",
   "license": "internal",
-  "description": "僅供平台自用（平台共用資料 shared.db）；不提供給開發者業務資料，開發者須自備資料庫。",
-  "defaultConfig": { "engine": "sqlite" }
+  "description": "資料庫插槽的預設綁定。平台的系統資料存在這個本機檔案裡；管理員可以改綁別的 db-cube，但那個 Cube 必須提供 db.platform 能力（exec 與交易）。開發者的業務資料是 BYO DB，不會進到這裡。",
+  "defaultConfig": {
+    "engine": "sqlite"
+  },
+  "icon": "icon.png"
 }

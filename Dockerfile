@@ -14,7 +14,10 @@ COPY packages/ui/package.json packages/ui/package.json
 RUN bun install --frozen-lockfile
 
 COPY . .
-RUN bun run build:css
+# 官方市集 registry（`data/marketplace`：index.json + zip + icons）是 build artifact，
+# 被 .dockerignore 排除、也不在 git 裡。沒有它，開機時 `ensureOfficialSlots()` 會
+# 「成功但裝 0 個插槽」，全新 volume 部署的 /admin/bindings 就沒有插槽可綁。
+RUN bun run build:cubes
 
 ENV NODE_ENV=production \
     AICUBES_HOST=0.0.0.0 \

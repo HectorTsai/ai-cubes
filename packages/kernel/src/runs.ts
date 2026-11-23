@@ -1,4 +1,4 @@
-import type { Store } from "./db";
+import type { PlatformStore } from "./platform-store";
 
 export interface RunRecord {
   id: string;
@@ -9,8 +9,8 @@ export interface RunRecord {
   model: string;
 }
 
-export function startRun(store: Store, input: RunRecord): void {
-  store.run(
+export async function startRun(store: PlatformStore, input: RunRecord): Promise<void> {
+  await store.run(
     `INSERT INTO sys_runs
       (id, workspace_id, api_key_id, agent_cube, ai_cube, model, status, started_at)
      VALUES (?, ?, ?, ?, ?, ?, 'running', ?)`,
@@ -24,8 +24,8 @@ export function startRun(store: Store, input: RunRecord): void {
   );
 }
 
-export function finishRun(
-  store: Store,
+export async function finishRun(
+  store: PlatformStore,
   runId: string,
   input: {
     status: "completed" | "failed" | "denied";
@@ -34,8 +34,8 @@ export function finishRun(
     completionTokens?: number;
     latencyMs: number;
   },
-): void {
-  store.run(
+): Promise<void> {
+  await store.run(
     `UPDATE sys_runs SET status = ?, error_code = ?, prompt_tokens = ?, completion_tokens = ?,
       latency_ms = ?, finished_at = ? WHERE id = ?`,
     input.status,
@@ -48,8 +48,8 @@ export function finishRun(
   );
 }
 
-export function recordUsage(
-  store: Store,
+export async function recordUsage(
+  store: PlatformStore,
   input: {
     id: string;
     workspaceId: string;
@@ -60,8 +60,8 @@ export function recordUsage(
     latencyMs: number;
     status: string;
   },
-): void {
-  store.run(
+): Promise<void> {
+  await store.run(
     `INSERT INTO sys_usage_records
       (id, ts, workspace_id, run_id, model, prompt_tokens, completion_tokens, latency_ms, status)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -84,10 +84,21 @@ export interface UsageSummary {
   total_latency_ms: number;
 }
 
-export function usageSummary(store: Store, workspaceId: string, days = 30): UsageSummary {
+const EMPTY_USAGE: UsageSummary = {
+  total_runs: 0,
+  total_prompt_tokens: 0,
+  total_completion_tokens: 0,
+  total_latency_ms: 0,
+};
+
+export async function usageSummary(
+  store: PlatformStore,
+  workspaceId: string,
+  days = 30,
+): Promise<UsageSummary> {
   const since = Date.now() - days * 24 * 60 * 60 * 1000;
   return (
-    store.get<UsageSummary>(
+    (await store.get<UsageSummary>(
       `SELECT COUNT(*) AS total_runs,
               COALESCE(SUM(prompt_tokens), 0) AS total_prompt_tokens,
               COALESCE(SUM(completion_tokens), 0) AS total_completion_tokens,
@@ -95,22 +106,22 @@ export function usageSummary(store: Store, workspaceId: string, days = 30): Usag
          FROM sys_usage_records WHERE workspace_id = ? AND ts >= ?`,
       workspaceId,
       since,
-    ) ?? { total_runs: 0, total_prompt_tokens: 0, total_completion_tokens: 0, total_latency_ms: 0 }
+    )) ?? EMPTY_USAGE
   );
 }
 
 /** 全平台彙總：管理員用量頁使用，只呈現數字，不含任何訊息內容（規劃書 §5.2）。 */
-export function usageSummaryAll(store: Store, days = 30): UsageSummary {
+export async function usageSummaryAll(store: PlatformStore, days = 30): Promise<UsageSummary> {
   const since = Date.now() - days * 24 * 60 * 60 * 1000;
   return (
-    store.get<UsageSummary>(
+    (await store.get<UsageSummary>(
       `SELECT COUNT(*) AS total_runs,
               COALESCE(SUM(prompt_tokens), 0) AS total_prompt_tokens,
               COALESCE(SUM(completion_tokens), 0) AS total_completion_tokens,
               COALESCE(SUM(latency_ms), 0) AS total_latency_ms
          FROM sys_usage_records WHERE ts >= ?`,
       since,
-    ) ?? { total_runs: 0, total_prompt_tokens: 0, total_completion_tokens: 0, total_latency_ms: 0 }
+    )) ?? EMPTY_USAGE
   );
 }
 
@@ -121,7 +132,11 @@ export interface WorkspaceUsageRow extends UsageSummary {
 }
 
 /** 各 Workspace 用量排行（管理員專用）：只有 slug、名稱與數字。 */
-export function usageByWorkspace(store: Store, days = 30, limit = 10): WorkspaceUsageRow[] {
+export async function usageByWorkspace(
+  store: PlatformStore,
+  days = 30,
+  limit = 10,
+): Promise<WorkspaceUsageRow[]> {
   const since = Date.now() - days * 24 * 60 * 60 * 1000;
   return store.all<WorkspaceUsageRow>(
     `SELECT u.workspace_id,
@@ -154,7 +169,11 @@ export interface RecentRun {
   started_at: number;
 }
 
-export function recentRuns(store: Store, workspaceId?: string, limit = 20): RecentRun[] {
+export async function recentRuns(
+  store: PlatformStore,
+  workspaceId?: string,
+  limit = 20,
+): Promise<RecentRun[]> {
   if (workspaceId) {
     return store.all<RecentRun>(
       "SELECT * FROM sys_runs WHERE workspace_id = ? ORDER BY started_at DESC LIMIT ?",
@@ -162,10 +181,7 @@ export function recentRuns(store: Store, workspaceId?: string, limit = 20): Rece
       limit,
     );
   }
-  return store.all<RecentRun>(
-    "SELECT * FROM sys_runs ORDER BY started_at DESC LIMIT ?",
-    limit,
-  );
+  return store.all<RecentRun>("SELECT * FROM sys_runs ORDER BY started_at DESC LIMIT ?", limit);
 }
 
 /** 匿名系統健康度：各 Cube 的成功 / 錯誤次數（跨所有租戶彙總，不含個別內容）。 */
@@ -177,7 +193,7 @@ export interface CubeHealthRow {
   failed: number;
 }
 
-export function cubeHealth(store: Store): CubeHealthRow[] {
+export async function cubeHealth(store: PlatformStore): Promise<CubeHealthRow[]> {
   return store.all<CubeHealthRow>(
     `SELECT cube, role, COUNT(*) AS total,
             COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0) AS ok,
@@ -186,7 +202,7 @@ export function cubeHealth(store: Store): CubeHealthRow[] {
          SELECT agent_cube AS cube, 'agent' AS role, status FROM sys_runs WHERE agent_cube IS NOT NULL
          UNION ALL
          SELECT ai_cube AS cube, 'ai' AS role, status FROM sys_runs WHERE ai_cube IS NOT NULL
-       )
+       ) AS combined
       GROUP BY cube, role
       ORDER BY total DESC`,
   );
@@ -197,7 +213,10 @@ export interface ErrorCodeRow {
   n: number;
 }
 
-export function errorCodeBreakdown(store: Store, limit = 5): ErrorCodeRow[] {
+export async function errorCodeBreakdown(
+  store: PlatformStore,
+  limit = 5,
+): Promise<ErrorCodeRow[]> {
   return store.all<ErrorCodeRow>(
     `SELECT error_code, COUNT(*) AS n FROM sys_runs
       WHERE error_code IS NOT NULL

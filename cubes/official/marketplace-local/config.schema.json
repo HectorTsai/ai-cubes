@@ -1,9 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Local Directory Marketplace Cube Config",
+  "title": "本機目錄市集設定",
   "type": "object",
   "properties": {
-    "registryDir": { "type": "string", "minLength": 1 }
+    "registryDir": {
+      "type": "string",
+      "minLength": 1
+    }
   },
   "additionalProperties": false
 }

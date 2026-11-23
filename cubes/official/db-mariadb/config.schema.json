@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MariaDB 連線設定",
+  "description": "連到你自己準備的 MariaDB。資料留在那台伺服器上，平台只保存連線設定與密碼（加密）。向量檢索需要 MariaDB 11.7 以上；建議用只給這個平台使用、權限最小的帳號。",
+  "type": "object",
+  "properties": {
+    "host": {
+      "type": "string",
+      "title": "主機",
+      "description": "從平台伺服器連得到的位址（主機名稱或 IP）。填 localhost 代表平台自己的容器，通常不是你要的。"
+    },
+    "port": {
+      "type": "integer",
+      "title": "連接埠",
+      "description": "MariaDB 預設 3306。",
+      "default": 3306,
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "user": {
+      "type": "string",
+      "title": "帳號",
+      "description": "這個帳號的權限就是這個 Cube 能做的事；不要填 root。向量檢索需要 CREATE、INSERT、SELECT、DELETE 與 DROP。"
+    },
+    "database": {
+      "type": "string",
+      "title": "資料庫",
+      "description": "要使用的資料庫。按「抓取選項」會用上面填的帳密列出這個帳號看得到的資料庫（連這個庫都不用先存在）。如果伺服器上還沒有這個庫，按「測試設定」會問你要不要建立 —— 建立需要帳號有 CREATE 權限。",
+      "x-options-source": "databases"
+    },
+    "ssl": {
+      "type": "boolean",
+      "title": "使用 TLS",
+      "description": "伺服器要求加密連線時開啟（憑證以系統根憑證驗證）。自簽憑證目前無法連線。",
+      "default": false
+    },
+    "tablePrefix": {
+      "type": "string",
+      "title": "資料表前綴",
+      "description": "這個 Cube 建立的向量資料表都會加上這個前綴，避免撞到你自己既有的表。留空表示不加。",
+      "default": "aicubes_"
+    }
+  },
+  "required": ["host", "user", "database"],
+  "additionalProperties": false
+}

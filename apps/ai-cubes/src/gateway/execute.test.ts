@@ -1,9 +1,12 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   bootstrapSystemAdmin,
+  configureAuditSink,
+  countAudit,
   createApiKey,
   deriveSubkey,
   encryptSecret,
@@ -11,6 +14,7 @@ import {
   ensureJwtKey,
   getMasterKey,
   getPlatformBinding,
+  listAudit,
   listCubeVersions,
   openStore,
   resolvePaths,
@@ -18,28 +22,74 @@ import {
   upsertInstallationSecret,
   verifyBoundScope,
 } from "@aicubes/kernel";
-import type { Store } from "@aicubes/kernel";
+import type { AuditSink, PlatformStore } from "@aicubes/kernel";
 import { seedOfficialCubes } from "@aicubes/cube-loader";
-import { seedDefaultAssistant } from "@aicubes/kernel";
+import {
+  clearPageAssistant,
+  resolveAssistantForPage,
+  seedDefaultAssistant,
+  setPageAssistant,
+} from "@aicubes/kernel";
 import type { AppConfig, Deps } from "../config";
 import { executeRun } from "../gateway/execute";
-import { ensurePlatformInstallation, isPlatformReady, PLATFORM_SLOTS } from "../services/bootstrap";
+import { ensurePlatformInstallation, ensureOfficialSlots, isPlatformReady } from "../services/bootstrap";
+import { listSlots } from "@aicubes/kernel";
 
 /** 專案根目錄；`cubes/official` 於此。檔案位於 apps/ai-cubes/src/gateway。 */
 const PROJECT_ROOT = join(import.meta.dir, "../../../..");
 
-const SLOT_TYPE: Record<string, string> = {
-  marketplace: "marketplace-cube",
-  ai: "ai-cube",
-  agent: "agent-cube",
-  policy: "policy-cube",
-  db: "db-cube",
-  store: "store-cube",
-  auth: "auth-cube",
-};
-const INHERITABLE = new Set(["marketplace", "ai", "agent", "policy"]);
+const AUDIT_CUBE_ENTRY = join(
+  PROJECT_ROOT,
+  "cubes",
+  "official",
+  "audit-jsonl",
+  "dist",
+  "index.js",
+);
+
+/**
+ * 用真的 audit-cube 當 sink。稽核已經不寫資料庫了，這些 e2e 要驗的是
+ * 「決策真的被記下來」，所以得讓它寫進暫存目錄的 JSONL。
+ */
+async function openCubeSink(dir: string): Promise<AuditSink> {
+  const mod = (await import(pathToFileURL(AUDIT_CUBE_ENTRY).href)) as {
+    default?: { create?: (ctx: unknown) => Promise<unknown> };
+    create?: (ctx: unknown) => Promise<unknown>;
+  };
+  const factory = mod.default ?? mod;
+  const cube = (await factory.create!({ config: { dir } })) as {
+    describe(): Promise<Record<string, unknown>>;
+    append(input: unknown): Promise<{ id: string; hash: string }>;
+    query(filter: unknown): Promise<{ rows: never[]; total: number }>;
+    actions(filter: unknown): Promise<string[]>;
+    purge(input: { beforeTs?: number }): Promise<{ deleted: number }>;
+  };
+  return {
+    driver: "jsonl",
+    describe: () => cube.describe(),
+    append: (input) => cube.append(input),
+    query: (filter) => cube.query(filter),
+    actions: (filter) => cube.actions(filter ?? {}),
+    async purge(beforeTs) {
+      const { deleted } = await cube.purge(beforeTs === undefined ? {} : { beforeTs });
+      return { deleted, cutoff: null, days: null };
+    },
+    async close() {},
+  };
+}
+
+/** 核心插槽的 key（順序只是拿來比對數量，內容來自 `sys_slots`）。 */
+const SLOT_TYPE_KEYS = ["marketplace", "ai", "agent", "policy", "db", "store", "auth", "schedule"];
 
 /** 極簡 OpenAI 相容 mock：回傳固定 SSE 串流。 */
+/**
+ * 假模型端點收到的請求內容（最近一筆在最後）。
+ *
+ * 這是唯一能看到「平台到底把什麼送進 system prompt」的地方 ——
+ * `pageModel` 有沒有被採用、有沒有被公開 API 擋掉，都只能從這裡驗。
+ */
+const chatRequests: { messages?: { role?: string; content?: string }[] }[] = [];
+
 function startMockOpenAi() {
   const encoder = new TextEncoder();
   const frame = (payload: unknown) => encoder.encode(`data: ${JSON.stringify(payload)}\n\n`);
@@ -50,6 +100,11 @@ function startMockOpenAi() {
       const url = new URL(request.url);
       if (!url.pathname.endsWith("/chat/completions")) {
         return new Response("not found", { status: 404 });
+      }
+      try {
+        chatRequests.push((await request.clone().json()) as (typeof chatRequests)[number]);
+      } catch {
+        // 不是 JSON 就只是不記錄，不影響這個假端點回話。
       }
       const chunks = ["（Mock）", "收到你的訊息", "。"];
       const stream = new ReadableStream<Uint8Array>({
@@ -78,12 +133,12 @@ function startMockOpenAi() {
 }
 
 describe("executeRun 平台就緒閘門", () => {
-  test("未綁定七個插槽時回 platform.not_ready", async () => {
+  test("核心插槽未全部綁定時回 platform.not_ready", async () => {
     const root = mkdtempSync(join(tmpdir(), "aicubes-gate-"));
     const paths = resolvePaths(root);
     ensureDirs(paths);
     const masterKey = getMasterKey(paths.masterKeyFile);
-    const store = openStore(paths.systemDb);
+    const store = await openStore(paths.systemDb);
     const config = {
       port: 0,
       hostname: "127.0.0.1",
@@ -106,7 +161,7 @@ describe("executeRun 平台就緒閘門", () => {
     } catch (error) {
       expect((error as { code?: string }).code).toBe("platform.not_ready");
     } finally {
-      store.close();
+      await store.close();
       rmSync(root, { recursive: true, force: true });
     }
   });
@@ -114,7 +169,7 @@ describe("executeRun 平台就緒閘門", () => {
 
 describe("executeRun 執行路徑 e2e", () => {
   let root: string;
-  let store: Store;
+  let store: PlatformStore;
   let deps: Deps;
   let server: ReturnType<typeof Bun.serve>;
   let apiKey: string;
@@ -123,8 +178,14 @@ describe("executeRun 執行路徑 e2e", () => {
     root = mkdtempSync(join(tmpdir(), "aicubes-e2e-"));
     const paths = resolvePaths(root);
     ensureDirs(paths);
+    // 內建市集讀的是「資料根目錄下的 data/marketplace」；測試的資料根是暫存目錄，
+    // 沒有這份索引時 `ensureOfficialSlots()` 會成功但裝 0 個（插槽定義全部來自市集）。
+    // 複製一份（<1MB），讓這條 e2e 真的走到跟正式流程一樣的市集安裝路徑。
+    cpSync(join(PROJECT_ROOT, "data", "marketplace"), join(paths.dataDir, "marketplace"), {
+      recursive: true,
+    });
     const masterKey = getMasterKey(paths.masterKeyFile);
-    store = openStore(paths.systemDb);
+    store = await openStore(paths.systemDb);
     await ensureJwtKey(store, masterKey, paths.jwtPublicPem);
 
     deps = {
@@ -145,56 +206,75 @@ describe("executeRun 執行路徑 e2e", () => {
     server = startMockOpenAi();
     const baseUrl = `http://127.0.0.1:${server.port}`;
 
-    seedOfficialCubes(store, paths, PROJECT_ROOT);
-    const versions = listCubeVersions(store, { status: "published" });
+    await seedOfficialCubes(store, paths, PROJECT_ROOT);
 
-    for (const slot of PLATFORM_SLOTS) {
-      const version = versions.find((candidate) => candidate.type === SLOT_TYPE[slot]);
-      if (!version) throw new Error(`缺少官方 ${slot} cube`);
-      const installationId = ensurePlatformInstallation(
+    // 插槽定義是市集資源（`kind: "slot"`），跟正式流程一樣從市集安裝 ——
+    // 這樣「核心插槽只由官方市集提供」「插槽要先安裝才能綁定」也一起被測到。
+    const slotBootstrap = await ensureOfficialSlots(deps);
+    if (slotBootstrap.failed.length > 0) {
+      throw new Error(`插槽定義安裝失敗：${slotBootstrap.failed.map((item) => item.message).join("；")}`);
+    }
+    const coreSlots = (await listSlots(store, { core: true })).map((slot) => slot.definition);
+    expect(coreSlots.length).toBe(SLOT_TYPE_KEYS.length);
+
+    const versions = await listCubeVersions(store, { status: "published" });
+
+    for (const slot of coreSlots) {
+      const version = versions.find((candidate) => candidate.type === slot.cubeType);
+      if (!version) throw new Error(`缺少官方 ${slot.key} cube`);
+      const installationId = await ensurePlatformInstallation(
         deps,
         version,
-        slot === "ai" ? { baseUrl, model: "mock-1" } : {},
+        slot.key === "ai" ? { baseUrl, model: "mock-1" } : {},
       );
-      setBinding(store, {
+      await setBinding(store, {
         scope: "platform",
-        slot,
+        slot: slot.key,
         installationId,
         bindingMode: "bound",
-        allowInherit: INHERITABLE.has(slot),
+        allowInherit: slot.inheritable === true,
       });
     }
-    verifyBoundScope(store, null);
-    expect(isPlatformReady(store)).toBe(true);
+    await verifyBoundScope(store, null);
+    expect(await isPlatformReady(store)).toBe(true);
 
-    const { user, workspace } = bootstrapSystemAdmin(store, {
+    const { user, workspace } = await bootstrapSystemAdmin(store, {
       email: "admin@example.com",
       displayName: "Admin",
       passwordHash: "not-used",
     });
 
-    const aiInstallationId = getPlatformBinding(store, "ai")!.installation_id!;
-    upsertInstallationSecret(
+    const aiInstallationId = (await getPlatformBinding(store, "ai"))!.installation_id!;
+    await upsertInstallationSecret(
       store,
       aiInstallationId,
       "OPENAI_API_KEY",
       encryptSecret("test-key", masterKey),
     );
 
-    seedDefaultAssistant(store, user.id);
+    // 預設助手＝頁面對應的 `/`（`/setup` 也是這樣做的）；沒有這一條，
+    // `resolveAssistantForRun()` 會回 null，`executeRun` 會直接拒絕。
+    const seeded = await seedDefaultAssistant(store, user.id);
+    await setPageAssistant(store, "/", seeded.id);
 
-    apiKey = createApiKey(
-      store,
-      workspace.id,
-      user.id,
-      { name: "e2e", scopes: ["runs:create"] },
-      deps.config.apiKeyPepper,
+    // 稽核已經不寫 sys_audit_logs，而是走 audit 插槽；這裡掛上真的 JSONL cube。
+    configureAuditSink(await openCubeSink(join(root, "audit")));
+
+    apiKey = (
+      await createApiKey(
+        store,
+        workspace.id,
+        user.id,
+        { name: "e2e", scopes: ["runs:create"] },
+        deps.config.apiKeyPepper,
+      )
     ).plain;
   }, 30000);
 
-  afterAll(() => {
+  afterAll(async () => {
+    configureAuditSink(null);
     server?.stop(true);
-    store?.close();
+    await store?.close();
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -221,7 +301,7 @@ describe("executeRun 執行路徑 e2e", () => {
       expect(payload.output).toContain("Mock");
       expect(payload.usage.completionTokens).toBe(5);
 
-      const run = store.get<{ status: string; ai_cube: string; agent_cube: string }>(
+      const run = await store.get<{ status: string; ai_cube: string; agent_cube: string }>(
         "SELECT status, ai_cube, agent_cube FROM sys_runs WHERE id = ?",
         runId,
       );
@@ -260,10 +340,8 @@ describe("executeRun 執行路徑 e2e", () => {
     } catch (error) {
       expect((error as { code?: string }).code).toBe("assistant.rejected");
     }
-    const audit = store.get<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM sys_audit_logs WHERE action = 'run.assistant_rejected'",
-    );
-    expect(audit?.n).toBeGreaterThanOrEqual(1);
+    const audit = await countAudit(null, { action: "run.assistant_rejected" });
+    expect(audit).toBeGreaterThanOrEqual(1);
   });
 
   test("指定不存在的 assistant 會拒絕而不是默默替換", async () => {
@@ -280,6 +358,28 @@ describe("executeRun 執行路徑 e2e", () => {
     } catch (error) {
       expect((error as { code?: string }).code).toBe("assistant.not_found");
     }
+  });
+
+  test("沒有任何對應（連頁面對應 / 都沒設）時拒絕，不跑沒有助手身分的對話", async () => {
+    // 暫時拆掉預設那一條：沒有助手就等於沒有身分與入口限制，不能默默放行。
+    const resolved = await resolveAssistantForPage(deps.store, "/");
+    expect(resolved?.slug).toBe("basic-chat");
+    await clearPageAssistant(deps.store, "/");
+    try {
+      await executeRun(deps, {
+        apiKey,
+        request: {
+          page: "/app/usage",
+          input: { messages: [{ role: "user", content: "hi" }] },
+          stream: false,
+        },
+      });
+      throw new Error("should have thrown");
+    } catch (error) {
+      expect((error as { code?: string }).code).toBe("assistant.unresolved");
+    }
+    // 還原，後面的測試要靠這一條。
+    await setPageAssistant(deps.store, "/", resolved!.id);
   });
 
   test("純聊天助手（useTools = false）拒絕帶 skill 的請求", async () => {
@@ -299,15 +399,57 @@ describe("executeRun 執行路徑 e2e", () => {
     }
   });
 
+  test(
+    "pageModel 只有 allowPageModel（/app/chat）才進 system prompt，公開 API 一律忽略",
+    async () => {
+      const pageModel = {
+        path: "/admin/bindings",
+        title: "平台綁定",
+        summary: "看插槽狀態。",
+        facts: ["機器人是插槽綁定狀態的圖。"],
+      };
+      const systemOf = () =>
+        (chatRequests.at(-1)?.messages ?? [])
+          .filter((message) => message.role === "system")
+          .map((message) => message.content ?? "")
+          .join("\n");
+
+      // 公開 API（沒有 allowPageModel）：請求裡帶了 pageModel 也不採用。
+      await executeRun(deps, {
+        apiKey,
+        request: {
+          page: "/admin/bindings",
+          pageModel,
+          input: { messages: [{ role: "user", content: "機器人是什麼？" }] },
+          stream: false,
+        },
+      });
+      expect(systemOf()).toContain("/admin/bindings");
+      expect(systemOf()).not.toContain("機器人是插槽綁定狀態的圖。");
+
+      // 同源對話框：同一份資料要進 prompt，助手才看得到這一頁有什麼。
+      await executeRun(deps, {
+        apiKey,
+        allowPageModel: true,
+        request: {
+          page: "/admin/bindings",
+          pageModel,
+          input: { messages: [{ role: "user", content: "機器人是什麼？" }] },
+          stream: false,
+        },
+      });
+      expect(systemOf()).toContain("機器人是插槽綁定狀態的圖。");
+    },
+    30000,
+  );
+
   test("run 稽核記錄使用的 assistant", async () => {
     const { runId } = await executeRun(deps, {
       apiKey,
       request: { input: { messages: [{ role: "user", content: "你好" }] }, stream: false },
     });
-    const log = store.get<{ detail_json: string }>(
-      "SELECT detail_json FROM sys_audit_logs WHERE action = 'run.request' AND resource = ?",
-      runId,
-    );
+    const logs = await listAudit(null, { action: "run.request" });
+    const log = logs.find((entry) => entry.resource === runId);
     expect(log?.detail_json).toContain('"assistant":"basic-chat"');
   }, 30000);
 });

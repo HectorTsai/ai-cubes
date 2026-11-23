@@ -1,45 +1,375 @@
 import { createGenerator } from "@unocss/core";
 import type { UserConfig } from "@unocss/core";
-import { presetWind3 } from "unocss";
+import { presetWind4 } from "unocss";
 
 /**
  * UnoCSS 採「執行時動態產生」：每個 HTML 回應掃描用到的 class，只產生需要的 CSS，
- * 不經過事先編譯的產物檔（規劃書 §5.3）。
+ * 不經過事先編譯的產物檔（規劃書 §4.4）。
+ *
+ * 顏色一律走 CSS 變數 `--c-*`：`:root` 是淺色、`.dark` 是深色，
+ * 版面只寫語義 token（base-100 / base-content / primary …），切換主題時不必改任何頁面
+ * （規劃書 §4.5）。
  */
+
+const THEME_CSS = `
+:root{
+  color-scheme:light;
+  --c-page:#f6f7f9;
+  --c-base-100:#ffffff;
+  --c-base-200:#f1f2f4;
+  --c-base-300:#e5e7eb;
+  --c-base-content:#1f2937;
+  --c-hover:#f1f2f4;
+  --c-primary:#2563eb;
+  --c-primary-content:#ffffff;
+  --c-primary-solid:#2563eb;
+  --c-primary-solid-hover:#1d4ed8;
+  --c-success:#059669;
+  --c-warning:#d97706;
+  --c-error:#dc2626;
+  --c-neutral:#64748b;
+  --c-info:#0284c7;
+  --c-error-solid:#dc2626;
+  --c-error-solid-hover:#b91c1c;
+  --c-success-soft:#d1fae5;--c-success-strong:#047857;
+  --c-warning-soft:#fef3c7;--c-warning-strong:#b45309;
+  --c-info-soft:#e0f2fe;--c-info-strong:#0369a1;
+  --c-error-soft:#fee2e2;--c-error-strong:#b91c1c;
+  --c-neutral-soft:#f1f5f9;--c-neutral-strong:#475569;
+  --c-primary-soft:#dbeafe;--c-primary-strong:#1d4ed8;
+  --c-success-bg:#ecfdf5;--c-warning-bg:#fffbeb;--c-info-bg:#f0f9ff;--c-error-bg:#fef2f2;
+  --c-table-th:#6b7280;
+  --c-table-head-border:#e5e7eb;
+  --c-table-row-border:#f1f2f4;
+  --c-table-hover:#fafbfc;
+  /* 對話抽屜：半透明 + 背景模糊（見 SHELL_CSS）。淺色用白霧，深色用比 base-100
+     略亮的藍灰，才不會把「透明」變成「更暗」。 */
+  --c-shell-bg:rgb(255 255 255 / .78);
+  --c-shell-shadow:-12px 0 34px -22px rgb(15 23 42 / .45);
+}
+.dark{
+  color-scheme:dark;
+  --c-page:#0b0f14;
+  --c-base-100:#131922;
+  --c-base-200:#0b0f14;
+  --c-base-300:#26303d;
+  --c-base-content:#e6edf3;
+  --c-hover:rgba(255,255,255,.06);
+  --c-primary:#60a5fa;
+  --c-primary-content:#ffffff;
+  --c-primary-solid:#2563eb;
+  --c-primary-solid-hover:#1d4ed8;
+  --c-success:#34d399;
+  --c-warning:#fbbf24;
+  --c-error:#f87171;
+  --c-neutral:#94a3b8;
+  --c-info:#38bdf8;
+  --c-error-solid:#dc2626;
+  --c-error-solid-hover:#b91c1c;
+  --c-success-soft:rgba(52,211,153,.16);--c-success-strong:#6ee7b7;
+  --c-warning-soft:rgba(251,191,36,.16);--c-warning-strong:#fcd34d;
+  --c-info-soft:rgba(56,189,248,.16);--c-info-strong:#7dd3fc;
+  --c-error-soft:rgba(248,113,113,.16);--c-error-strong:#fca5a5;
+  --c-neutral-soft:rgba(148,163,184,.16);--c-neutral-strong:#cbd5e1;
+  --c-primary-soft:rgba(59,130,246,.18);--c-primary-strong:#93c5fd;
+  --c-success-bg:rgba(52,211,153,.12);--c-warning-bg:rgba(251,191,36,.12);--c-info-bg:rgba(56,189,248,.12);--c-error-bg:rgba(248,113,113,.12);
+  --c-table-th:#9aa8ba;
+  --c-table-head-border:#26303d;
+  --c-table-row-border:#1b232e;
+  --c-table-hover:rgba(255,255,255,.03);
+  --c-shell-bg:rgb(26 34 47 / .82);
+  --c-shell-shadow:-12px 0 34px -22px rgb(0 0 0 / .8);
+}
+`;
 
 const RESET_CSS = `
 *,*::before,*::after{box-sizing:border-box}
-body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;line-height:1.6;color:#1f2937;background:#f6f7f9}
+body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;line-height:1.6;color:var(--c-base-content);background:var(--c-page)}
 [x-cloak]{display:none!important}
 a{color:inherit;text-decoration:none}
 table{border-collapse:collapse}
 th{text-align:left;font-weight:600}
 h1,h2,h3,h4,p,pre,ul,ol{margin:0}
 button{font:inherit}
+.theme-icon-sun{display:none}
+.dark .theme-icon-sun{display:inline}
+.dark .theme-icon-moon{display:none}
 `;
 
 const TABLE_CSS = `
-table th{padding:.75rem 1rem;font-size:.75rem;font-weight:600;color:#6b7280;border-bottom:1px solid #e5e7eb;white-space:nowrap}
-table td{padding:.75rem 1rem;font-size:.875rem;border-bottom:1px solid #f1f2f4;vertical-align:middle}
+table th{padding:.75rem 1rem;font-size:.75rem;font-weight:600;color:var(--c-table-th);border-bottom:1px solid var(--c-table-head-border);white-space:nowrap}
+table td{padding:.75rem 1rem;font-size:.875rem;border-bottom:1px solid var(--c-table-row-border);vertical-align:middle}
 table tbody tr:last-child td{border-bottom:0}
-table tbody tr:hover{background:#fafbfc}
+table tbody tr:hover{background:var(--c-table-hover)}
+`;
+
+/**
+ * 插槽狀態機器人（`views/robot.ts`）。
+ *
+ * 一律 `currentColor`：狀態只改 `.part` 的 color，填色、線條、核心、臉全部跟著走，
+ * 所以一整台是同一個色系，不會有「白線把身體切開」。
+ *
+ * 顏色語義（平台規劃書 §5.1）：綠＝就緒、橘＝待設定、紅＝異常、灰虛線＝未綁定。
+ * 顏色取自 `--c-*` 變數，深色模式自動跟著換。
+ *
+ * 藍**不是**第五種狀態：狀態色一直在（橘還是橘、綠還是綠），藍是部位右上角一顆
+ * 角標，表示「這個插槽的 Cube 有更新的已發佈版本」。兩件事本來就同時成立（現用的那版
+ * 照常運作才會有新版的問題），把整塊塗藍會把「就緒」的綠吃掉，眼睛的聚合也會說謊。
+ * 角標位置由 `views/robot.ts` 的 `UPDATE_MARK` 給（每塊零件的右上角外側）。
+ */
+const ROBOT_CSS = `
+.robot{width:100%;max-width:660px;margin:0 auto;display:block}
+.robot .part{color:var(--c-neutral);transition:color .25s ease}
+.robot .part[data-state="ok"]{color:var(--c-success)}
+.robot .part[data-state="warn"]{color:var(--c-warning)}
+.robot .part[data-state="error"]{color:var(--c-error)}
+/* 有新版可更新：部位右上角一顆藍色角標（↑），狀態色完全不動（理由見上方註解）。
+   為什麼不是「整塊轉藍／打光暈」：部位填色只有 12% 不透明度，任何在後面打的光都會
+   從填色透出來，把綠的部位染成藍綠色 —— 那就等於蓋掉狀態。固體角標不會。 */
+.robot .update-mark-dot{fill:var(--c-info);stroke:var(--c-base-100);stroke-width:2.4}
+.robot .update-mark-arrow{fill:none;stroke:var(--c-base-100);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.robot .skin{fill:color-mix(in srgb,currentColor 12%,transparent);stroke:currentColor;stroke-width:2.4;stroke-linejoin:round;transition:stroke-width .15s ease}
+.robot .mech{fill:color-mix(in srgb,currentColor 26%,transparent);stroke:currentColor;stroke-width:1.6;transition:stroke-width .15s ease}
+.robot .mech-stroke{fill:none;stroke:currentColor;stroke-linecap:round}
+.robot .face{fill:color-mix(in srgb,currentColor 7%,transparent);stroke:currentColor;stroke-width:1.6;stroke-opacity:.5}
+.robot .core,.robot .star{fill:currentColor}
+.robot .hole{fill:var(--c-base-200);stroke:none}
+.robot .sole{fill:color-mix(in srgb,currentColor 32%,transparent);stroke:currentColor;stroke-width:1.2}
+.robot .line{fill:none;stroke:currentColor;stroke-opacity:.55}
+.robot .ground{fill:none;stroke:var(--c-base-content);stroke-opacity:.08;stroke-width:1}
+.robot .eye{fill:color-mix(in srgb,currentColor 40%,transparent);stroke:currentColor;stroke-width:2}
+.robot .eye-core{fill:currentColor}
+.robot .eyes{color:var(--c-neutral)}
+.robot .eyes[data-eye="ok"]{color:var(--c-success)}
+.robot .eyes[data-eye="warn"]{color:var(--c-warning)}
+.robot .eyes[data-eye="error"]{color:var(--c-error)}
+.robot .hit,.robot .hit-line{fill:transparent;stroke:transparent}
+.robot .hit{cursor:default}
+.robot .part-link{text-decoration:none}
+.robot .part-link .hit,.robot .part-link .hit-line{cursor:pointer}
+.robot .part-link:hover .skin,.robot .part-link:hover .mech,.robot .part-link:hover .mech-stroke,
+.robot .part-link:focus-visible .skin,.robot .part-link:focus-visible .mech,.robot .part-link:focus-visible .mech-stroke{stroke:var(--c-primary);stroke-width:3;stroke-dasharray:none}
+.robot .part-link:focus-visible{outline:none}
+.robot .part-link:focus-visible .skin,.robot .part-link:focus-visible .mech,.robot .part-link:focus-visible .face{filter:drop-shadow(0 0 5px color-mix(in srgb,var(--c-primary) 75%,transparent))}
+.robot .part[data-state="unset"] .skin,.robot .part[data-state="unset"] .mech,
+.robot .part[data-state="unset"] .mech-stroke,.robot .part[data-state="unset"] .face{stroke-dasharray:7 5}
+`;
+
+/**
+ * 擴充插槽的直立 chip（`views/robot.ts:extensionRack`）。
+ *
+ * 形狀：上下長、左右短，**右上與左下切斜角**（`clip-path`）。外框是狀態色、
+ * 面板是同一狀態色的淡底 —— **底色本身就是狀態**，所以 chip 裡沒有狀態圓點：
+ * 一顆 6px 的點要湊近才看得出顏色，整塊底色一排看過去就分得出來。
+ *
+ * 為什麼要兩層：`border` 不會跟著 `clip-path` 的斜角走（斜角那兩邊會沒有框線）。
+ * 外層當「框」、內層當「面板」，兩層各自切同一個斜角，斜角才會有框；內層少 1px，
+ * 邊角不會蓋掉外框。
+ *
+ * 顏色只走 `--rack` / `--rack-strong` 兩個變數：`[data-state]` 只改這兩個，
+ * 框、底、狀態字、focus 環全部跟著換，跟機器人部位同一套（綠＝就緒、橘＝待設定、
+ * 紅＝異常、灰＝未綁定）。藍色 ↑ 角標是「有新版」的加註，不碰這兩個變數。
+ *
+ * chip 裡有兩條連結（插槽頁、插槽的資料頁），`<a>` 不能包 `<a>`，所以外層是容器，
+ * `.rack-chip-main` 是主連結、`.rack-chip-link` 是資料頁。資料頁在狀態正下方、版本
+ * 頁腳上方 —— 放晶片外面會把整排往下拉，放裡面只是這一張變長（`min-height`）。
+ * 一個插槽可以有多條資料頁（`extraLinks` 是陣列）：`.rack-chip-links` 是直的容器，
+ * 一條一行往下疊，標籤太長用省略號截掉（`title` 留全名），chip 就跟著長高。
+ *
+ * 骨架頁的晶片多一顆刪除鈕（`.rack-chip-actions`），它排在面板最後的版本頁腳**上方**：
+ * 版本頁腳一律是面板的最後一個子元素（`margin-top:auto` 只有在直接掛在面板底下才貼得到
+ * 底），刪除鈕插在它前面。兩者共用一條分隔線，否則兩條 1px 細線只隔幾 px 會像畫壞。
+ */
+const RACK_CSS = `
+.rack-chip{--rack:var(--c-neutral);--rack-strong:var(--c-neutral-strong);position:relative;display:flex;width:132px;min-height:176px;padding:1.5px;background:var(--rack);clip-path:polygon(0 0,calc(100% - 17px) 0,100% 17px,100% 100%,17px 100%,0 calc(100% - 17px));transition:background .18s ease,transform .18s ease}
+.rack-chip[data-state="ok"]{--rack:var(--c-success);--rack-strong:var(--c-success-strong)}
+.rack-chip[data-state="warn"]{--rack:var(--c-warning);--rack-strong:var(--c-warning-strong)}
+.rack-chip[data-state="error"]{--rack:var(--c-error);--rack-strong:var(--c-error-strong)}
+/* 滑過：外框轉 primary（跟機器人部位滑過時線條轉 primary 是同一套語言），面板的狀態
+   淡底不動 —— 框只回答「這裡可以點」，狀態仍由面板與狀態字回答，滑開就退回狀態色。
+   原本這裡寫的是 background:var(--rack)，等於沒效果（預設值就是 --rack），只剩位移。 */
+.rack-chip:hover{background:var(--c-primary);transform:translateY(-2px)}
+.rack-chip:has(:focus-visible) .rack-chip-face{box-shadow:inset 0 0 0 2px var(--c-primary)}
+.rack-chip-face{position:relative;display:flex;flex:1;width:100%;flex-direction:column;align-items:center;padding:15px 10px 11px;background:linear-gradient(168deg,color-mix(in srgb,var(--rack) 22%,var(--c-base-100)),color-mix(in srgb,var(--rack) 6%,var(--c-base-100)));clip-path:polygon(0 0,calc(100% - 16px) 0,100% 16px,100% 100%,16px 100%,0 calc(100% - 16px))}
+.rack-chip-main{display:flex;flex:1;width:100%;flex-direction:column;align-items:center;color:inherit;text-decoration:none;outline:none}
+.rack-chip-icon{width:44px;height:44px;flex:none;border-radius:11px;object-fit:contain}
+.rack-chip-name{margin-top:8px;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;font-weight:600;line-height:1.25;color:var(--c-base-content);text-align:center}
+.rack-chip-key{margin-top:1px;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9px;line-height:1.2;letter-spacing:.04em;text-transform:uppercase;color:color-mix(in srgb,var(--c-base-content) 42%,transparent)}
+.rack-chip-state{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:6px;max-width:100%;font-size:11px;line-height:1.3;text-align:center;color:var(--rack-strong)}
+/* 「綁定 JSONL 稽核日誌」：狀態字下方的一行小字。只寫「已就緒」看不出綁了誰，
+   擴充插槽尤其容易被讀成沒綁定；名字太長就省略，滑過去有完整 title。 */
+.rack-chip-bound{margin-top:2px;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:9px;line-height:1.25;text-align:center;color:color-mix(in srgb,var(--c-base-content) 55%,transparent)}
+.rack-chip-links{display:flex;flex:none;flex-direction:column;gap:1px;margin-top:6px;width:100%;padding-top:4px;border-top:1px solid color-mix(in srgb,var(--rack) 20%,transparent)}
+.rack-chip-link{max-width:100%;overflow:hidden;padding:3px 0;white-space:nowrap;text-overflow:ellipsis;font-size:10px;line-height:1.3;text-align:center;text-decoration-line:underline;text-decoration-style:dotted;text-decoration-thickness:1px;text-underline-offset:2px;color:color-mix(in srgb,var(--c-base-content) 72%,transparent);transition:color .15s ease}
+.rack-chip-link:hover{color:var(--c-primary);text-decoration-style:solid}
+.rack-chip-link:focus-visible{outline:none}
+.rack-chip-version{margin-top:auto;width:100%;min-height:18px;padding-top:5px;border-top:1px solid color-mix(in srgb,var(--rack) 26%,transparent);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;line-height:1.2;text-align:center;color:color-mix(in srgb,var(--c-base-content) 42%,transparent)}
+.rack-chip-pin{position:absolute;left:8px;top:8px;width:16px;height:16px}
+.rack-chip-pin circle{fill:var(--c-info);stroke:var(--c-base-100);stroke-width:2.2}
+.rack-chip-pin path{fill:none;stroke:var(--c-base-100);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+`;
+
+/**
+ * 骨架檢視（`views/skeleton.ts`，`/admin/skeleton`）。
+ *
+ * 骨架頁畫的是**插槽定義**，不是綁定狀態，所以那裡的顏色不該被理解成「綠＝就緒」。
+ * 整台（含眼睛）一律藍色 —— 一眼就知道「這是骨架，不是現在跑得怎樣」。
+ *
+ * 這段故意排在 `ROBOT_CSS` 之後：`ROBOT_CSS` 還有 `.robot .part{color:…}` 這類
+ * 同特異度的規則，後寫的贏；骨架頁另外也不輸出 `data-state`（`robotSVG` 的
+ * `withState: false`），所以不會有「未綁定」的虛線跑出來。
+ */
+const SKELETON_CSS = `
+.robot-skeleton .part{color:var(--c-info)}
+.robot-skeleton .eyes{color:var(--c-info)}
+.robot-skeleton .part[data-state] .skin,.robot-skeleton .part[data-state] .mech,
+.robot-skeleton .part[data-state] .mech-stroke,.robot-skeleton .part[data-state] .face{stroke-dasharray:none}
+/* 骨架晶片：不帶 data-state，預設的 neutral 由這裡蓋成藍色（同特異度、後寫的贏）。 */
+.rack-chip-skeleton{--rack:var(--c-info);--rack-strong:var(--c-info-strong)}
+/* 晶片主體是 <button>（點一下＝更新定義）：把按鈕的預設外觀全部歸零，只留版面。 */
+.rack-chip-btn{display:flex;flex:1;width:100%;flex-direction:column;align-items:center;padding:0;background:none;border:0;color:inherit;text-align:inherit;cursor:pointer}
+.rack-chip-btn:focus-visible{outline:2px solid var(--c-primary);outline-offset:3px;border-radius:8px}
+.rack-chip-actions{display:flex;flex:none;justify-content:center;width:100%;margin-top:6px;padding-top:5px;border-top:1px solid color-mix(in srgb,var(--rack) 26%,transparent)}
+/* 核心插槽的「不可刪除」註記：排在狀態句下面，字更小、更淡 —— 它是身分說明，
+   不是狀態（狀態句會被「已經是最新」換掉，這一行不會）。 */
+.rack-chip-core{margin-top:2px;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:9px;line-height:1.25;text-align:center;color:color-mix(in srgb,var(--c-base-content) 45%,transparent)}
+.rack-chip-del{padding:2px 8px;background:transparent;border:1px solid color-mix(in srgb,var(--c-error) 55%,transparent);border-radius:6px;color:var(--c-error-strong);font-size:10px;line-height:1.4;cursor:pointer;transition:background .15s ease,color .15s ease,border-color .15s ease}
+.rack-chip-del:hover{background:var(--c-error);border-color:var(--c-error);color:#fff}
+/* 刪除表單剛好接在版本頁腳前面時，分隔線算刪除表單的（版本頁腳自己的 border-top 收掉），
+   這樣「刪除在上、版本在下」只隔一條線；版本仍然貼底。 */
+.rack-chip-actions+.rack-chip-version{padding-top:2px;border-top:0}
+/* 加號晶片：淡藍細框 ＋ 留白面板 ＋ 一顆看得見的加號，意思是「這裡可以再長一個插槽出來」。
+   外框那層是整片 --rack 底色（見上面「為什麼要兩層」），所以面板不能寫
+   transparent —— 透明等於把 1.5px 的框放大成一整張深藍卡，加號（同色系）跟著消失。 */
+.rack-chip-add{--rack:color-mix(in srgb,var(--c-info) 38%,var(--c-base-300));--rack-strong:var(--c-info-strong);text-decoration:none}
+.rack-chip-add .rack-chip-face{justify-content:center;gap:2px;background:var(--c-base-100)}
+.rack-chip-plus{display:flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:11px;border:1px dashed color-mix(in srgb,var(--c-info) 55%,transparent);background:var(--c-info-soft);color:var(--c-info-strong);font-size:26px;font-weight:300;line-height:1}
+`;
+
+/**
+ * 跳出視窗（目前用在骨架頁的「已經是最新」）。
+ *
+ * 用原生 `<dialog>` ＋ `showModal()`：ESC 關得掉、焦點鎖在裡面、背景自動變暗、
+ * 關閉後回到原本的位置 —— 這些都交給瀏覽器，不必自己畫遮罩或管 Tab 順序。
+ * 這裡只補外觀：`<dialog>` 的預設 border／padding／背景，以及遮罩的顏色。
+ * 標題、內文、按鈕沿用站上的工具類別（`text-base font-semibold`、`btn btn-primary`）。
+ *
+ * **置中要自己寫**：`presetWind4()` 的 preflight 會給 `*`／`::before`／`::after`／
+ * `::backdrop` 補上 `margin:0`，把 `<dialog>` 原生的 `margin:auto` 蓋掉 —— modal 就
+ * 從置中變成黏在畫面左上角。所以這裡明寫 `position:fixed` ＋ `inset:0` ＋
+ * `margin:auto`（水平＋垂直都置中），再配 `height:fit-content` 讓對話框貼著內容高
+ * （四邊都是 0 而高度 auto 會被拉成滿版）。
+ */
+const DIALOG_CSS = `
+.ui-dialog{position:fixed;inset:0;margin:auto;height:fit-content;max-height:calc(100vh - 2rem);border:0;padding:0;background:transparent;width:min(28rem,calc(100vw - 2rem));color:var(--c-base-content)}
+.ui-dialog::backdrop{background:rgb(15 23 42 / .45)}
+.ui-dialog-card{max-height:80vh;overflow:auto;border-radius:12px;background:var(--c-base-100);padding:22px;box-shadow:0 24px 60px -24px rgb(15 23 42 / .5)}
+`;
+
+/**
+ * 兩側抽屜（左選單／右對話）的開關狀態。
+ *
+ * **兩邊用同一套規則**：寬度夠時「固定張開、當成版面的一欄」，不夠時才變成可以滑出來的
+ * 浮動抽屜。左選單的門檻是 `lg`（64rem），右對話是 `xl`（80rem）—— 右邊要的寬度比左邊多
+ * （左 15rem ＋ 右 20rem ＋ 內容），1024px 的螢幕兩邊都固定會只剩 464px 可以看表格。
+ *
+ * **不要用 `translate-x-full` ＋ `:class="… translate-x-0"` 這組工具類**：Alpine 的
+ * `:class` 只會「加」class，不會移除寫死在 `class` 上的那個，於是 `translate-x-0` 與
+ * `translate-x-full` 同時存在；誰贏取決於 UnoCSS 的**產出順序**（不是書寫順序）。
+ * 實測 `.translate-x-full` 排在 `.translate-x-0` 後面，所以永遠是「關」的那個贏 ——
+ * 抽屜滑不進來，只看到 `lg:pr-[22rem]` 讓出來的一塊空白。症狀：點了「💬 對話」右邊
+ * 出現一條空白的直欄。
+ *
+ * 這裡改成「同一個 class 的兩個狀態」：`.is-open` 多一個 class，特異性 0-2-0，
+ * 無論 UnoCSS 怎麼排序都一定蓋得過 0-1-0 的基底規則。
+ *
+ * **底色也是這裡的事**：面板原本是 shortcut 上的 `bg-base-100`（純白／純深底）
+ * ＋ `shadow-xl`，蓋在頁面上像一塊硬紙板。現在改成半透明底 ＋ `backdrop-filter`
+ * 模糊，看起來是「一片霧面玻璃貼在內容上」，頁面的東西會淡淡透過來。
+ * 底色寫在 CSS 而不是 shortcut，因為工具類（0-1-0）和 preflight（0-1-0）
+ * 同特異性時誰贏是看產出順序 —— 這種「改了卻沒效果」的坑不要再踩一次。
+ */
+const SHELL_CSS = `
+.shell-chat{translate:100% 0;transition:translate .2s;background:var(--c-shell-bg);box-shadow:var(--c-shell-shadow);backdrop-filter:blur(16px) saturate(1.15);-webkit-backdrop-filter:blur(16px) saturate(1.15)}
+.shell-chat.is-open{translate:0 0}
+/* 寬度夠（xl＝80rem）時，對話面板跟左選單一樣「固定張開、當成版面的一欄」：
+   面板 translate 歸零，內容區用 .shell-main 讓出同樣的 20rem（＝面板的 w-80）。
+   浮動模式那兩顆按鈕這時候要收起來 ——「💬 對話」與面板的 ✕ 都是改 Alpine 的 chatOpen，
+   面板既然被 media query 鎖在 0 0，按了不會有反應，留著只會讓人以為壞掉。
+   為什麼門檻選 xl 不是 lg：lg（1024px）上左 15rem ＋ 右 20rem 只剩 464px 給內容，
+   表格會擠成一團；1280px（xl）剛好還有 720px。
+   為什麼要 body 前綴：btn 是 shortcut（0-1-0，在 utilities 層），preflight 同特異性的
+   規則排在它前面會被蓋掉 →「display:none 寫了卻沒效果」。加一個 body 變 0-1-1，跟排序無關。 */
+@media (min-width:80rem){
+  .shell-chat{translate:0 0}
+  .shell-main{padding-right:20rem}
+  body .shell-chat-toggle,body .shell-chat-close{display:none}
+}
+/* 沒有 backdrop-filter 的瀏覽器（半透明底會讓字浮在頁面內容上）就退回不透明底。 */
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.shell-chat{background:var(--c-base-100)}}
+/* 對話氣泡與輸入框：不用固體底色，改成「內容色的 6%」淡淡一層。
+   深色模式尤其需要 —— base-200 在那裡是頁面底色（#0b0f14），畫在淺色面板上
+   會變成兩塊黑洞；6% 白霧在淺色／深色都只差一點點。 */
+.shell-chat .chat-bubble,.shell-chat .textarea{background:color-mix(in srgb,var(--c-base-content) 6%,transparent)}
+/* 自己的訊息跟其他氣泡用同一種做法：半透明的藍（primary 的 16%），不是實心 primary-solid。
+   實心 #2563eb 在霧面面板上是一整塊深藍，跟旁邊 6% 的灰氣泡比起來重得不均勻；半透明
+   會讓面板底色透上來，淺色／深色都自己變淡，不用為了主題各挑一個藍。
+   字用 primary-strong：淺色 #1d4ed8、深色 #93c5fd，兩種底上都夠清楚。
+   這一條寫在 shell-chat 外面：管理頁的「試聊」面板也用同一個 class。 */
+.chat-bubble-self{background:color-mix(in srgb,var(--c-primary) 16%,transparent);color:var(--c-primary-strong)}
+/* 助手還沒吐出第一個字時的「正在思考」指示：三個點輪流呼吸 ＋ 一行小字。
+   為什麼要有：模型在思考階段（Qwen3 的 reasoning_content）不會有任何 content，實測
+   首字要 9 至 20 秒才到（見 .run/probe-ttft.ts），這段時間若只留一個空氣泡，看起來就是壞掉。
+   用 CSS 動畫而不是圖檔或 SVG：少一個請求，顏色走 currentColor 自己跟主題走。 */
+.chat-typing{display:inline-flex;align-items:center;gap:.28rem;color:color-mix(in srgb,var(--c-base-content) 45%,transparent);font-size:.6875rem;line-height:1}
+.chat-typing i{display:block;width:.375rem;height:.375rem;border-radius:9999px;background:currentColor;animation:chat-typing-bounce 1.2s ease-in-out infinite}
+.chat-typing i:nth-child(2){animation-delay:.15s}
+.chat-typing i:nth-child(3){animation-delay:.3s}
+.chat-typing span{margin-left:.35rem}
+@keyframes chat-typing-bounce{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-.15rem)}}
+@media (prefers-reduced-motion:reduce){.chat-typing i{animation:none;opacity:.5}}
+.shell-sidebar{translate:-100% 0;transition:translate .2s}
+.shell-sidebar.is-open{translate:0 0}
+@media (min-width:64rem){.shell-sidebar{translate:0 0}}
 `;
 
 const config: UserConfig = {
-  presets: [presetWind3()],
+  presets: [presetWind4()],
   theme: {
     colors: {
-      "base-100": "#ffffff",
-      "base-200": "#f1f2f4",
-      "base-300": "#e5e7eb",
-      "base-content": "#1f2937",
-      primary: "#2563eb",
-      "primary-content": "#ffffff",
-      success: "#059669",
-      warning: "#d97706",
-      error: "#dc2626",
-      neutral: "#64748b",
-      info: "#0284c7",
+      page: "var(--c-page)",
+      "base-100": "var(--c-base-100)",
+      "base-200": "var(--c-base-200)",
+      "base-300": "var(--c-base-300)",
+      "base-content": "var(--c-base-content)",
+      hover: "var(--c-hover)",
+      primary: "var(--c-primary)",
+      "primary-content": "var(--c-primary-content)",
+      "primary-solid": "var(--c-primary-solid)",
+      "primary-solid-hover": "var(--c-primary-solid-hover)",
+      "primary-soft": "var(--c-primary-soft)",
+      "primary-strong": "var(--c-primary-strong)",
+      success: "var(--c-success)",
+      warning: "var(--c-warning)",
+      error: "var(--c-error)",
+      neutral: "var(--c-neutral)",
+      info: "var(--c-info)",
+      "error-solid": "var(--c-error-solid)",
+      "error-solid-hover": "var(--c-error-solid-hover)",
+      "success-soft": "var(--c-success-soft)",
+      "success-strong": "var(--c-success-strong)",
+      "success-bg": "var(--c-success-bg)",
+      "warning-soft": "var(--c-warning-soft)",
+      "warning-strong": "var(--c-warning-strong)",
+      "warning-bg": "var(--c-warning-bg)",
+      "info-soft": "var(--c-info-soft)",
+      "info-strong": "var(--c-info-strong)",
+      "info-bg": "var(--c-info-bg)",
+      "error-soft": "var(--c-error-soft)",
+      "error-strong": "var(--c-error-strong)",
+      "error-bg": "var(--c-error-bg)",
+      "neutral-soft": "var(--c-neutral-soft)",
+      "neutral-strong": "var(--c-neutral-strong)",
     },
   },
   shortcuts: [
@@ -48,10 +378,10 @@ const config: UserConfig = {
       "btn",
       "inline-flex items-center justify-center gap-1.5 rounded-lg border border-transparent px-3 py-2 text-sm font-medium cursor-pointer transition-colors select-none disabled:opacity-40 disabled:cursor-not-allowed",
     ],
-    ["btn-primary", "bg-primary text-primary-content hover:bg-blue-700"],
-    ["btn-error", "bg-error text-white hover:bg-red-700"],
-    ["btn-ghost", "bg-transparent hover:bg-base-200"],
-    ["btn-outline", "border-base-300 bg-transparent hover:bg-base-200"],
+    ["btn-primary", "bg-primary-solid text-primary-content hover:bg-primary-solid-hover"],
+    ["btn-error", "bg-error-solid text-white hover:bg-error-solid-hover"],
+    ["btn-ghost", "bg-transparent hover:bg-hover"],
+    ["btn-outline", "border-base-300 bg-transparent hover:bg-hover"],
     ["btn-sm", "px-2.5 py-1.5 text-xs"],
     ["btn-xs", "px-2 py-1 text-[11px]"],
     // ---- card ----
@@ -60,19 +390,29 @@ const config: UserConfig = {
     // ---- badge ----
     ["badge", "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"],
     ["badge-sm", "px-2 py-0 text-[11px]"],
-    ["badge-success", "bg-emerald-100 text-emerald-700"],
-    ["badge-warning", "bg-amber-100 text-amber-700"],
-    ["badge-error", "bg-red-100 text-red-700"],
-    ["badge-neutral", "bg-slate-100 text-slate-600"],
-    ["badge-primary", "bg-blue-100 text-blue-700"],
+    ["badge-xs", "px-1.5 py-0 text-[10px]"],
+    ["badge-success", "bg-success-soft text-success-strong"],
+    ["badge-warning", "bg-warning-soft text-warning-strong"],
+    // 藍＝有新版可更新（平台規劃書 §5.1）：只加註，不覆蓋插槽狀態色。
+    ["badge-info", "bg-info-soft text-info-strong"],
+    ["badge-error", "bg-error-soft text-error-strong"],
+    ["badge-neutral", "bg-neutral-soft text-neutral-strong"],
+    ["badge-primary", "bg-primary-soft text-primary-strong"],
+    ["badge-outline", "border border-base-300 text-base-content/70"],
     ["badge-ghost", "bg-base-200 text-base-content/70"],
     // ---- table ----
     ["table", "w-full text-left text-sm"],
     // ---- alert ----
     ["alert", "flex items-start gap-2 rounded-lg px-4 py-3 text-sm"],
-    ["alert-error", "bg-red-50 text-red-700"],
-    ["alert-success", "bg-emerald-50 text-emerald-700"],
-    ["alert-warning", "bg-amber-50 text-amber-700"],
+    ["alert-error", "bg-error-bg text-error-strong"],
+    ["alert-success", "bg-success-bg text-success-strong"],
+    ["alert-warning", "bg-warning-bg text-warning-strong"],
+    ["alert-info", "bg-info-bg text-info-strong"],
+    // ---- link ----
+    // 顏色**不要**寫成 `link-primary`：UnoCSS 的 preset 有比對 `link-*` 的動態規則，
+    // 會把這個名字吃掉，shortcut 展開的結果完全不會出現在產出的 CSS 裡（實測
+    // `link-primary`、`link-strong` 都產不出規則，`link` 本身正常）。寫 `link text-primary`。
+    ["link", "cursor-pointer underline-offset-2 hover:underline"],
     // ---- form controls ----
     ["input", "w-full rounded-lg border border-base-300 bg-base-100 px-3 py-2 text-sm outline-none focus:border-primary"],
     ["input-bordered", ""],
@@ -95,26 +435,33 @@ const config: UserConfig = {
     ["progress-error", "accent-red-600"],
     ["label", "block"],
     ["label-text", "block text-xs font-medium text-base-content/70"],
+    // 只給大小與斷行，顏色留給呼叫端（`label-text-alt text-base-content/50`）：
+    // 兩邊都寫 `color` 的話，誰贏取決於產生順序，不是 class 的書寫順序。
+    ["label-text-alt", "block text-xs"],
     ["form-control", "block space-y-1"],
     // ---- shell（左側選單 / 右側對話） ----
     ["shell-sidebar", "fixed inset-y-0 left-0 z-50 w-60 overflow-y-auto border-r border-base-300 bg-base-100 p-3"],
-    ["shell-chat", "fixed inset-y-0 right-0 z-50 flex w-80 max-w-full flex-col border-l border-base-300 bg-base-100 shadow-xl"],
-    ["nav-link", "block rounded-lg px-3 py-2 text-sm font-medium text-base-content/70 hover:bg-base-200"],
-    ["nav-link-active", "block rounded-lg px-3 py-2 text-sm font-medium bg-primary text-primary-content"],
+    // 底色、陰影與磨砂效果在 `SHELL_CSS`（見那裡的理由），這裡只管尺寸與排版。
+    ["shell-chat", "fixed inset-y-0 right-0 z-50 flex w-80 max-w-full flex-col border-l border-base-300"],
+    ["nav-link", "block rounded-lg px-3 py-2 text-sm font-medium text-base-content/70 hover:bg-hover"],
+    ["nav-link-active", "block rounded-lg px-3 py-2 text-sm font-medium bg-primary-solid text-primary-content"],
   ],
   // Alpine 動態切換的 class 不在 HTML 字面中，需明確保留。
+  // （抽屜的開／關走 `SHELL_CSS` 的 `.is-open`；固定張開時的留白走 `.shell-main`，
+  // 　都不需要 pr-[22rem] 這類工具類 —— 那兩個 safelist 條目已經移除。）
   safelist: [
-    "translate-x-0",
-    "-translate-x-full",
-    "translate-x-full",
     "hidden",
     "block",
-    "pr-[22rem]",
-    "lg:pr-[22rem]",
   ],
   preflights: [
+    { getCSS: () => THEME_CSS },
     { getCSS: () => RESET_CSS },
     { getCSS: () => TABLE_CSS },
+    { getCSS: () => ROBOT_CSS },
+    { getCSS: () => RACK_CSS },
+    { getCSS: () => SKELETON_CSS },
+    { getCSS: () => DIALOG_CSS },
+    { getCSS: () => SHELL_CSS },
   ],
 };
 

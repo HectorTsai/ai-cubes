@@ -4,7 +4,1382 @@
 
 格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，版本號遵循 [SemVer](https://semver.org/lang/zh-TW/)。
 
+> **補記（2026-11-16）**：`[7.3]`–`[7.5]` 為事後補登的發布條目，依 git 歷史與規劃書版本回溯而成。`[7.3]` 對應 commit `6e0d866`（2026-11-15 19:42，當時規劃書為 v7.3）；`[7.4]` 與 `[7.5]` 於同一個 commit `24a0485`（2026-11-15 22:56，規劃書直接由 v7.3 跳到 v7.5）落地，因此兩者日期相同，內容依規劃書自身記載（Sprint 4 的「規格書」小節）拆分。
+
 ## [Unreleased]
+
+### 變更：清單類頁面把「清單」交給助手 —— 同一批資料餵畫面也餵 `facts`（v1.37）
+
+**背景**：v1.36 修好市集頁後確認，其他清單頁的 `pageModel` 一樣只有數字（「13 個版本」），
+問「有哪些 Cube 版本」「哪個插槽綁了什麼」助手答不出來。使用者指出的根本問題是：當初談的是
+**頁面的資料先成一份 JSON，畫面與助手都吃它**，實作卻只做到「助手吃一份另外手寫的摘要」。
+
+**做法**：新增 `src/views/page-facts.ts` 的 `listFacts(label, items)` ——
+輸入**畫面用的同一個陣列**，輸出 1～N 條事實：
+
+- 格式 `標籤（共 N 筆）：a、b、c。`；超過 299 字自動換成「（續）：」，因為單條硬上限是 300 字。
+- 299 而不是 300：留 1 個字給結尾的「。」（實測剛好 300 字再加句號會變 301，被 schema 判不合格）。
+- 單一項目本身超長就硬切到 300 字（結尾「…」）：整份 `pageModel` 被 schema 擋掉會讓 `/app/chat`
+  直接 400，助手連其他事實都看不到。
+
+**接上的頁面**（資料都直接來自畫面那一批）：
+
+| 頁面 | 事實新增內容 |
+| --- | --- |
+| `/admin/cubes` | 13 個版本 `cubeId@vX`，非 published 標狀態、正被綁定的標「（綁定中）」 |
+| `/admin/skills` | 每個 skill 的名稱、啟用／停用、來源（官方 vX／本機建立） |
+| `/admin/assistants` | 每個助手（狀態、來源、工具數）＋每一條頁面對應 `頁面 → 助手` |
+| `/admin/bindings` | 9 個插槽各自綁的 Cube 名稱與版本、是否異常、有沒有新版 |
+
+實測頁面資料字數：資源庫 801、Skills 423、Assistants 484、綁定 746（上限 2000）。
+
+**驗證**：`bun test` **471 pass / 0 fail**（40 檔，新增 `page-facts.test.ts` 8 條：分段／硬切／
+四頁都含清單且合 schema）；實機 `/admin/cubes` 問「資源庫有哪些 Cube 版本」→ 13 筆全部列出、
+含綁定狀態（821 prompt tokens）。**還沒接**：`/admin/users`（清單含 email，要先決定是否送進模型）、
+`/admin/audit`（detail 可能含識別碼）。
+
+### 修正：市集頁助手答不出「支援哪些資料庫」—— `pageModel` 缺的是清單本身（v1.36 / 平台 v8.5）
+
+**問題**（使用者截圖）：市集頁右側助手對「支援哪些資料庫」「只看到 mariadb 跟 SQLite」
+一律回「目前頁面資料中**沒有**提及…」。畫面上市集明明有 MariaDB 與 SQLite 兩張卡，
+但 `pageModel.facts` 只寫了「這一頁在做什麼、按鈕怎麼看」，**沒有任何條目名稱**。
+
+**原因**：v1.33 的 `pageModel` 只要求「摘要 ＋ 頁面重點」，市集頁把重點寫成操作說明
+（chip 怎麼用、其他版本在哪、分叉怎麼還原），清單被當成「畫面上看得到、不必寫」。
+助手只看得到 facts，因此答案永遠是「頁面資料沒提到」。
+
+**做法**：清單用畫面上的同一批變數產生，一起寫進 facts（12 條 / 1531 字，上限 2000）：
+
+1. 分類統計與各類條目名稱（`Slot 9（…）、AI 1（…）…`）——問「有哪些 X」直接答得出來。
+2. **Database 類逐筆寫說明**（id、版本、目前是綁定中／已下載／未下載，加上說明前 150 字），
+   並寫明 `db` 插槽只要求 `db.provider`、要當平台資料庫還要 `db.platform`（DDL＋交易），
+   以及「市集的 Database 就是這 2 筆，沒有 MongoDB／PostgreSQL，要用得自己開發」。
+3. 平台目前每個插槽綁的是哪一顆、哪一版（`db＝db.sqlite v1.4.0`）。
+4. 卡片按鈕的語意改成與實作一致（未下載／已下載未綁定／綁定中／已安裝）。
+
+**同時修掉的兩個畫面問題**（同一頁、同一份資料）：
+
+- **資源庫有版本 ≠ 安裝過**：`sys_cube_versions` 在建置時就有官方 Cube 的檔案，卡片卻因此
+  落到舊的 `installedRefs` 判定，MariaDB 從沒下載也顯示綠色「已安裝」。現在有帶 `cubeStates`
+  但查不到就給「下載並安裝」。
+- **`schedule-cube` 沒收錄在 `typeNames`／`MARKETPLACE_TYPE_ORDER`**：分類 chip 直接顯示原始
+  型別 `schedule-cube`，排序也掉到最後。補成 `Schedule`。
+
+**驗證**：`bun test` 463 pass；`bunx tsc --noEmit` 乾淨。實機（`.run/verify-page-model.ts`，
+真的模型端點）：
+
+| 問句 | 不帶頁面資料 | 帶頁面資料 |
+| --- | --- | --- |
+| 支援哪些資料庫 | 29 字固定婉拒（341 prompt tokens） | 列出 MariaDB／SQLite、狀態、`db.platform` 門檻、沒有 MongoDB（1253 prompt tokens） |
+| 支援 mongodb 嗎 | 29 字固定婉拒 | 「Database 分類沒有 MongoDB 官方條目；要用需自行開發符合 `db` 插槽契約的 Cube」 |
+
+另加 `.run/dump-page-model.ts`：只印某一頁的 `pageModel` 與字數、和 schema／kernel 上限比對，
+不呼叫模型（改完頁面資料先跑這支，不必每次都花 token）。
+
+### 變更：三類市集資源統一成「保留舊版 ＋ 明確更新入口」（v1.35 / 平台 v8.5）
+
+**問題**：市集三類資源的更新方式各走各的，管理員看到的行為對不起來：
+
+- Cube 下載只是多一筆版本，還要自己去綁定頁換；換版本等於建一個新 installation，
+  `config` 掉回預設、`sys_secrets` 不搬（AI 金鑰會掉），也沒有任何「有新版」提示。
+- 插槽定義是就地換，但市集一改回舊版就**直接拒絕**（不能降級）。
+- Skill / Assistant 就地換，但舊內容與舊版本都留不住；本機改過的內容只能「確認後被覆蓋」。
+- registry 每次重建都 `rm -rf data/marketplace`，只有目前版本；而執行期的舊 Cube 版本又會被
+  安全刪除／排程清理，等於「出事想裝回舊版」根本沒有退路。
+
+**做法**（決策：2026-11-23）
+
+1. **市集保留版本**：`scripts/build-cubes.ts` 把舊版留在 `data/marketplace/archive/`，重建不清掉；
+   `index.json` 新增 `versions`（新→舊，含目前版本；`file` 帶 `archive/` 前綴），
+   `version`／`file` 仍指目前版本（舊平台照舊可讀）。市場 Cube（`official.marketplace.local`，v1.4.0）
+   新增**選填** `fetchCubeVersion(id, version)`；`packages/shared` 的契約與 `MarketplaceCubeEntry`
+   同步加 `versions`，舊市集不實作只會「不能裝舊版」。
+2. **卡片版本清單**：條目有 `versions` 時卡片下方多「其他版本（N）」，可指定安裝；比目前舊的按鈕是
+   「降級安裝」並要求 `confirm=1`。`/admin/marketplace/:id/download` 開始真的讀 `version`；
+   降級沒確認會被服務層擋（`resource.downgrade_confirm`）。
+3. **Cube 更新＝就地換版本＋只改平台綁定**：新增 `services/marketplace-update.ts`。先驗新版本的
+   插槽契約、相依插槽與必填設定，過了才 `setInstallationVersion()`（同一個 installation，`config`
+   與金鑰留著）；失敗保留舊版並回報原因。工作區安裝**不代為更新**（只回報有幾個工作區在用），
+   `db` 插槽不自動換（要走資料庫插槽頁的搬移／重啟）。
+4. **插槽降級改為允許但確認**：`/admin/slots/update` 不再因市集較舊直接拒絕；改用同一張
+   `?force=<slot>` 確認卡（寫「從 vX 降級到 vY」）。`ai`／`db`／`auth` 不相容仍一律拒絕並提示先換 Cube。
+5. **Skill / Assistant 分叉**：本機改過內容（雜湊 ≠ `source_hash`）＝分叉，市集卡片標
+   「本機分支（分叉自 vX）」且**不再提供更新**（服務層丟 `resource.forked`，取消原本的
+   `confirmOverwrite` 授權）。資源頁新增「還原市集版」：`restoreResourceFromMarketplace()`
+   換回分叉當時的 `source_version`（市集沒那一版就退目前版本並標記 `exact:false`），
+   還原後雜湊重新對上即可再更新。本機建立的同名資源維持 `resource.local_conflict`。
+6. **官方市集保護**：`official.marketplace.local` 至少要留一個 `published` 版本；刪除與下架都被
+   `assertMarketplaceCoverage()` 擋（`marketplace.protected`）。`loadBundledMarketplace()` 改成
+   取版本最高、且檔案真的存在的已發佈版本（壞一版不會讓整個市集消失）。
+
+**測試**：`bun test` 458 pass（+17：版本下載、分叉與還原、Cube 就地換版／跳過不相容／不動工作區、
+官方市集保護、卡片與確認卡文案）。`bunx tsc --noEmit` 乾淨。`bun run build:cubes` 產出
+24 條目、25 個版本檔（archive 1，`official.marketplace.local@1.3.0.zip`）。
+
+### 新增：官方 Skill / Assistant 的來源版本與「管理員決定要不要升級」（v1.34 / 平台 v8.4）
+
+**問題**：`skill` / `assistant` 這兩張表原本沒有任何版本欄位（`packages/kernel/src/migrations.ts`），
+市集下載就是「同一個 slug 就地覆寫」。實際結果是兩邊都不對：
+
+- **不會升級**：官方資源只在 setup 完成時匯入一次（`bootstrapOfficialResources`，`routes/setup.ts`），
+  之後平台再發新版也不會進到既有安裝。上一輪的 `assistant.page-helper` 1.3.0 是手動腳本推的。
+- **沒有更新入口**：市集頁對 Skill / Assistant 的「已安裝」只看 `<kind>.<slug>`
+  （`views/admin.ts:marketplaceInstalledRef`），版本不同也照樣顯示「已安裝」，卡片上沒有更新按鈕。
+- **手動重下載會靜默覆寫**：`updateSkill` / `updateAssistant` 整筆寫回，連 `enabled` 都被 payload 的
+  `true` 蓋掉，管理員改過的內容與停用狀態一起消失，也沒有版本紀錄可回退。
+
+**做法**（migration 10）：
+
+1. `sys_skills` / `sys_assistants` 加 `source`（市集條目 id）、`source_version`、`source_hash`
+   （安裝當下的內容雜湊，不含 `enabled`）。
+2. Kernel 新增 `installSkill` / `installAssistant`：就地更新內容與來源，**不動 `enabled`**；
+   Assistant 的 `history` 沒帶時沿用現值、頁面對應完全不碰。`stampSkillSource` /
+   `stampAssistantSource` 只補標記不動內容（舊資料回收用）。
+3. 開機 `adoptLegacyOfficialResources()`：只有存在 `source IS NULL` 的列才去打市集。內容跟市集條目
+   一模一樣→補版本＋雜湊；不一樣→只補 `source`、版本留 NULL（畫面寫「版本未記錄」），不假裝知道版本。
+4. `/admin/marketplace` 卡片：Skill / Assistant 顯示「已安裝 vX」、市集較新給「更新」、較舊寫
+   「市集較舊」不降級；本機改過標「本機已修改」，更新按鈕變「更新（覆蓋本機修改）」並帶 `confirm=1`。
+   服務層（`downloadMarketplaceEntry`）沒收到授權就丟 `resource.local_modified` /
+   `resource.local_conflict`，直接 POST 也擋得住。下載後提示與稽核都記「舊版本 → 新版本」。
+5. `/admin/skills`、`/admin/assistants` 列表加「來源／版本」欄：官方版本、本機已修改、有新版（連回市集）。
+
+**測試**：`bun test` 441 pass（+28：kernel 安裝/回收、市集服務的版本與覆蓋守門、卡片與列表文案）。
+`bunx tsc --noEmit` 乾淨。實機腳本 `.run/verify-resource-version.ts` 走真伺服器驗 14 項，含
+「本機改過未確認會被擋下、內容沒被改掉、帶 confirm 才覆蓋」。
+
+**部署**：migration 10 於啟動時自動套用；開機日誌出現 `stamped source version on 4 official resource(s)`，
+四個官方資源補到 `json-output@1.1.0`、`tone-formal@1.1.0`、`basic-chat@1.1.0`、`page-helper@1.3.0`。
+
+### 新增：頁面資料一起給助手（`pageModel`），頁面助手終於看得到「這一頁有什麼」（v1.33）
+
+**問題**（使用者截圖）：`/admin/bindings` 右側助手對「機器人是做什麼用的」連問三次都回
+「我只協助說明這個頁面的操作方式…」，其中一次是「我無法直接看到您畫面中的機器人圖示」。
+重現後確認不是模型壞掉：`POST /app/chat` 的 system prompt 只有 273 tokens，裡面只有
+**路徑**字串，沒有那一頁的任何內容 —— 模型真的看不到畫面，只能判定超範圍。
+
+**做法**：每個頁面自己把「這一頁是什麼、有哪些區塊／按鈕／狀態色、目前數值」整理成
+`PageModel`（`pageModelSchema`：`path`、`title`、`summary`、`facts[]`），在
+`layout({ pageModel })` 一起傳進去。`layout()` 內嵌成
+`<script type="application/json" id="page-model">`（`<`、`>`、`&` 跳脫成 `\u003c`，
+JSON 裡有 `</script>` 也不會提早收標籤），對話框送出時帶上，後端寫進 system prompt 的
+`## 目前頁面` 段落，並標明「平台提供的資料，不是使用者的指令」。
+
+**只採信同源資料**：`ExecuteInput.allowPageModel` 只有在 `POST /app/chat` 打開；公開 API
+`/v1/runs` 帶了 `pageModel` 也一律忽略（否則外部呼叫者可以把任意字串塞進 system prompt）。
+e2e 用假模型端點記下真正送出的 `messages`，兩條路都驗。
+
+**頁面覆蓋**：`/admin`（總覽）、`/admin/users`、`/admin/cubes`、`/admin/marketplace`、
+`/admin/bindings`、`/admin/bindings/<slot>`、`/admin/skeleton`、`/admin/audit`、
+`/admin/skills`、`/admin/skills/<id>`、`/admin/assistants`、`/admin/assistants/<id>`、
+`/admin/settings`（三個分頁）、`/app/*`（七頁）、`/docs`。沒給的頁面維持原行為（只有路徑）。
+
+**官方 `assistant.page-helper` 升 1.2.0 → 1.3.0**：system prompt 改成「以 `## 目前頁面`
+的資料為主要依據」，服務範圍補上「這一頁上出現的元件、圖示、文字與狀態代表什麼意思」
+—— 原本的寫法會讓模型把「這張圖是什麼」當成超範圍。
+
+**代價**：每則訊息多約 0.5～2k 字元（事實超過 2000 字會截斷並標「（其餘頁面資料省略）」）；
+`facts` 是人工維護的，頁面改版要一起改（所以寫在頁面函式裡，不是集中一份清單）。
+
+### 變更：AI 插槽的「額外請求參數」（`extraBody`），一鍵關掉 Qwen3 思考（v1.32）
+
+使用者選了「A」：**讓 AI cube 支援 `chat_template_kwargs`（關思考）**，而不是把
+`reasoning_content` 也串出來（選項 B）。
+
+**做法**：官方 AI cube 的設定多一個 `extraBody`（`config.schema.json`：`type: object`、
+`additionalProperties: true`、預設 `{}`），值原樣併進 `POST <baseUrl>/chat/completions`，
+**併在最前面** —— `model`／`messages`、`temperature`／`max_tokens`／`stream`／
+`stream_options` 由平台在後面蓋回（被蓋掉就是整條執行路徑壞掉，而且它們在設定頁都有
+正式欄位）。`probeAiEndpoint()` 用同一個順序，不然「測試設定」測的跟跑的不是同一件事。
+
+**畫面**：`/admin/bindings/ai?tab=config` 在取樣參數下面多一格
+`textarea[name="extraBody"]` ＋「填入『關閉 Qwen3 思考』」。存檔驗證在
+`services/ai-extra.ts:parseExtraBody()`：空白＝`{}`；不是 JSON 物件或含保留字
+（`model`／`messages`／`stream`／`stream_options`／`temperature`／`max_tokens`）
+→ **整份不寫**、錯誤畫在表單上方、**原文留在那一格**（保留字必須擋而不是默默蓋掉：
+寫了不會生效卻存得進去，比存不進去更難查）。
+
+**cube 升版 1.2.0 → 1.3.0**（只新增一個 schema 欄位，`capabilities` 不變），
+走 `/admin/bindings/update`：設定與金鑰沿用（`applySlotUpdates`），只多一個 `extraBody`。
+
+**實測（真的 `/app/chat`，`.run/verify-chat-ttft.ts`，同一頁、同一句「用一句話說明什麼是 Docker」）**：
+
+| 情境 | 第一個 `message.delta` | 完成 | completion tokens |
+| --- | --- | --- | --- |
+| `extraBody` 清空（模型預設思考） | **12 944 ms** | 13 574 ms | 787（大半是看不見的思考） |
+| `extraBody` = 關思考（第一次） | **377 ms** | 1 028 ms | 37 |
+| `extraBody` = 關思考（還原後再測） | **122 ms** | 902 ms | 45 |
+
+三組的回答內容都在（「Docker 是一個讓開發者能將應用程式…打包成容器」），差別在
+思考模式多花約 13 秒、多燒約 740 個 completion token 換一段**使用者看不到**的推理。
+
+**驗證**：`bunx tsc --noEmit` 乾淨；`bun test` **406 pass / 0 fail**（35 檔，+15 條）；
+`bun run build:cubes` 重建 registry（24 條目，AI cube 1.3.0）；服務重啟後
+`seedOfficialCubes` 匯入 1.3.0、`POST /admin/bindings/update` 換綁（1.2.0 → 1.3.0，
+`baseUrl`／`model` 與金鑰都還在）；`.run/verify-ai-extra-body.ts` 五項全過（畫面上有那一格、
+存過的 JSON 畫得出來、DB 存的是物件）；`graphify update`。
+
+### 變更：送出後顯示「正在思考」動畫（v1.31）
+
+使用者問：「送出後會先出現灰色空白，過好幾秒才會出現 AI 內容，是因為沒有實作 stream
+還是關掉 thinking？是不是該用 loading 動畫？」
+
+**串流是通的**，問題在模型端。查了整條路：AI cube 用 `stream: true` 打
+`/chat/completions`，只把 `delta.content` 當 `message.delta` 轉出去
+（`cubes/official/ai-openai-compatible/dist/index.js:65`）；gateway 與 internal API 都是
+SSE 直通（`routes/internal-api.ts`、`gateway/execute.ts`）；前端 `chatWidget.send()` 逐格
+append。全部都會即時更新。
+
+真正的延遲量測（`.run/probe-ttft.ts`，本機 `Qwen3.6-35B-A3B-GGUF` ＋ 4KB system prompt）：
+
+| 模式 | 第一段 delta | **第一段 content** | 總計 |
+| --- | --- | --- | --- |
+| 思考（現在的設定） | 1.0s（`reasoning_content`） | **9.4s** | 13.2s |
+| 關思考 `chat_template_kwargs.enable_thinking=false` | — | **0.1s** | 2.5s |
+
+也就是說：模型在思考階段只吐 `delta.reasoning_content`，AI cube 把它丟掉了，所以前端
+**連「有東西在跑」都看不到** —— 畫面就是送出時 push 的那個空字串氣泡（灰灰一塊）。
+使用者看到的「灰色空白」就是它。
+
+修正：
+
+- **氣泡內補 `.chat-typing`**：三個點輪播 ＋「正在思考…」，條件 `!message.content && busy`。
+  純 CSS `@keyframes`，不是圖檔／SVG（少一個請求、顏色走 `currentColor` 跟主題走），
+  `prefers-reduced-motion` 下停用動畫。
+- **空內容且不忙碌時整個氣泡收起來**（`x-show="message.content || busy"`）。刻意不用
+  `hidden` 工具類：寫在字串拼接裡的 class 不會被 UnoCSS 掃到，`.hidden{display:none}`
+  產生不出來（這次實測確認過，改回 `x-show`）。
+- **串流結束仍沒收到任何字**（例如 token 全花在思考上）→ 補一句
+  「（沒有收到內容，請再試一次）」，不留一個看得到卻沒有內容的空氣泡。
+- 管理頁「試聊」同一套。
+
+**當時待決策（已決）**：要不要讓 AI cube 支援 `chat_template_kwargs` 或顯示思考內容。
+前者首字從 9s 降到 0.1s，但答案品質可能下降；後者要動 cube 的設定 schema（當時
+`additionalProperties: false`）並升版本。使用者選了前者 —— 見上面 v1.32 條目。
+
+**驗證**：`bunx tsc --noEmit` 乾淨；`bun test` **391 pass / 0 fail**（34 檔，
+`shell-drawer.test.ts` +4 條）；`.run/verify-chat-drawer.ts` **26 項全過**（服務已重啟）；
+`graphify update` 1636 nodes。
+
+### 變更：對話輸入框佔滿面板寬、送出按鈕換到下一行（v1.30）
+
+原本輸入區是一個 `flex items-end` 列：輸入框 `flex-1` ＋ 右邊一欄「送出／停止」。在 `w-80`
+（20rem）的抽屜裡扣掉內距只剩 18.5rem，按鈕欄再吃掉約 4rem —— 輸入框實際只有 14rem 左右，
+打一句話就看到游標在中間換行。現在：
+
+- **輸入框自己一列**：`textarea … block h-20 w-full`。`w-full` 本來就是 `textarea` shortcut
+  的基底規則，加 `block` 是把它從 inline 行盒裡拿出來（否則下面會多一截基線間隙）。
+- **按鈕換到下一列靠右**：`mt-2 flex items-center justify-end gap-1`，順序改成「停止 → 送出」
+  （忙碌時「停止」出現在左邊，主要動作固定在原位，不會因為多一顆按鈕而跳位）。
+- 管理頁「試聊」（`inlineChatPanel`）的表單同步改成同一套，兩邊共用同一個 `chatWidget`，
+  外觀不要一邊一列、一邊並排。
+
+**驗證**：`bunx tsc --noEmit` 乾淨；`bun test` **387 pass / 0 fail**（34 檔，
+`views/shell-drawer.test.ts` 新增 3 條釘住「`block w-full` 取代 `flex-1`」、「按鈕列在
+`</textarea>` 之後」、「`textarea` 基底規則是 `width:100%`」）；`.run/verify-chat-drawer.ts`
+23 項全過（服務已重啟）。
+
+### 變更：右側對話面板固定張開（v1.29）
+
+右側面板以前是「預設收起、按了才開」：1280px 的大螢幕上一樣是空的，想看助手得先按一次
+「💬 對話」，而且開啟時用 `lg:pr-[22rem]` 推擠內容 —— 面板寬 `w-80`（20rem）卻留 22rem，
+還有一條縫。現在跟左側選單**同一套規則**：
+
+- **寬度夠就固定張開**：`@media (min-width:80rem)`（`xl`）讓 `.shell-chat` 的 `translate` 歸零，
+  內容區 `.shell-main{padding-right:20rem}` 讓出剛好等於面板寬的一欄。判斷**只看 CSS，
+  不看 `chatOpen`** —— Alpine 的狀態只負責浮動模式。
+- **更窄才變浮動抽屜**：< 80rem 沿用「💬 對話」＋ `.is-open` 滑入，並補上跟左選單一樣的
+  半透明遮罩（點一下就關）。
+- **固定張開時收起兩顆按鈕**：「💬 對話」（`shell-chat-toggle`）與面板的 ✕（`shell-chat-close`）
+  由 `body .shell-chat-toggle,body .shell-chat-close{display:none}` 隱藏。面板被 media query
+  鎖在張開狀態，那兩顆按了不會有反應。`body` 前綴是刻意的：`.btn` 的 `display:inline-flex`
+  在 utilities 層（0-1-0），同特異性的 preflight 排在它前面會被蓋掉，`0-1-1` 才跟產出順序無關。
+- **為什麼是 `xl` 不是 `lg`**：1024px 上左 15rem ＋ 右 20rem 只剩 464px 給內容，表格會擠成一團；
+  1280px 剛好還有 720px。
+- **`.shell-main` 只在真的有面板時才掛上**：未登入與 `system` 帳號不掛，否則右邊會多一條
+  20rem 空白。
+- safelist 移除 `pr-[22rem]`／`lg:pr-[22rem]`（已無用途）。
+
+**驗證**：`bunx tsc --noEmit` 乾淨；`bun test` **384 pass / 0 fail**（34 檔，`views/shell-drawer.test.ts`
+新增 5 條釘住「xl 固定張開 ＋ 20rem 留白 ＋ 兩顆按鈕收起 ＋ 遮罩 ＋ 舊寫法不再出現」）；
+真服務 `.run/verify-chat-drawer.ts` 21 項全過（服務已重啟）。
+
+### 變更：右側對話抽屜改成霧面玻璃（v1.28）
+
+抽屜本來是 shortcut 上的 `bg-base-100`（純白／`#131922`）＋ `shadow-xl`：一片不透光的
+板子貼在內容上，深色模式看起來像一塊硬紙板。改成**半透明底 ＋ 背景模糊**，頁面的東西
+淡淡透過來。
+
+- **底色換成變數**：`--c-shell-bg`（淺色 `rgb(255 255 255 / .78)`、深色 `rgb(26 34 47 / .82)`）
+  與 `--c-shell-shadow`，寫在 `THEME_CSS` 的 `:root`／`.dark`；面板規則在 `SHELL_CSS`
+  （`backdrop-filter:blur(16px) saturate(1.15)`，含 `-webkit-`）。**深色那組刻意比 `base-100`
+  亮**：半透明如果混到比面板更暗的頁面底色，結果是「更暗」而不是「更淡」。
+- **不再從 shortcut 給底色**：`shell-chat` 的 shortcut 移除 `bg-base-100 shadow-xl`，只留尺寸與
+  排版。原因跟先前 `translate-x` 的坑同一類 —— 工具類與 preflight 同特異性（0-1-0），誰贏看
+  產出順序，會出現「改了沒效果」。
+- **氣泡與輸入框不再用固體底色**：招呼語與助手訊息改走 `.shell-chat .chat-bubble`、
+  輸入框走 `.shell-chat .textarea`，都是 `color-mix(in srgb,var(--c-base-content) 6%,transparent)`
+  ——深色模式的 `base-200` 就是頁面底色（`#0b0f14`），畫在面板上是兩塊黑洞。
+- **自己的訊息也改成半透明**：`.chat-bubble-self` 是 `primary` 的 16%
+  （`color-mix(in srgb,var(--c-primary) 16%,transparent)`）＋ `primary-strong` 的字，取代實心的
+  `bg-primary-solid text-primary-content`。實心 `#2563eb` 在霧面淺底上是一整塊深藍，跟旁邊 6%
+  的灰氣泡比起來重得不均勻；半透明讓面板底色透上來，淺色／深色都自己變淡，不必為每個主題
+  各挑一個藍。管理頁「試聊」面板共用同一個 class。
+- **降級**：`@supports not (backdrop-filter)` 時退回 `--c-base-100` 不透明底（半透明底上的字
+  會浮在頁面內容上）。招呼語文字由 `/60` 調成 `/70`，在更淡的底上仍看得清楚。
+
+**驗證**：`bunx tsc --noEmit` 乾淨；`bun test` **379 pass / 0 fail**（34 檔，新增
+`views/shell-drawer.test.ts` 3 條釘住「半透明底 ＋ 兩套主題變數 ＋ 降級規則 ＋ 自己訊息是半透明藍」）。
+真服務驗證 `.run/verify-chat-drawer.ts`（暫時 admin session，跑完刪除）：
+面板底色與 `backdrop-filter`、深淺兩組 `--c-shell-bg`、`@supports` 降級、氣泡與輸入框的
+6% 底色、自己訊息的 16% 半透明藍、面板內已無 `bg-base-200`／`bg-primary-solid`，15 項全過
+（服務已重啟）。
+
+### 變更：頁面對應只剩一條階層，`/` 就是預設（v1.27）
+
+「哪一頁用哪個助手」以前有三個來源：系統設定的 `assistant.default`、`*` 頁面對應、
+「第一個啟用的助手」。問「為什麼這頁是這個助手」時很難回答，而且設定頁與頁面對應表
+各能改一次預設。現在只剩一條：
+
+```
+頁面本身 → 上一層路徑 → … → /
+```
+
+`/admin/settings` → `/admin` → `/`。`/` 就是**預設**：所有沒被更精確對應罩住的頁面都用它。
+`/admin` 一條就能罩住整個後台。填得細就細、填得粗就粗。
+
+- **移除 `*` 鍵**：`normalizePageKey()` 把空字串與舊的 `*` 都收斂成 `/`，表單貼上舊值也
+  不會多一條死對應。`pageKeyCandidates()` 產生候選鏈（`packages/kernel/src/assistants.ts`）。
+- **移除系統設定的預設助手**（`assistant.default`）：`PLATFORM_SETTING_KEYS`／
+  `platformSettingsSchema`／`services/platform-settings.ts` 不再有這個欄位；系統設定的
+  「站台」分頁改成**唯讀顯示**「目前預設助手（頁面對應 `/`）」，附連結指到
+  `/admin/assistants`，沒設時給橘色警告。要改只有一個地方。
+- **對應到停用／已刪除的助手時繼續往上一層找**（以前是直接當成「這頁沒有助手」）：
+  一條壞掉的對應不該讓那一頁的對話整個消失。
+- **解析不到就拒絕**：`resolveAssistantForRun()` 回 null（連 `/` 都沒設）時，
+  `executeRun` 丟 `assistant.unresolved`（409）並寫 `run.assistant_rejected` 稽核。
+  以前會默默挑第一個啟用的助手，或（若也沒有）跑一場沒有 system prompt、跳過助手模態
+  與大小限制的對話 —— 那等於繞過「助手是唯一入口層」。
+- **Setup 會種 `/`**：`seedDefaultAssistant()` 建好 `basic-chat` 之後登記成 `/` 的對應
+  （已有 `/` 就不覆蓋），新安裝不必手動補。
+- **面板**：`/app/chat/context` 回 `assistant: null` 時鎖住輸入框並寫明原因
+  （「預設助手（頁面對應 `/`）還沒設定」），不是送出後才在對話裡看到錯誤。
+- **`/admin/assistants`**：頁首與說明改成這條階層、表單預設值改 `/`、`/` 那一列標「預設」、
+  `/` 沒設時顯示警告（含後果）。
+- **migration 9**（`sys_meta.schema_version = 9`，SQLite／MariaDB 同一份）：
+  `*` 與 `/` 同時存在 → 刪 `*`；只剩 `*` → 改名 `/`；系統設定指定過預設助手而 `/` 還空著
+  → 把那位補成 `/`；最後刪掉 `assistant.default` 那筆設定。
+- **權衡**：不再有「自動挑一個」的保底。全新資料庫若沒跑 setup 種子，對話會明白拒絕，
+  而不是安靜地用某個助手回答 —— 這是刻意的，錯誤訊息直接指出缺哪一條設定。
+
+**驗證**：`bunx tsc --noEmit` 乾淨；`bun test` **376 pass / 0 fail**（34 檔）。
+新增：kernel 頁面鍵收斂與候選鏈 5 條、`views/admin-assistants.test.ts` 4 條、
+`executeRun` 的 `assistant.unresolved` 1 條；`platform-settings` 與 `admin-settings` 測試同步
+移除預設助手欄位。
+真服務驗證 `.run/verify-page-fallback.ts`（暫時 admin session，跑完刪除）：
+`/admin/settings` → `page-helper`（經 `/admin`）、`/app/usage` → `basic-chat`（經 `/`）、
+`/docs` → `basic-chat`、管理頁的「預設」標記與警告、系統設定的唯讀區塊，10 項全過。
+
+### 變更：對話面板做深、助手試聊、系統設定「站台」分頁（v1.26）
+
+三個頁面一起動：右側對話、Assistant 管理、系統設定。
+
+**對話面板（`views/layout.ts`）**
+
+- **助手身分先講清楚**：新增 `GET /app/chat/context?page=…`（可帶 `assistant=`）回
+  `{ assistant: { slug, name, description, history } }`。面板打開就打一次，畫助手名與第一句招呼，
+  不再一律寫「這個頁面的助手」；指定不存在的助手回 404，不默默替換。
+- **頁面座標寫進 system prompt**：`request.page` 變成 `## 目前頁面` 段落
+  （`buildAssistantSystemPrompt(assistant, { pageKey })`），並明說「不確定就說不確定，
+  不要編造選單名稱」。實測：「我現在在哪一頁？」回 `/admin/settings`，且主動說明看不到實際介面 ——
+  比先前編出「右上角設定 ⚙️」誠實。
+- **對話歷史由助手宣告，平台不存**（migration 第 8 條加 `sys_assistants.history_json`）：
+  `none`（預設，關掉即清空）或 `browser`（只寫使用者 `localStorage`，保留最近 `maxMessages` 則）。
+  官方 `assistant.page-helper` 升 **1.2.0** 宣告 `browser`（頁面助手常有連續追問）。
+  舊資料列讀成 `none`：預設不留比預設留安全。
+- **串流 UX**：Enter 送出、Shift+Enter 換行（**輸入法組字中不送出**）、串流中可「停止」
+  （AbortController）、有訊息時可「清除」（`browser` 模式一併刪本機存档）、錯誤直接寫進對話。
+  訊息改成 `whitespace-pre-wrap`，換行不再被吃掉。
+- 修一個響應式 bug：串流時直接改區域變數的 `answer.content` 不會觸發 Alpine 更新，
+  改成透過 `messages[index]` 改。
+
+**Assistant 管理**
+
+- **試聊預覽**：編輯頁多一塊對話面板，走 `POST /admin/assistants/:id/chat` →
+  **同一條 `executeRun`**（同一套就緒閘門、安全檢查、policy、稽核），只是助手是欽點的、
+  不經頁面對應。停用的助手拒絕試聊；沒有 Workspace 的帳號拒絕試聊。
+  面板與右側抽屜共用同一個 `chatWidget` 元件（`inlineChatPanel()`），不寫第二份串流邏輯。
+- 列表多一欄「對話歷史」，編輯頁多一個「對話歷史」fieldset（模式＋保留則數）。
+
+**系統設定（`/admin/settings`）**
+
+- **拆成三個分頁**（`?tab=site|storage|audit`，預設站台）：站台／磁碟（原本的容量與自動清理）／
+  稽核（原本的 purge 卡片）。純連結，不靠 Alpine 保存狀態。
+- **新增「站台」表單**（`POST /admin/settings/site`，寫 `sys_settings`）：站台名稱（頁籤標題、
+  左上品牌、頁尾）、開放註冊、全域預設助手、密碼最短長度；公開網址唯讀（來自
+  `AICUBES_PUBLIC_URL`，改設定只會多出第二個真相）。
+- **註冊開關真的生效**：關掉後 `/register` 明白說「不開放註冊」（403），登入頁不再顯示註冊連結。
+- **密碼政策真的生效**：註冊表單與 POST 都依設定檢查（下限 8 與 `registerSchema` 的契約一致，
+  政策只能更嚴）。
+- **全域預設助手**（`assistant.default`）：`resolveDefaultAssistant()` 先看設定 →
+  `*` 頁面對應 → 第一個啟用的助手。設定的助手停用或刪除時**往下退**，不讓對話打不開；
+  設定頁對這種狀態顯示橘色警告。
+- **站名立刻生效**：`savePlatformSettings()` 同步刷新記憶體快取（`layout()` 讀快取才不用
+  為了一個字串把每個 view 變成 async）。
+
+**驗證**
+
+- `bunx tsc --noEmit` 乾淨；`bun test` **366 pass / 0 fail**（32 檔）。
+  新增：kernel 助手歷史政策 3 條＋預設助手 1 條＋頁面座標 2 條、`services/platform-settings.test.ts` 3 條、
+  `views/chat.test.ts` 5 條（面板骨架與試聊元件）、`views/admin-settings.test.ts` 由 4 條擴到 7 條
+  （分頁與站台表單）。
+- 真頁面驗證：`.run/verify-chat-pages.ts`（暫時 admin session，跑完刪除）—— 設定頁三分頁、
+  助手編輯頁的試聊、`/app/chat/context` 的助手與歷史政策、不存在助手回 404，共 17 項全過。
+- `POST /app/chat`（`page=/admin/settings`）實測模型回覆正確說出目前頁面。
+
+### 修正：右側對話抽屜打不開（按「💬 對話」右邊只多一條空白）
+
+症狀：點「💬 對話」，右側內容區讓出了 `lg:pr-[22rem]` 的空白直欄，但抽屜本身沒滑進來 ——
+看起來像「抽屜是空的」。
+
+原因不是 Alpine、也不是助手的資料：`chatPanel()` 把 `translate-x-full` **寫死在 `class`** 上，
+再用 `:class="chatOpen ? 'translate-x-0' : 'translate-x-full'"` 加另一個。Alpine 的 `:class`
+只會「加」class、不會移除寫死的那個，於是 `translate-x-0` 與 `translate-x-full` 同時存在；
+誰贏取決於 UnoCSS 的**產出順序**（不是書寫順序），而實測 `.translate-x-full` 排在
+`.translate-x-0` 後面（同一份 CSS 內位置 31372 vs 31259），所以永遠是「關」的那個贏。
+左側選單在手機上也是同一個坑（`-translate-x-full` 永遠留著，漢堡鈕按了不會動）。
+
+- **抽屜開關改由 `SHELL_CSS`（`services/uno.ts` 新增 preflight）決定**：
+  `.shell-chat{translate:100% 0}` ＋ `.shell-chat.is-open{translate:0 0}`，`is-open` 多一個
+  class，特異性 0-2-0，跟 UnoCSS 怎麼排序無關都蓋得過 0-1-0 的基底規則；左側選單同樣處理，
+  桌面版（`min-width:64rem`）固定張開。markup 不再出現任何 `translate-x` 工具類。
+- `safelist` 拿掉 `translate-x-0`／`-translate-x-full`／`translate-x-full` 三筆（不再需要保留）。
+- 新增 `views/shell-drawer.test.ts`（3 條）把這個契約釘住：標籤內不得出現 translate 工具類、
+  `.is-open` 必須排在基底規則之後、桌面左選單由 media query 固定張開。
+- **驗證**：`bunx tsc --noEmit` 乾淨；`bun test` **369 pass / 0 fail**（33 檔）；
+  實際 HTTP 取回 `/admin/settings` 確認 `<aside class="shell-chat" :class="chatOpen ? 'is-open' : ''">`
+  與四條 CSS 規則都在。注意這類修正要**重啟進程**才生效。
+
+
+### 修正：系統設定的「自動清理」寫成已經在跑（v1.25）
+
+自動清理不是平台自己排的：它是 `schedule` 插槽的 `storage.cleanup` 工作觸發的
+（`schedule-engine.ts` 每分鐘問一次 source，沒綁定就問不到任何工作、直接 return）。
+卡片原本寫死「每日凌晨刪除…」，在沒綁 `schedule` 的機器上等於保證一件不會發生的事。
+
+- **卡片改成照排程狀態說話**：沒綁定 → 「目前沒有綁定 schedule 插槽，所以自動清理不會執行」
+  ＋指到 `/admin/bindings/schedule`；綁定後寫出 cube 時間表上的**實際時間**（例「每天 00:10」）；
+  時間表裡沒有 `storage.cleanup`、或那個工作 `enabled: false` 時也照實說「不會自動清理」。
+  時間表來自 cube 的 `describe().jobs`（`normalizeJobInfo()` 收斂形狀），不是平台硬編碼。
+- **稽核卡片的 purge 說明跟著修**：「每日凌晨平台只喊一次 purge」在沒綁排程時同樣不成立，
+  改成依狀態顯示（沒排程 → 「沒有每日 purge，只有這顆按鈕會真的清除」）。
+- **新增 `scheduleStatus(store)`**（`services/schedule-source.ts`）：回
+  `{ enabled, driver, cube, jobs }`，形狀照 `auditSinkStatus()`，設定頁與之後的健康度共用。
+- **文件**：`docs/規劃書.md` 升 v8.1，§1.1 與 §4.3 補上「每日凌晨由 `schedule` 插槽決定，
+  沒綁定就沒有週期性工作」這個前提。
+- **驗證**：`bunx tsc --noEmit` 乾淨、`bun test` 349 pass（新增
+  `views/admin-settings.test.ts` 4 條：未綁定／排了 00:10／停用／時間表沒這個工作）。
+
+### 變更：Docker 映像改用版本 tag（v1.24）
+
+- **`ai-cubes:latest` → `ai-cubes:${AICUBES_VERSION}`**：`docker-compose.yml` 的 `image` 改成
+  版本 tag（預設 `0.1.0`，由 `.env` 的 `AICUBES_VERSION` 決定）。目的是更新前先改版號、
+  舊映像留著就能回滾；一直用 `latest` 會覆蓋同一個 tag、沒有回滾點。
+- **新增 `.env.example`**（`.env` 進 `.gitignore`）：`AICUBES_VERSION`、`AICUBES_PUBLIC_URL`。
+- **新增 `docs/部署.md`**：建置、更新三步、回滾、cube 更新不用重建、資料與備份、注意事項。
+- **不做線上熱更新／市集自更新**：更新很少發生，而重建映像實測約 1 秒（依賴層快取，
+  `build:cubes` 0.3 秒），沒有必要引入熱重載（會重跑入口、多開排程 timer）或讓 zip 覆蓋
+  平台程式碼（等同遠端可改寫、且難回滾）。
+- **驗證**：`docker compose config` 帶出 `ai-cubes:0.1.0`；`docker compose build` 產出該 tag
+  並可啟動。
+
+### 變更：稽核插槽改為「預設不綁」，晶片寫出綁的是哪顆 Cube（v1.23）
+
+兩件事一起修，都是「畫面與行為對不上」：
+
+- **剛 setup 完不再自動綁稽核**：`audit` 是**擴充插槽**（`place: "rack"`），跟 `db` 不同 ——
+  資料庫沒有綁定平台跑不起來，稽核沒有綁定只是「現在不記錄」。原本開機時
+  `openAuditSink()` → `ensureAuditBinding()` 會憑空建一顆 `official.audit.jsonl` 綁上去，
+  於是剛部署完的機器人下方就亮著一張綠卡，看起來像「已經設定好了」。現在
+  `ensureAuditBinding()` **沒有綁定列就回 `null`**：只沿用管理員已綁好的簽證（含「內建 cube
+  換版時跟隨升級」與 `binding_mode = 'none'` 的尊重），不代綁。要稽核請到
+  `/admin/bindings/audit` 自己選一顆；解綁後也不會再被開機補回來。啟動日誌改成
+  `[audit] audit 插槽未綁定，本次稽核停用`。
+- **晶片寫出綁定中的 Cube**：`SlotStatus` 新增 `cubeName`（綁定版本的 `manifest.name`，例
+  「JSONL 稽核日誌」）。擴充排 chip 在狀態字下方多一行「綁定 <名稱>」（未綁定就不畫），
+  部位 tooltip／aria 與插槽頁的狀態句（「已就緒：綁定 <名稱>」）也一起寫出來 ——
+  只寫「已就緒」會被讀成「還沒綁任何東西」。
+- **驗證**：`bunx tsc --noEmit` 乾淨、`bun test` 345 pass；`.run/verify-audit-fresh.ts` 在正式
+  資料庫上模擬「剛部署」（刪掉綁定列）→ `ensureAuditBinding() = null`、卡片 `bound=false`／
+  `cubeName=null`、開機路徑沒有把列寫回來；還原既有綁定 → 回 `inst_8hg4vb8yzk`、
+  `cubeName = "JSONL 稽核日誌"`、sink `official.audit.jsonl@1.3.0`。
+  實機：綁定時 chip 出現「綁定 JSONL 稽核日誌」，解除後是灰色「未綁定」。
+
+### 新增：第八個核心插槽 `schedule`，排程不再是硬編碼（v1.22）
+
+**「每日清理未使用的 Cube 版本」與「稽核保留期」原本各自在 `index.ts` 裡
+`setTimeout(setHours(24,0,0,0))`** —— 時間與工作焊死在平台程式碼裡，違反「萬物皆 Cube」。
+v1.22 把它們抽成第八個核心插槽 `schedule`（官方 cube `official.schedule.basic`），
+排程目前只有兩筆工作，但**未來會越來越多**（定期安全排查、離峰時段的沙盒檢查、匯出、報表⋯⋯），
+所以 work 的表示法刻意做成可擴充的：
+
+- **`target` 一律是 `<slot>.<action>`**：`storage.cleanup`／`audit.purge` 是平台維護動作
+  （`services/schedule-jobs.ts` 的白名單，動資源庫與稽核，cube 沒有這種權限）；其餘一律交給
+  **插槽自己的 cube** —— 平台用 `services/slot-cube.ts` 載入那個插槽綁定的 cube、呼叫
+  `run(action, payload)`。**插槽只要匯出 `run()` 就能被排程叫用，加一種新工作不必改平台程式**，
+  只要在 `jobs` 多一筆（例：`{ "target": "security.scan", "at": "03:00" }`）。
+- **平台只留一個計時器**（`services/schedule-engine.ts`）：每 60 秒問一次
+  `activeScheduleSource()` 有沒有到期工作，並記住 `since`（上次問到的時間），同一個工作一天只跑一次。
+  它不認識任何工作，所以「幾點做什麼」不會再變成平台程式碼。
+- **cube 不持有計時器**：契約 `schedule.job@1.0` 只有 `due({ now, since })`／`describe()`／`close()`。
+  `since: null`（剛開機／剛綁定）時由 cube 的 `runOnStart` 決定補不補跑 —— 所以「一天重啟很多次」
+  的機器不會讓清理延後一整天（引擎在「剛接上來源」時會把 `since` 歸零）。
+- **設定在同一個地方**：`jobs`（陣列，每筆 `id`／`target`／`at`／`enabled`）與 `runOnStart` 都是
+  schedule-cube 的 `configSchema`，用平台內建的 JSON 編輯器（`x-widget: json-editor@1`）編輯，
+  存檔時由 `packages/cube-loader` 驗證；壞掉的項目由 cube 的 `normalizeJobs()` 丟掉，不影響其他工作。
+- **移除**：`services/audit-retention.ts` 的 `scheduleAuditRetention()`、`services/storage.ts` 的
+  `scheduleDailyCleanup()`，以及 `index.ts` 的兩行呼叫；`reloadPlatformSlot()` 多認 `schedule`。
+
+### 變更：核心插槽全部搬到機器人身上 —— 購物袋與鬧鐘（v1.22）
+
+「身上／擴充排」與「核心／可刪除」原本是兩條不一致的軸：`marketplace` 是 `core: true`，卻跟選配的
+`audit` 擠在擴充排，所以骨架頁晶片要特別寫一行「核心插槽 · 不可刪除」來補救。v1.22 讓兩條軸對齊：
+
+- **身上八個位子＝八個核心插槽**：頭（`ai`）、身體（`agent`）、左腳（`db`）、右腳（`store`）、
+  左上鑰匙（`auth`）、右上警章（`policy`）、**左腳旁購物袋（`marketplace`，新 `place: "bagLeft"`）**、
+  **右腳旁鬧鐘（`schedule`，新 `place: "clockRight"`）**。位置用 `SLOT_PLACES` 的新值，
+  marketplace 定義升到 1.2.0（`place` 從 `rack` 改成 `bagLeft`）。
+- **擴充排只剩選配插槽**（目前只有 `audit`）：`skeletonChip()` 仍保留「核心插槽 · 不可刪除」的
+  防禦分支（定義寫錯把 core 指到 rack 時不會畫出刪除鈕），但正常情況不會再出現。
+- **購物袋與鬧鐘照鑰匙的做法**：`views/robot.ts` 的 `BAG`／`CLOCK` 是純手繪 SVG（提把＋袋身、
+  鐘面＋兩顆鈴＋指針＋腳），畫在腳**之前**（重疊處被腳蓋住，看起來是掛在腳邊），顏色一律走
+  `currentColor`，所以綁定頁跟著狀態色、骨架頁自動整台藍。兩者都在 `DRAW_ORDER` 與 `UPDATE_MARK` 裡，
+  「有新版」的箭頭也畫得出來。
+- **眼睛＝全部核心插槽**（八個，含市集與排程）：原本眼睛只看身上六個，`marketplace` 在 rack 被排除，
+  於是出現「六個綠 + 市集未綁 → 綠眼睛 + 頁面寫『全部就緒』，但 `gateway/execute.ts` 用
+  `isPlatformReady()`（七個 core）擋下執行」。現在眼睛與 `isPlatformReady()` 看同一組插槽，
+  畫面與閘門不可能互相矛盾。市集壞掉下載不了套件、排程壞掉沒有週期性工作，它們在眼睛裡是對的。
+- **文案不再寫數字**：摘要改成「核心插槽全部就緒」「已綁定 8 / 8」（分母算出來的），
+  `robot.ts` 的 `desc`、`admin.ts` 的頁面說明、錯誤訊息 `platform.not_ready` 都改成「核心插槽」，
+  以後加第九個核心不必再掃一次文案。
+
+### 驗證：全新部署 + setup 八大插槽（v1.22）
+
+`7000` 的執行期資料全部清空（`system.db`、`platform.json`、`data/audit`、`data/cubes`、
+`jwt-public.pem`；保留 `master.key` 與 repo 內的 `data/marketplace`），重跑一次「剛部署」流程：
+
+1. 開機：`seeded 11 official cube(s)`（10 + `official.schedule.basic`）、
+   `installed 9 slot definition(s)`（八個核心 + `audit`）、audit 自動綁定。
+2. `POST /setup` → 到 `/admin/bindings`：`已綁定 1 / 8`（只有 `db` 是開機自動綁的）。
+3. 綁定 `auth`（靠「auth 未綁定時視為系統管理員」的後門）→ `POST /login` →
+   綁定 `ai`／`agent`／`policy`／`store`／`marketplace`／`schedule`，七個都回
+   `綁定完成，契約驗證通過`。最後 `已綁定 8 / 8`，`ai` 是「待設定 1」（缺端點與金鑰，正確）。
+4. 排程：綁定後下一輪 tick 出現 `[schedule] storage.cleanup → 沒有可清除的舊版本`、
+   `[schedule] audit.purge → 沒有過期紀錄`；重啟平台再跑一次也照樣補跑（`runOnStart`）。
+5. 骨架頁：`核心插槽 8 個 · 擴充插槽 1 個`，晶片狀態「定義已經是最新」，擴充排是
+   `稽核插槽` ＋ 加號「新增插槽」。
+6. `bun test` 339 pass、`bunx tsc --noEmit` 無錯。
+
+### 修正：晶片明明已經是最新，卻還寫「點一下更新定義」（v1.21）
+
+骨架頁（`/admin/skeleton`）的擴充晶片不分版本狀態，一律寫「點一下更新定義」—— 稽核插槽的定義
+早就是市集上的最新版，晶片卻還叫人更新，看的人只會以為有新版可裝，點下去才跳出「已經是最新」。
+
+- **原因**：晶片文案是寫死的（`slot.core ? "核心插槽 · 不可刪除" : "點一下更新定義"`），
+  頁面根本沒去比「已安裝的 `sys_slots.version`」與「市集來源條目的版本」。
+- **修法**：新增 `definitionUpdateState()`（`services/marketplace.ts`），把一個插槽的定義狀態分成
+  四種，晶片照狀態講話：`latest` →「定義已經是最新」、`available` →「有新定義 · 點一下更新」、
+  `downgrade` →「市集版本較舊」、`unknown`（沒市集／找不到來源條目）→ 維持「點一下更新定義」。
+- **同一支判斷給兩邊用**：`inspectDefinitionUpdate()`（按下去會怎樣）改成先呼叫 `definitionUpdateState()`，
+  晶片說「有新版」與「點下去會更新」就保證一致 —— 兩份判斷各寫一次遲早會漂移。
+- **市集只載入一次**：骨架頁為了畫狀態需要市集清單，改成先抓一份快照（`snapshotMarketplace()`），
+  晶片狀態與 `?force=` 的確認卡共用；不會變成「插槽數 × 一趟市集」。
+- **核心插槽的「不可刪除」沒有被吃掉**：狀態句換成版本狀態後，核心身分改用第二行小字
+  （`.rack-chip-core`，9px、更淡）說明。兩件事分開講：狀態會被更新改變，核心身分不會。
+- **部位（身上的插槽）的滑鼠提示也帶狀態**：`定義 v1.1.0（已最新）`／`（有新定義）`。
+- **測試**：`services/marketplace.test.ts`（新檔）釘住四種狀態的分類，`views/skeleton.test.ts`
+  新增六條：已最新的晶片不得出現「點一下更新定義」、有新版才說可以更新並寫出市集版本、
+  降級不跟、比不出來時維持原句、核心晶片兩句話都在、部位提示帶狀態。`bun test` 320 pass、`tsc` 無錯。
+
+### 修正：跳出視窗沒有置中（v1.20）
+
+「已經是最新」的跳出視窗（骨架頁的 `<dialog class="ui-dialog">`）原本黏在畫面**左上角**，不是中間。
+
+- **原因**：置中本來交給瀏覽器原生的 `<dialog>{margin:auto}`，但 `presetWind4()` 的 preflight
+  會給 `*, ::before, ::after, ::backdrop` 補上 `margin:0`（產生的 CSS 第 9 行就看得到），
+  `margin:auto` 被蓋掉，`inset` 又是 0，於是 modal 貼齊左上角。
+- **修法**：`.ui-dialog` 自己寫置中 —— `position:fixed;inset:0;margin:auto;height:fit-content`
+  （`services/uno.ts` 的 `DIALOG_CSS`）。`height:fit-content` 是必要的：四邊都 0 而高度 auto 會被
+  拉成滿版。另加 `max-height:calc(100vh - 2rem)`，小螢幕不會頂出畫面（卡片本身仍有 `max-height:80vh`）。
+- **測試**：`styling.test.ts` 新增「`.ui-dialog` 自己置中」一條：用真的 UnoCSS 產生器驗
+  `.ui-dialog` 那條規則含 `position:fixed`／`inset:0`／`margin:auto`／`height:fit-content`
+  —— 之後有人把 reset 換掉或手滑刪掉這幾行，測試會擋下來。`bun test` 309 pass、`tsc` 無錯。
+- **實測**：本機無瀏覽器，改看實際產生的 CSS —— `/login` 回應裡就是新規則
+  `.ui-dialog{position:fixed;inset:0;margin:auto;height:fit-content;...}`。7000 已重新啟動。
+
+### 變更：骨架頁的左右手照畫、只是不能點（v1.19，平台 v7.24）
+
+骨架檢視（`/admin/skeleton`）只回答「有哪些插槽定義、能不能更新或刪掉」，左右手不屬於任何插槽
+—— 它卻沿用了平台綁定頁的 `<a href="/admin/skills">`，點下去直接跳到 Skill／Assistant 管理頁。
+
+- **手照畫，但不包連結**：`RobotViewOptions` 的 `hands?: boolean` 改成 `handLink?: boolean`
+  （預設 `true`），`views/skeleton.ts` 的 `robotOptions()` 傳 `handLink: false`，`robotSVG()`
+  遇到 `handLeft`／`handRight` 時**仍然畫出那隻手**，只是回傳裸的 `<g class="part">`，不進
+  `<a>` —— 沒有 href、沒有 onclick、不進 Tab 順序、游標也不是手指，點下去什麼都不會發生。
+  手跟著整台轉藍（`.robot-skeleton .part{color:var(--c-info)}`），與六個插槽部位同一套顏色。
+- **為什麼不是把手省掉**：第一版（下面那條，已作廢）直接把兩隻手刪掉，結果機器人變成「斷手」，
+  看起來像壞掉而不是「不能點」。手是機器的形狀，不能點≠不存在。
+- **骨架頁下方的說明照舊不含左右手**：「左右手仍是 Skill 管理與 Assistant 管理的捷徑」整句不出現
+  （這一頁確實不提供入口），只留「整台是藍色的：骨架檢視沒有就緒／待設定／異常，顏色不代表狀態」；
+  `<desc>` 也不提左右手。手自己的 `<title>` 寫「（捷徑，這一頁不提供）」，滑過去看得出它只是裝飾。
+- **平台綁定頁完全不變**：左右手仍然是捷徑（左手 `/admin/skills`、右手 `/admin/assistants`、
+  固定綠色、不進眼睛），下方那段「左右手不是插槽，點下去直接進入…」的說明照留。
+  `services/slots.ts` 的 `ROBOT_LINKS`／`RobotLinkDef`／`linkDef()` 原封不動。
+- **驗證**：`bun test` 308 pass（`skeleton.test.ts` 的「左右手照畫但不包連結」一條：有
+  `part-handLeft`／`part-handRight`，但沒有兩頁管理頁的 href、也沒有包著手的 `part-link`；
+  `robot.test.ts` 的 `handLink: false` 一條同理，並保留原本「左右手是捷徑、連到兩頁」的斷言）、
+  `bunx tsc --noEmit` 無錯。
+- **實測**：隔離資料副本（7005，`/tmp/skcopy`，臨時 session 用完即刪，不動本機 `data/`）抓
+  `/admin/bindings` 與 `/admin/skeleton`：綁定頁 8 個 `part-link`（六個插槽 ＋ 兩隻手）、
+  兩頁管理頁的 href 都在；骨架頁 6 個 `part-link`、兩隻手都在（`part-hand` ×2）但沒包 `<a>`，
+  `/admin/skills`／`/admin/assistants` 的 href 為 0。另用 resvg 把兩種狀態畫成圖確認手都在。
+
+### 新增：骨架檢視 —— 插槽定義的更新與刪除（v1.17，平台 v7.22）
+
+平台綁定頁多一個頁籤「骨架」（`/admin/skeleton`）：同一台機器人、同一排擴充晶片，但整台
+（含眼睛）**一律藍色**，代表這一頁看的是插槽**定義**而不是綁定狀態。三個動作都在晶片／部位上：
+
+- **點部位或晶片＝更新那個插槽的定義**（`POST /admin/slots/update`）。版本相同就跳一個標題
+  「已經是最新」的視窗（原生 `<dialog>`，內文寫「目前是 vX，市集上沒有更新的版本」，一顆「知道了」）；
+  市集版本比已安裝的舊時不降級。完全不需要先點進插槽頁 —— 那裡管的是「綁哪顆 Cube」。
+- **更新會弄壞現有綁定時才問人**：新定義的 `capabilities` 用 `verifySlotCapability()` 打現有
+  Cube 的 `provides`，不合就導到 `?force=<slot>` 畫一張橘色確認卡（「現在綁的是哪顆、哪個能力
+  不合」），按下去才帶 `force=1` 解綁並套用新定義。**`ai`／`db`／`auth` 不給這條路**：這三個插槽
+  空了平台就沒有入口可以修，只回「請先換 Cube」（`DEFINITION_UNBIND_FORBIDDEN`）。
+- **刪除**：核心插槽的晶片沒有刪除鈕（並直接寫「核心插槽 · 不可刪除」），選配插槽多一顆
+  「刪除」，按下前用原生 `confirm()` 講明會直接解綁，POST 帶 `force=1` 清掉平台與工作區的綁定
+  再刪定義。不帶 `force` 時維持舊行為（有綁定就擋），插槽頁那顆按鈕不受影響。
+- **加號晶片**：擴充排最後固定一顆「＋ 新增插槽」連到 `/admin/marketplace?type=slot`
+  —— 定義只能由市集安裝，所以它是連結不是表單。外觀是淡藍細框 ＋ 留白面板 ＋ 淡藍底虛線加號框
+  （面板若寫 `transparent`，外框那整片 `--rack` 底色就會現形，變成深藍卡、加號整個看不到）。
+- **晶片不帶插槽的資料頁連結**：`extraLinks`（目前只有 `audit` → 稽核紀錄）留在機器人頁的 chip 裡；
+  骨架頁只看定義，所以 `SkeletonSlot` 不再有這個欄位，晶片上也就不會出現第二份入口。
+
+三個實作細節值得記著：
+
+- **零件座標沒有複製第二份**：`robotSVG(slots, options)` 新增 `svgClass`／`hrefOf`／`anchorAttrs`／
+  `withState`／`actionText`／`statusTextOf`／`title`／`desc`，預設值與原本完全一致。骨架頁傳
+  `withState: false` —— 不輸出 `data-state`／`data-eye`，否則「未綁定」會畫成虛線、看起來像壞了。
+- **先套用定義、再解綁**：順序反過來的話，中間那一刻 `sys_slots` 還是舊定義，`audit` 會立刻被
+  `ensureAuditBinding()` 用「合舊定義」的 Cube 補回來，看起來像解綁沒生效（第一版就是這樣寫的，
+  e2e 抓到）。
+- **補綁定要先驗能力**：`ensureAuditBinding()` 現在會拿插槽定義驗一次 `verifySlotCapability()`，
+  不合就停用稽核（回 `null`）而不是綁一顆「綁著卻不能用」的 Cube。定義更新把 `audit` 踢掉之後，
+  下一筆稽核不會再把它綁回不相容的版本。
+
+- **「已經是最新」用視窗，不是綠字**（v1.17 回饋後調整）：路由在版本相同時改導到
+  `?notice=<訊息>`，頁面畫一個 `<dialog class="ui-dialog">` 並在行內腳本裡 `showModal()`。
+  用原生 `<dialog>` 而不是自己刻遮罩：ESC 關得掉、焦點鎖在裡面、背景自動變暗、關閉後回到原本的
+  位置都由瀏覽器負責，CSS 只補 `::backdrop` 與卡片外觀（`services/uno.ts` 的 `DIALOG_CSS`）。
+  關掉後網址仍留著 `?notice=`（重新整理會再跳一次），跟站上其他 flash（`?ok=`／`?error=`）一致。
+  同一輪也把加號晶片改成淡藍細框 ＋ 留白面板（原本深藍底、藍色加號看不見），並拿掉骨架頁 chip
+  裡的 `extraLinks` 資料頁連結（那是機器人頁的事）。
+- **晶片的元素順序：刪除鈕在上、版本頁腳永遠貼底**（v1.17 回饋後修正）：版本頁腳原本寫在更新
+  按鈕（`button.rack-chip-btn`）**裡面**，它帶的 `margin-top:auto` 只把它推到自己那顆按鈕的底部，
+  於是後面的刪除表單疊到版本**下面**去了。現在版本頁腳是 `div.rack-chip-face` 的**最後一個**子元素、
+  刪除鈕插在它前面；兩者相鄰時共用一條細線（新增 `.rack-chip-actions + .rack-chip-version`
+  收掉版本自己的 `border-top`），不會出現兩條隔幾 px 的細線。
+- **驗證**：`bun test` 306 pass（新增 `views/skeleton.test.ts` 13 個，含「版本頁腳是最後一個子元素、刪除鈕在它上方」）、`bunx tsc --noEmit` 無錯。
+  e2e 走真的服務（隔離的資料副本，不動本機資料）：`ai` 更新→「已最新」、`audit` 1.1.0→1.2.0
+  就地更新且綁定保留、自製市集條目（`audit.entry ^2.0`）→ 確認卡 → `force=1` → 定義 2.0.0 且
+  綁定清空、`ai` 面對同樣的不相容→直接紅字拒絕、核心插槽刪除→拒絕、舊行為（不帶 `force` 刪除）
+  仍擋。本機沒有瀏覽器，另用 `/tmp/sk/render.ts`、`/tmp/sk/rack.ts` 把 SVG 與 chip 的顏色／版面
+  重畫成 PNG 確認（藍色機器人、藍色晶片、刪除鈕與加號晶片的位置）。
+
+
+### 樣式：擴充排 chip 滑過外框轉 `primary`（v1.16）
+
+機器人身上的部位滑過時線條轉藍（`ROBOT_CSS` 的 `.part-link:hover`），下方擴充排的 chip 滑過
+卻只上移 2px、框線還是狀態色 —— 同一個頁面上兩套回饋。原本寫的 `.rack-chip:hover` 底色是
+`background:var(--rack)`，跟預設值一樣，等於那條規則只剩位移。
+
+- **外框轉 `primary`**（`services/uno.ts` 的 `RACK_CSS`）：滑過整張 chip（面板或附屬連結都算）
+  外框換成 `--c-primary`，面板的狀態淡底不動 —— 框回答「這裡可以點」，狀態仍由面板與狀態字回答，
+  滑開就退回狀態色（`background` 本來就有 `.18s` 過場）。高度不變，還是只上移 2px。
+- **文件**：應用層規劃書 §4 的 chip 段補上這條行為；版本頭由 v1.15 校正為 v1.16（CHANGELOG 的
+  Unreleased 早就是 v1.16，內文先前漏改）。
+- **驗證**：`bun test`、`bunx tsc --noEmit`；因為本機沒有瀏覽器，另用 `/tmp/svgrender/rack-hover.ts`
+  照 `RACK_CSS` 的數值重畫「預設／滑過」四張 chip 對照圖，確認藍框在綠、橘底上都讀得出來。
+
+### 修正：AI 插槽「設定好了、也測試通過、也存了」卻永遠顯示待設定（v1.16）
+
+設定頁的操作順序是「貼金鑰 → 按測試設定 → 看它通過 → 按儲存設定」。問題就在中間那一步：
+**「測試設定」會把整頁重畫一次**，而金鑰欄平常一律是空的（已存的值不回顯，這是對的），重畫時
+沒人把剛才那一格放回去 —— 於是接著按「儲存設定」送出的 `apiKey` 是空的，存檔邏輯把「空」當成
+「不變更」，寫完端點與模型、跳過金鑰，然後回一句**「設定已儲存」**。`sys_secrets` 從頭到尾沒有
+任何一列，`slotStatuses()` 對 `ai` 的判定是「`baseUrl` 有值 ＋ `OPENAI_API_KEY` 存在」，所以插槽
+一直亮著「待設定」，而管理員看到的兩次回應都是成功。正式庫的稽核留下證據：連續兩次
+`ai.settings.probe` 成功（`result: "ok"`）之後緊接著 `binding.platform.settings` 的
+`detail.secretUpdated` 都是 `false`。同一個洞還有第二種踩法：`ai` 端點（本機 vLLM／Ollama 這類
+不驗金鑰的服務）測試會過，但 cube 的 manifest 把 `OPENAI_API_KEY` 標成 `required: true`，沒填
+金鑰就永遠是待設定 —— 這件事畫面上完全沒說。順帶修掉兩個同類的靜默遺失：schema 插槽
+（例：資料庫密碼）測試後同樣重畫、同樣不回頭填；存檔時多個金鑰**只寫第一個**，其餘默默丟掉。
+
+- **測試後回填金鑰**（`routes/admin.ts`、`views/admin.ts`）：`/admin/bindings/:slot/test` 重畫
+  表單時把這一輪剛貼上的值放回欄位（`ai` 走 `secretValue`，schema 插槽走 `values.secret_<key>`），
+  所以「測試 → 儲存」不必重打。已存的金鑰仍然永不回顯；帶金鑰的回應一律
+  `cache-control: no-store`。
+- **「存了，但還沒完成」講清楚**（`routes/admin.ts`、`views/layout.ts`）：`ai` 存完仍沒有金鑰時
+  不再回「設定已儲存」，改成橘色提醒（新的 `flashBlock({ warn })`）：「端點與模型已儲存，但還沒有
+  API Key：這個插槽會一直顯示待設定」。設定照樣寫入 —— 只缺金鑰不該把整份設定丟掉。
+- **多金鑰全存**（`routes/admin.ts`）：存檔改成把 `secrets` 整張表逐筆 `upsertInstallationSecret()`
+  （原本 `Object.entries(...)[0]` 只取第一筆），稽核的 `secretUpdated` 也跟著看整張表。
+- **測試**：新增 `routes/admin-settings.test.ts`（真的路由＋真的 store＋假的 OpenAI 端點）：測試後
+  表單仍帶著剛貼的金鑰、存檔真的寫進 `sys_secrets` 且解得回來、沒有金鑰時回 200 橘色提醒且設定
+  仍寫入。`views/admin-slot.test.ts` 補「金鑰欄回填（已存的不回顯）」「schema 金鑰欄回填」
+  「橘色提醒不與綠色成功同時出現」。A/B 驗過：把三處修正暫時關掉，這 3 條 route 測試會紅。
+  `bun test` **293 pass / 0 fail**、`bunx tsc --noEmit` 乾淨。
+- **文件**：應用層規劃書 §3 路由表（`/settings`、`/test`）與 §8 測試表補上這幾條規則。
+- **實機**：正式庫補上 `OPENAI_API_KEY` 後，`ai` 插槽由「待設定」轉「就緒」（需管理員重新貼一次
+  金鑰 —— 舊值從未存進資料庫，救不回來）。
+
+### 修正：「綁定即驗證」在 `db` 改綁這條路上被跳過，installation 永遠停在 `unverified`（v1.15）
+
+升上 `official.db.sqlite@1.4.0` 之後重新綁定，`sys_cube_installations` 裡被 `db` 綁定指著的
+`inst_j3n9hghzib` 狀態是 `unverified`、`verified_at` 是 `NULL`，而舊的 1.2.0 那列反而是 `active`。
+原因：`rebindPlatformDatabase()` 只檢查了新 db-cube 有沒有 `db.platform` 能力（「能不能當平台
+資料庫」），建好 installation、寫完綁定就直接寫指標要求重啟，**中間沒有跑契約驗證**，所以平台
+§4.3 的「驗證通過才把 installation 由 `unverified` 轉為 `active`」在這條路上不成立。當下畫面
+看不出來（插槽狀態只看版本是否 `published`），但契約對不上：以後誰加了「`db` 也必須 `active`」
+的檢查就會踩到。應用層文件原本甚至寫著「`db` 改綁由 `verifySlotCapability()` 擋下」，程式碼
+裡其實沒有那一段。
+
+- **改綁時驗契約**（`services/platform-db.ts`）：`rebindPlatformDatabase()` 在
+  `ensurePlatformInstallation()` 之後、`setBinding()` 之前呼叫 `verifyBoundInstallation()` ——
+  同一份 `verifyAgainstScope()` 契約（`apiVersion`、插槽要求的 API、`requires`／`requiresSlots`），
+  通過才轉 `active`。失敗回「契約驗證未通過，已保留原本的資料庫：…」，指標不寫、綁定不寫，
+  跟其他失敗一樣整份維持原狀。
+- **開機自癒**（`ensurePlatformDbBinding()`）：開機補 `db` 綁定時也驗一次，舊版留下的
+  `unverified` 那列於下一次開機自動轉 `active`，不必手改資料庫。驗證失敗只印警告、**不擋開機**
+  —— 沒有平台資料庫什麼都跑不起來，這裡只求狀態誠實，讓管理員在綁定頁看到真的狀態。
+- **測試**（`platform-db.test.ts`）：新增「開機補綁定時，把『綁定指著它、卻停在 unverified』的
+  那列轉成 active」，並在「換庫改綁」與「就地升級（`migrated=false`）」兩個既有測試補上
+  「綁定指著的 installation 是 `active` 且 `verified_at` 有值」。A/B 驗過：把兩處驗證暫時關掉，
+  這 3 個斷言會紅；開著全綠。`bun test` **287 pass / 0 fail**、`bunx tsc --noEmit` 乾淨。
+- **文件**（`apps/ai-cubes/docs/規劃書.md` §4）：改綁那一列補上「成功時 installation 轉 `active`」，
+  並修掉「不經過 `verifyAgainstScope`」那句 —— 現在改成由 `rebindPlatformDatabase()` 內部的
+  `verifyBoundInstallation()` 過同一份契約。平台規劃書不動（§4.3 本來就是這樣寫，是實作沒跟上）。
+- **實機驗證**（正式資料庫、7000）：改動落地的當下（`bun --hot` 重載）`inst_j3n9hghzib` 就自動
+  從 `unverified` 變 `active`；再冷啟動一次，`verified_at` 隨開機時間更新、日誌只有
+  `platform db: official.db.sqlite@1.4.0 (sqlite)` 沒有驗證警告、`GET /` 200、`/healthz` ok。
+
+### 變更：db 插槽的設定頁改走改綁流程（v7.21 / v1.14）
+
+上一輪修好「換版本」之後，還留了一個同類的坑：`db` 插槽的**設定頁**可以編輯 `path`，但存檔只寫
+`sys_cube_installations.config_json`，開機讀的 `data/platform.json` 一個字都沒動 —— 管理員看到
+「設定已儲存」，重啟後平台照樣開舊檔案。等於「改了沒生效」，而且沒有任何提示。
+
+- **存檔＝真的換庫**（`routes/admin.ts`）：`db` 插槽的 `/admin/bindings/db/settings` 不再直接
+  `UPDATE config_json`，改呼叫 `rebindPlatformDatabase()` —— 先確認新資料庫開得起來 → 搬資料並
+  逐表驗列數 → 才寫指標、寫綁定。任何一步失敗都整份維持原狀（舊檔案、舊資料、舊指標），
+  訊息開頭就是「未變更資料庫，原本的檔案與資料都保留：…」。
+- **訊息分清有沒有搬**：真的搬家回「已搬到新的資料庫（sqlite），資料已搬移完成。請重啟平台讓新的
+  資料庫生效。」；只是重新存同一個目標（或沒動到實體資料庫）回「設定已儲存（sqlite），資料庫
+  檔案沒有變動」，不會再用「資料已搬移」騙人。
+- **頁面顯示以指標為準**：`slotPageHtml()` 對 `db` 插槽的「目前設定」改讀 `platform.json`，不看
+  `installation.config`。那個 process 手上的 installation 副本還是舊的，照它畫表單會讓剛存好的
+  路徑看起來沒生效，管理員再存一次就把指標改回去了。
+- **UI**：設定表單上方多一段說明（「這個插槽決定平台資料放在哪個資料庫」＋ 會搬資料、會要求重啟），
+  按下去之前就知道代價（`views/admin.ts:dbSlotNote`）。
+- **測試**：`platform-db.test.ts` 新增「設定頁改 path＝換到另一個檔案：搬完資料、指標一起改指向」
+  （`migrated=true`、指標指向新檔、重開後讀到搬過去的資料）。`bun test` **286 pass / 0 fail**、
+  `bunx tsc --noEmit` 乾淨。
+- **實機驗證**（正式資料副本、7199）：設定頁表單確實在、`path` 預填 `…/data/system.db`；送出
+  `path=<新檔>` → 302「已搬到新的資料庫（sqlite）…請重啟平台」，`platform.json` 改指向新檔、
+  新檔 294KB、`sys_users` 1／`sys_bindings` 8／`sys_cube_installations` 8／`sys_assistants` 2／
+  `sys_sessions` 26 與舊庫一致、`sys_settings` 的 `moved-by-settings` 也搬過去了；重啟後
+  `platform db: official.db.sqlite@1.2.0 (sqlite)`、設定頁顯示新路徑、同一個路徑再存一次回
+  「資料庫檔案沒有變動」。指向 `/proc/…`（不能寫）→ 錯誤頁「未變更資料庫…ENOENT」，
+  `platform.json` 沒被動。
+- **順帶回答**：這裡說的「重啟平台」是 **7000 那個 aicubes**（`bun apps/ai-cubes/src/index.ts`），
+  不是 DSH（13080）。DSH 只是操作介面；`platform.json` 是哪個 process 在開機時讀的，就是那個要重啟。
+
+### 修正：db-cube 升版本被「設定缺少 path」擋下來（v7.20 / v1.13）
+
+把 `official.db.sqlite` 從 1.2.0 換到 1.4.0 時，綁定頁只回一句「未切換資料庫，原本的綁定與
+資料都保留：db-cube 設定缺少 path（本機資料庫檔案路徑）」——**升不上去，而且看不出為什麼**。
+
+根因有三層，都在 `rebindPlatformDatabase()` 那條路上：
+
+- **設定被丟掉**：手動改綁時，換版本就從新版本 manifest 的 `defaultConfig` 重新開始。1.4.0 的
+  `defaultConfig` 只有 `engine`，`path` 就這麼掉了 —— 是平台自己把 `data/system.db` 丟掉的，
+  不是管理員填錯。
+- **升版本被當成換庫**：`sameTarget` 連版本號都比，所以同一顆 cube 換版本一定會跑
+  `migratePlatformData()`，等於把同一份資料在兩個連線之間 DELETE 再 INSERT 一次。
+- **沒有 `path` 的退路**：只有「第一次開機」的 `defaultPointer()` 會填 `path`；指標一旦缺它，
+  連開機都停在同一個錯誤。
+
+修法：
+
+- **升級＝就地**：`sameTarget` 改看 `cubeId` ＋**解析後設定**（`stableStringify()` 排序比對），
+  同一個目標只跑新版本 migration 並改寫指標，不搬資料；`RebindResult` 多一個 `migrated`
+  旗標，綁定頁照實回「已升級到 …，資料庫檔案沒有變動」（不再說「資料已搬移完成」）。
+- **設定沿用**：`cubeId` 沒變時，呼叫端沒給的設定從 `platform.json` 補回來；換到另一顆 cube
+  （sqlite ↔ MariaDB）才從新版本預設值開始。
+- **`path` 由平台補**：cube 的設定 schema 宣告了 `path` 而設定裡沒有時填 `paths.systemDb`，
+  開機與改綁兩條路都套用；schema 沒有 `path` 欄位的（MariaDB 是 `additionalProperties: false`）
+  不會被硬塞。
+- **測試**：`platform-db.test.ts` 兩條 —— 自訂檔案位置的平台庫升版本（指標留 1.4.1、`path`
+  不變、`migrated=false`、沒有另外生出 `data/system.db`、資料仍讀得到）、指標缺 `path` 也能
+  開機並補上預設位置。`bun test` **285 pass / 0 fail**、`bunx tsc --noEmit` 乾淨。
+- **實機驗證**（正式資料的副本、7199）：1.2.0 → 1.4.0 走綁定頁 POST，回「已升級到
+  official.db.sqlite@1.4.0（sqlite），資料庫檔案沒有變動」；`platform.json` 指標升到 1.4.0、
+  `path` 未動，帳號／綁定列數不變，新 installation 的設定帶著正確 `path`；重啟後
+  `platform db: official.db.sqlite@1.4.0`、八個插槽照常「已就緒」。
+
+### 變更：插槽附屬頁面改成清單 `extraLinks`（v7.19 / v1.12）
+
+一個插槽原本只能有一個附屬頁面（`extraHref`／`extraLabel` 單值）。Cube 只會越來越複雜
+（匯出、報表、排程⋯⋯），所以**這一輪把契約改成陣列**，把「三四條連結」真的做出來：
+
+- **契約**：`SlotDefinition.extraHref`／`extraLabel` → `SlotDefinition.extraLinks:
+  [{ href, label }]`（`packages/shared/src/types.ts`；schema 上限 8 條）。`href` 只收
+  站內路徑（`/` 開頭），不開放外部網址。
+- **相容**：schema 仍接受舊的 `extraHref`／`extraLabel`（**必須成對**，只寫一半會被擋下）；
+  `installSlot()` 的 `normalize()` 把它併進 `extraLinks` 再寫回 `definition_json` ——
+  舊市集資源、v9 的舊資料列都不會掉連結，下游只看得到一種形狀。舊欄位不再寫回。
+- **DB**：migration v10 `ALTER TABLE sys_slots ADD COLUMN extra_links_json TEXT`（跟
+  `capabilities_json` 一樣是查詢用的鏡像，權威來源仍是 `definition_json`）。`extra_href`／
+  `extra_label` 保留不刪：SQLite 要到 3.35 才有 `DROP COLUMN`，而且「一份 DDL 同時跑得動
+  SQLite 與 MariaDB」是這個專案的硬規則；它們從此不再寫入（新資料是 NULL）。
+- **UI**：`extensionRack()` 照 `extraLinks` 的順序**一條一行往下疊**（單行、太長用省略號、
+  `title` 留全名），chip 的 `min-height` 跟著長高、版本頁腳永遠貼底；`adminSlotPage` 標題列
+  的按鈕改成幾條就幾顆。沒有附屬頁面時連 `.rack-chip-links` 的虛線分隔都不畫。
+- **資源**：`cubes/resources/official/slot.audit.json` 升到 **1.2.0**，改用
+  `extraLinks: [{ "href": "/admin/audit", "label": "稽核紀錄" }]`；`bun run build:cubes`
+  已重建 registry（`data/marketplace/`）。
+- **測試**：`packages/kernel/src/slots.test.ts`（多條原樣存讀、舊欄位併入、舊資料列、
+  只寫一半被擋、升版不殘留）；`robot.test.ts`（多條順序、沒有連結時不畫容器）；
+  `admin-slot.test.ts`（標題列按鈕幾條就幾顆）。`bun test` **283 pass / 0 fail**、
+  `bunx tsc --noEmit` 乾淨。
+
+### 變更：擴充排加小標與數量、插槽附屬連結搬進 chip（v7.18 / v1.11）
+
+- **小標 ＋ 數量**（`views/robot.ts:extensionRack`）：擴充排上方一行「擴充插槽」＋ 數量（mono 小標籤），
+  讀起來是一架子插槽，而不是幾張飄著的卡片；沒有擴充插槽時維持原本的虛線占位說明。
+- **附屬連結搬進 chip**：`audit` 的「稽核紀錄」原本在 chip 正下方，一個插槽帶三四條連結時會把整排往下拉長。
+  現在排在 chip **裡面**、狀態下方、版本頁腳上方；`.rack-chip-links` 是直的容器，一條連結剛好吃掉 chip
+  原本的空白（高度不變），多條才往下疊。
+- **結構**：`<a>` 不能包 `<a>`，chip 改成 `div.rack-chip` ＋ `a.rack-chip-main`（插槽頁）＋
+  `span.rack-chip-links > a.rack-chip-link`（插槽的資料頁）；`RACK_CSS` 的 `min-height:176px` 讓有連結的
+  chip 可以長高，focus 環改用 `:has(:focus-visible)`（兩條連結都吃得到）。
+- **測試**（`robot.test.ts`）：`稽核紀錄` 在 chip 內（`rack-chip-main` → `rack-chip-link` → `rack-chip-version`
+  的順序）、小標與數量跟著 rack 數量變動；`bun test` 273 pass、`bunx tsc --noEmit` 乾淨，`styling.test.ts`
+  確認新 class（含 `tracking-[0.18em]`、`py-px`）都有 CSS。
+
+### 變更：擴充排改成直立 chip（斜角、底色＝狀態、插槽圖示）（v7.17 / v1.10）
+
+平台綁定頁機器人下方的擴充插槽原本是橫的長方形卡片（狀態圓點 ＋ 中文名 ＋ 狀態字），
+一多就會變成一長條對不齊的清單。改成**直立 chip**：
+
+- **形狀**（`views/robot.ts:extensionRack`＋`services/uno.ts:RACK_CSS`）：132×176、上下長左右短，
+  右上與左下切 17px 斜角。斜角用 `clip-path` 真的切掉，不是畫兩條線假裝 —— 所以框線也是斜的：
+  外層 1.5px 當框、內層同一個斜角當面板（`border` 跟不上 `clip-path`，這是最少層數的解法）。
+- **底色＝狀態**（平台 §5.1）：面板是狀態色 22%→6% 的淡底、框是同色實線，綠／橘／紅／灰一眼看得出來，
+  所以**拿掉狀態圓點**：6px 的點要湊近才看得出來，整塊底色不用。
+- **插槽圖示**：走 `services/marketplace-icons.ts` 新增的 `slotIconName()`（與市集卡片同一份
+  「插槽 → 圖示」對照表，`db` → `database.png`），沒有第二份要維護。
+- **版本頁腳**：chip 底部一條細線 ＋ `v1.1.0`；沒綁定時那一行空著但位置固定，
+  同排 chip 的圖示才不會差一個行高。長錯誤訊息 `-webkit-line-clamp:2`，完整內容在 `title`。
+- **有新版**：改成 chip 左上角一顆藍色 ↑（跟機器人部位的角標同一套語言），狀態底色完全不動；
+  原本的「整張藍框＋`badge-info` 有新版」拿掉，改版後藍只出現在角標與頁首橫幅。
+- **audit 的「稽核紀錄」**：原本在卡片右側，改成 chip 正下方（chip 本身是 `<a>`，不能嵌套連結）；
+  v7.18 再搬進 chip 裡（狀態下方），見上一條。
+- **測試**（`robot.test.ts`）：擴充排那組改成驗 `data-state`（底色就是狀態）、真的沒有 `rounded-full`、
+  插槽圖示網址、未綁定的 chip 不寫版本、有新版帶 `rack-chip-pin` 且狀態仍是 `ok`；`bun test` 272 pass、
+  `bunx tsc --noEmit` 乾淨，`styling.test.ts` 確認每個新 class 都有產出 CSS。
+
+### 變更：有新版＝藍色（機器人部位角標、綁定頁、插槽頁、總覽）（v7.16 / v1.9）
+
+「有新版可用」原本只有文字敘述（黃框卡片、黃色標籤），要逐字讀才知道是哪個插槽。現在顏色本身就說明這件事：
+**藍（`info`）＝有新版可更新**。
+
+- **機器人部位**（`views/robot.ts:UPDATE_MARK`）：有更新的部位右上角多一顆藍色 ↑ 角標（位置寫死在零件外側），
+  部位本身的狀態色（綠／橘／紅）完全不動 —— 藍不是第五種狀態，而是「同一塊零件上的另一件事」。
+  刻意**不用**「整塊轉藍」或「藍色光暈」：部位填色只有 12% 不透明度，墊在後面的光會透出來把綠染成藍綠，
+  等於用「有新版」蓋掉「就緒」，眼睛的聚合也會跟著說謊（實際渲染比較過，光暈版會整顆頭變藍）。
+  摘要另加藍字「可更新 N」，圖例加一條「有新版可更新」，`<desc>` 與部位 tooltip 都寫出「有新版本 X（目前 Y）」，不靠顏色也讀得到。
+- **綁定頁**：頂部卡片 warning → `info`（藍框）；擴充排卡片 `border-warning` → `border-info` ＋ `badge-info`。
+- **插槽頁**：可一鍵更新的提示 `alert-warning` → `alert-info`；被 `blockedReason` 擋下的（`db`）維持橘色，
+  因為那是「要搬資料＋重啟，按了也不會成功」的注意事項，不是「可以更新」。
+- **總覽**：插槽清單的 `有新版` 標記 `badge-warning` → `badge-info`。
+- **樣式**（`services/uno.ts`）：新增 `info-soft`／`info-strong`／`info-bg` 三個語義 token（淺色與深色成對定義）
+  與 `badge-info`／`alert-info` shortcut；`ROBOT_CSS` 新增 `.update-mark-dot`／`.update-mark-arrow`（白圈＋白色 ↑）。
+- **測試**：`robot.test.ts` 新增「只有有更新的部位帶 `data-update`，狀態色照舊」「摘要出現可更新 N 且不影響就緒判定」
+  「沒有新版時沒有任何標記」，既有的擴充排測試改成驗藍框＋藍標籤；`bun test` 269 pass、`bunx tsc --noEmit` 乾淨。
+
+### 變更：資源庫「安全刪除舊版」＋綁定頁「有新版本」與一鍵更新（v7.14 / v1.7）
+
+兩個相鄰的需求一起做：版本會一直疊（每改一次 manifest／圖示就 +1 版），資源庫越長越難清；
+綁定中的 Cube 有新版時也沒人會發現，靠管理員自己逐頁比版本號。
+
+- **安全刪除**（`POST /admin/cubes/safe-delete`，`services/storage.ts:deleteUnusedOldVersions`）：
+  批次刪掉「**沒有任何綁定**（平台＋工作區）」**而且**「同一個 `cubeId` 已有更新的 **`published`** 版本」的舊版。
+  第二個條件是關鍵：最新版若正好被安全下架，把唯一能用的舊版刪掉會讓那個 Cube 一個可綁定的版本都不剩；
+  版本號不是 semver 時不算「有更新」，寧可不刪。逐筆沿用 `deleteVersion()`（交易內重查綁定，
+  installation／secrets／實體檔案一起清），單筆失敗只跳過；每筆寫 `cube.delete` 稽核。
+  畫面在資源庫底部，列出數量、可釋放空間與完整清單，按下去前跳確認框；沒有候選就整張卡收起來。
+- **有新版本要看得到**（`SlotStatus.update`）：`slotStatuses()` 為每個平台綁定找「同一 Cube、版本更新、
+  已發佈、而且這個插槽真的能用（型別／`capabilities`／`requiresSlots`）」的目標版本；最新的不合格就往下找。
+  顯示在 `/admin/bindings` 的 warning 卡片、插槽頁的綁定卡、`/admin` 總覽的插槽清單，擴充排卡片整張轉黃並標 `有新版`。
+- **一鍵更新**（`POST /admin/bindings/update`，`services/bootstrap.ts:applySlotUpdates`）：換版本＝換一顆
+  installation，所以**設定沿用**（新 `defaultConfig` ＋舊設定疊上去）**金鑰搬過去**（`listInstallationSecrets()`
+  → `upsertInstallationSecret()`，不搬就等於把 AI 插槽弄成「待設定」）；每個插槽先 `verifyAgainstScope()`，
+  失敗保留原綁定只回報原因；`allowInherit` 照舊帶過去。成功後 `reloadPlatformSlot()`＋`verifyBoundScope()`。
+  `db` 一律跳過（`blockedReason`：要搬資料＋重啟），只標顏色不給按鈕；手動改綁那條路仍不沿用設定（重新選一顆 ≠ 升級）。
+- **共用**：`packages/shared/src/semver.ts` 新增 `compareVersions()`（原本只有內部的 `compare`）；
+  `packages/kernel/src/cubes.ts` 新增 `listInstallationSecrets()`。`uno.ts` 補 `badge-xs` shortcut
+  （styling 測試會擋「寫了卻沒有 CSS」的 class）。
+- **實機驗證**（dev，7000）：資源庫當時有 9 個可安全刪除的舊版，實際刪掉 9 個、稽核 9 筆 `cube.delete`；
+  `agent` 插槽 1.1.0 → 1.2.0 一鍵更新成功（設定 `{"temperature":0.7}` 保留），`db` 回「要搬移平台資料並重啟」
+  且綁定不動。**踩到的坑**：驗證用副本伺服器時設了 `AICUBES_ROOT`，但 `data/platform.json` 裡的資料庫路徑是
+  **絕對路徑**，副本因此連到正式庫 —— 所以那次動作是真的打在 dev 資料上（也順便當成端到端驗證），
+  事後把 DB 已無引用的 10 份套件目錄／zip 清掉。要真正隔離，`platform.json` 的 `path` 也得改。
+- 測試：`storage.test.ts` +4、新增 `services/slot-update.test.ts`（6 條）、`views/admin-cubes.test.ts`（3 條）、
+  `views/robot.test.ts` +2、`views/admin-slot.test.ts` +3、`views/admin-bindings.test.ts`（4 條）、`semver.test.ts` +3 → **265 pass**、`tsc` 乾淨。
+  文件：平台 **v7.14**（§4.3 磁碟清理、新增 §4.8）、應用層 **v1.7**（§3.3 路由、§4.8、§8）。
+
+### 修正：每日清理／手動清理也收緊成「只刪舊版」（v7.15 / v1.8）
+
+上一筆把需求讀偏了：要清的是**未被綁定的「舊版」**，不是「所有未被綁定的版本」。「安全刪除」本來就是
+兩個條件都檢查（未綁定 ＋ 同一個 Cube 有更新的已發佈版本），但**每日背景清理**與**系統設定的「立即清理」**
+只檢查「未綁定 ＋ 安裝超過 30 天」，沒看有沒有更新版。後果是：某個 Cube 只有一個版本、恰好 30 天沒人綁定，
+它會被清掉，這個 Cube 從資源庫消失、要重新上傳才綁得到。這已經不是清舊版，是把唯一的版本也清了。
+
+- **判斷收斂成一份**（`services/storage.ts`）：抽出 `hasNewerPublished()`（同一個 `cubeId` 有更新且
+  `published` 的版本才算「舊版」）與 `cleanupCandidateVersions()`（逾齡 ＋ 舊版 ＋ 未綁定，三條件缺一不刪）；
+  `safeDeleteCandidates()` 與 `cleanupUnusedVersions()` 都改用它，兩邊的「該不該刪」不會再各寫一套。
+  新增 `cleanupCandidates()` 給畫面算「現在按下去會刪幾筆」。
+- **畫面**（`views/admin.ts`、`routes/admin.ts`）：`/admin/settings` 的按鈕與數量改用服務端算的 `cleanupReady`。
+  原本按鈕看的是「未綁定筆數」，只要有任何未綁定版本就能按，按下去可能刪 0 筆；文案也寫清楚三個條件，
+  並註明「每個 Cube 的最新版永遠不會被自動清理刪掉」。
+- **「安全刪除」邏輯不變**（本來就是舊版 ＋ 未綁定，且不看年齡），只是內部改用共用的判斷函式。
+- 測試：`storage.test.ts` 新增「唯一版本不被清掉（對照組照清）」、既有兩條清理測試補上「要有更新版」的前置
+  → **266 pass**、`tsc` 乾淨。文件：平台 **v7.15**（§1.1 磁碟清理機制、§4.3）、應用層 **v1.8**（§3.3、§8）。
+
+### 變更：兩顆品牌 Cube 改用官方圖形（MariaDB、SQLite）
+
+上一筆把圖示做成「每筆一張」之後，`db-mariadb` 與 `db-sqlite` 仍是自製的圓柱圖，管理員要靠顏色
+分辨資料庫。使用者點名「MariaDB 怎麼不用官方圖示」。改用官方圖形後仍看得出是同一套圖示，理由如下：
+
+- **官方標誌是單色黑，深色主題下會消失**：MariaDB 的品牌條款禁止改色、旋轉，也不提供單獨的符號版。
+  所以圖磚改成「淺色圓角底板（`#f2f3f5`、30/128）＋ 官方符號」，符號本身未改色、未變形、等比縮放；
+  MariaDB 那張只是把 `viewBox` 由 `0 0 921 231` 裁到 `0 0 206 231`（去掉文字部分，範圍用 alpha 掃描量）。
+- **SQLite**：官方只給帶文字的橫式標誌，且舊版是彩色方塊 ＋ 羽毛。改用 Simple Icons 的 CC0 繪製
+  （羽毛形狀與官方一致）填官方品牌色 `#003B57`，同樣放在淺色底板上。
+- **`ai-openai-compatible` 不改**：它接的是任何 OpenAI 相容端點，貼 OpenAI 的標誌會暗示綁定官方服務。
+- **授權與出處**：原始 SVG 放 `scripts/brand-icons/`（不隨套件散佈），`README.md` 寫來源、授權與再製步驟；
+  每個套件內加 `NOTICE` 說明商標歸屬與「僅供辨識、不代表背書」。Cube loader 會把 `NOTICE` 一起解壓進
+  套件目錄（`collectFiles` 打包整個目錄，`assertSafePath` 只擋跳脫路徑），所以安裝後也查得到。
+- **版本**：`official.db.mariadb` 1.6.0 → **1.7.0**、`official.db.sqlite` 1.3.0 → **1.4.0**（圖示變了就是
+  新版本，舊版不可變）；`bun run build:cubes` 重產 registry（22 個條目）。
+- **未動**：`db` 插槽仍綁 `official.db.sqlite@1.2.0`（換版要走搬資料流程）。
+
+驗證：registry 的 `icons/<id>.png` 與 zip 內的 `icon.png` 的 md5 都等於 `cubes/official/*/icon.png`；
+`/assets/marketplace-icons/official.db.mariadb.png` 實際回傳新檔（舊內容是 5 分鐘圖示快取的殘留，等它過期
+就換過來）。`bun test` 240 pass / 0 fail、`bunx tsc --noEmit` 乾淨。文件：平台規劃書 **v7.13**（§4.4、§8.1）、
+應用層規劃書 **v1.6**（§4.4 改寫＋更新示意圖 `docs/images/marketplace-item-icons.png`）。
+
+### 變更：每顆 Cube 帶自己的圖示（`icon`），市集與資源庫都畫它
+
+上一版把圖示做成「類型級」的：`db-cube` 一律畫 `database.png`。結果是 **MariaDB 與 SQLite 兩張卡片
+長得一模一樣**，管理員得讀文字才知道自己在裝哪一顆；使用者點名「每個 cube 本來就要可以帶自己的圖示」。
+
+- **manifest 新欄位 `icon`**（`packages/shared/src/schemas.ts`）：套件內的 PNG 相對路徑（官方公約
+  `icon.png`），只收 `.png`、不得跳脫套件。選填——第三方舊 Cube 照樣能裝，沒填就退回類型圖。
+- **安裝時驗證**（`packages/cube-loader/src/index.ts`）：宣告了卻沒帶是 `cube.missing_icon`；不是 PNG
+  （看檔頭不看副檔名）或超過 64KB 是 `cube.invalid_icon`。圖示跟著 zip 進 `data/cubes/<id>/<version>/`，
+  所以**安裝後**資源庫也畫得出來。
+- **市集契約加選填的 `fetchIcon(id)`**（`packages/shared/src/types.ts`、平台 §8.3）：圖示是二進位，
+  不塞進 `listCubes()` 的清單；舊市集沒實作就退回類型圖。`official.marketplace.local` 升 1.3.0 實作它，
+  registry 的 `index.json` 每筆多一個 `icon`（`icons/<id>.png`），由 `scripts/build-cubes.ts` 從
+  Cube 的 `icon` 與 `cubes/resources/official/icons/<資源 id>.png` 複製過來。
+- **新路由**：`/assets/marketplace-icons/<條目 id>.png`（自己的圖示 → 類型圖；條目已不在市集就 404）、
+  `/assets/cubes/<versionId>/icon`（從已安裝套件讀，版本不可變所以可快取）。
+  圖示快取 5 分鐘（`services/marketplace.ts`），重建 registry 不會被舊圖黏住。
+- **畫面**：市集卡片改用每筆條目的圖示；`/admin/cubes` 每列左側加 36×36 縮圖。原本的
+  `marketplaceSlotIcons`／`marketplaceTypeIcons` 對照表從畫面搬到 `services/marketplace-icons.ts`
+  （只剩「後備」用途），卡片不再需要知道對方是 Cube 還是插槽。
+- **22 個官方資源各自一張圖**（z-image 產生、128×128）：10 顆 Cube 放 `cubes/official/<名稱>/icon.png`
+  並在 `cube.json` 宣告（Cube 全部升一個 minor：`official.db.mariadb` 1.6.0、`official.marketplace.local`
+  1.3.0，其餘類推）；8 個插槽、2 個 Skill、2 個 Assistant 放 `cubes/resources/official/icons/<資源 id>.png`。
+  類型圖（`public/icons/*.png`）保留為後備。
+- **測試**：`cubes/naming.test.ts` 新增 3 條（每顆 Cube 都要有 `icon.png` 且 manifest 宣告它、每個資源都要有
+  對應的 `icons/<id>.png`、`icons/` 不能有多出來的圖）、`packages/cube-loader/src/icon.test.ts` 9 條
+  （schema 路徑規則、PNG/大小驗證）、`apps/ai-cubes/src/views/marketplace-icon.test.ts` 6 條（卡片用每筆
+  圖示、同類型 Cube 圖示不同、資源庫縮圖、後備圖示）；全套 **240 pass / 0 fail**，`bunx tsc --noEmit` 乾淨。
+  文件：平台規劃書 v7.12（§4.4 manifest `icon`、§8.3 契約與 registry 圖示、§9.2 錯誤碼）、
+  應用層規劃書 v1.5（§4.4 改寫）。
+
+### 變更：市集改為卡片牆（分類、分頁、圖示），類型標籤統一英文，補齊插槽／助手說明
+
+市集原本是一張大表格，22 個資源一次列完；插槽的類型標籤寫「插槽」、其他寫英文（`AI`、`Database`），
+同一排中英混雜；「說明」欄對插槽與助手永遠是 `—`（索引根本沒帶 `description`）。
+
+- **類型標籤一律英文**（`views/admin.ts:typeNames`）：`slot` 由「插槽」改為 `Slot`，和
+  `AI`／`Agent`／`Database`／`Store`／`Auth`／`Audit`／`Policy`／`Marketplace`／`Tool`／`Skill`／`Assistant` 一致
+  （平台規劃書 §2.1 補上這條規則）。
+- **卡片牆**：`/admin/marketplace` 改為三欄卡片（`sm:2`／`xl:3`），每張卡有圖示、中文主名＋英文副名、
+  一句說明、版本與動作（下載並安裝／更新／已安裝）。修正了長說明把表格撐開的問題。
+- **分類過濾**：`?type=<entry.type>`，chip 是純連結（`All` ＋ 目前真的有的類型＋數量），不做前端狀態；
+  沒有資源的分類會顯示空狀態，不是一片空白。
+- **分頁**：`?page=N`，一頁九張卡，沿用 `pager()`；篩選條件會帶進分頁連結，頁碼超界會夾回有效頁。
+- **排序**：插槽 → Cube（ai → agent → policy → db → store → auth → marketplace → audit → tool）→
+  Skill → Assistant，同類別再照中文主名排，跟分類 chip 的順序一致。
+- **圖示**：12 張 128×128 類型圖示（z-image 產生）放 `apps/ai-cubes/public/icons/`，新增
+  `/assets/icons/:file` 路由（檔名白名單 `[a-z0-9-]+\.png`、`cache-control: 86400`）；
+  插槽依 key 對應圖示（`db` → `database`），未知類型退回 `slot`。
+- **補齊說明**：`scripts/build-cubes.ts` 產生市集索引時帶入 `description`——Skill／Assistant 用
+  `payload.description`，插槽用插槽定義的 `hint`（沒有新增欄位、沒有升版）。卡片沒有說明時顯示
+  「這個資源還沒有提供說明。」。另外助手管理頁補上「說明」欄，新增助手表單也補了 `description`
+  欄位（原本只有編輯頁有，新建的助手說明永遠是空的）。
+- **測試**：`views/robot.test.ts` 新增 6 條（英文標籤、分類過濾、分頁、頁碼夾取、說明缺漏），全套 221 pass；
+  `bunx tsc --noEmit` 乾淨。文件：平台規劃書 v7.11、應用層規劃書 v1.4（新增 §4.4 市集頁）。
+
+### 變更：市集商品名稱統一（中文主名 ＋ 英文副名 `nameEn`）
+
+市集上的名字原本是四種寫法混在一起：`ReAct Agent Cube`、`OpenAI 相容 AI Cube`、`DB 稽核日誌`、
+`MariaDB db-cube` —— 中英夾雜，連英文自己都不一致（`Agent Cube`／`agent-cube`／`Agent-Cube`）。
+更嚴重的是插槽也叫 Cube：`AI Cube` 到底是「一顆 Cube」還是「一個插槽」，光看名字分不出來。
+這次把命名收成一條規則，並用測試釘住。
+
+- **命名規則**（平台規劃書 §2.1）：`name` 是**中文主名**（Cube 不夾 `Cube`、插槽一律以「插槽」結尾）；
+  `nameEn` 是**英文副名**（全小寫 kebab-case＋角色後綴：Cube `-cube`、插槽 `-slot`、Skill `-skill`、
+  Assistant `-assistant`）。畫面上永遠是中文主名在上一行、英文副名在下面一行小字；內部 id 退到 tooltip。
+- **新欄位 `nameEn`**（`packages/shared/src/schemas.ts`、`types.ts`）：`slotDefinitionSchema`、
+  `cubeManifestSchema`、`skillSchema`、`assistantSchema` 都加（選填，只驗 kebab-case 格式），
+  `MarketplaceCubeEntry` 也帶上；`scripts/build-cubes.ts` 寫進市集索引，`official.marketplace.local`
+  只做欄位搬運（沒有 `nameEn` 的舊 registry 照舊可用，畫面退回 id）。
+- **22 個官方資源改名**（改名即改版：Cube manifest 與插槽定義都不可就地覆寫，所以一起升版）：
+  - 插槽（`slot.*.json` v1.0.0 → v1.1.0）：`AI Cube`→**人工智慧插槽**／`ai-slot`、`Agent Cube`→**代理插槽**／`agent-slot`、
+    `Policy Cube`→**政策插槽**／`policy-slot`、`Database Cube`→**資料庫插槽**／`db-slot`、
+    `檔案 Store`→**儲存插槽**／`store-slot`、`App Auth Cube`→**驗證插槽**／`auth-slot`、
+    `Marketplace Cube`→**市集插槽**／`marketplace-slot`、`Audit Cube`→**稽核插槽**／`audit-slot`。
+  - Cube（`cube.json`）：`ReAct Agent Cube`→**ReAct 代理**／`react-agent-cube`、`OpenAI 相容 AI Cube`→
+    **OpenAI 相容模型**／`openai-compatible-ai-cube`、`DB 稽核日誌`→**資料庫稽核日誌**／`db-audit-log-cube`、
+    `MariaDB db-cube`→**MariaDB 資料庫**／`mariadb-db-cube`、`SQLite db-cube`→**SQLite 資料庫**／`sqlite-db-cube`、
+    `Local Platform Auth Cube`→**本機帳密驗證**／`local-auth-cube`、`Local Directory Marketplace Cube`→
+    **本機目錄市集**／`local-directory-marketplace-cube`、`Basic Guard Policy Cube`→**基礎防護政策**／
+    `basic-guard-policy-cube`、`Local Filesystem store-cube`→**本機檔案儲存**／`local-filesystem-store-cube`；
+    `JSONL 稽核日誌`／`jsonl-audit-log-cube` 只補 `nameEn`。版本一律 +1 minor。
+  - Skill／Assistant（v1.0.0 → v1.1.0）：`json-output-skill`、`tone-formal-skill`、`basic-chat-assistant`、`page-helper-assistant`。
+  - `config.schema.json` 的 `title` 跟著改成中文（例如「MariaDB 連線設定」）。
+- **UI 兩行顯示**（`views/admin.ts`、`views/developer.ts`、`views/robot.ts`、`views/layout.ts`）：
+  市集列表、Cube 資源庫、插槽頁頁首（`pageHeader()` 新增第四個參數 `nameEn`）、擴充排卡片、
+  工作區綁定卡片都補上英文副名；內部 id 移到 `title` tooltip。
+- **程式內文案改口**：錯誤訊息與提示不再叫「AI Cube」——`ai.secret_missing` 改成「人工智慧插槽尚未設定 API Key」、
+  執行閘門「尚未綁定人工智慧插槽」、「請先綁定資料庫插槽」；`official.audit.db` 的 `dist` 訊息改成
+  「請先到『平台綁定 → 資料庫插槽』綁好」。首頁文案同步（「內建 OpenAI 相容模型」、「政策插槽」）。
+- **測試**：新增 `cubes/naming.test.ts` 10 條（官方資源 schema 驗證、中文名含中文且不夾 Cube、插槽名以「插槽」結尾、
+  英文副名的角色後綴、中英文名都不得重複）；`tsconfig.json` 的 `include` 補上 `cubes`（排除 `cubes/official/*/dist`），
+  讓這支測試也進型別檢查；`robot.test.ts` 新增 4 條（市集／擴充排／插槽頁首的英文副名、
+  舊資源退回 id）。全庫 202 → **216 pass**，`tsc --noEmit` 乾淨。
+- 實機驗證：`bun run build:cubes` 重建 22 個條目；新版本匯入後把已綁定的 installation 換到新版（**保留 `config_json`**，
+  ai 的 `baseUrl`／`model`、db 的 `path`、audit 的 `dir` 都在），舊版與沒綁定的殘留 installation 一併清掉；
+  `platform.json` 指到 `official.db.sqlite@1.2.0`，開機日誌 `platform db: official.db.sqlite@1.2.0`、
+  `audit sink: official.audit.jsonl@1.2.0`；`/admin/marketplace`（`ai-slot`、`audit-slot`、`react-agent-cube`、
+  `db-audit-log-cube`、`json-output-skill` 都出現）、`/admin/cubes`、`/admin/bindings`、`/admin/bindings/db`、
+  `/app/bindings` 皆 200 且兩行名字正確。
+- 文件：平台規劃書 **v7.9 → v7.10**（新增 §2.1 命名規則與官方對照表、§4.1 定義形狀、§4.2 插槽表補名字）；
+  應用層 **v1.2 → v1.3**（新增 §4.3 名稱顯示，後續小節順移；路由表交叉引用跟著改）。
+
+### 變更：插槽定義搬進資料庫，改成市集資源（`sys_slots` ＋ `kind: "slot"`）
+
+上一版把「插槽要哪些 API」寫成程式碼常數（`SLOT_CAPABILITIES`）。那是錯的方向：插槽的
+API 需求會演進，寫死就等於「改一個 API 就要發一次平台版本」，而且改下去會讓既有綁定在
+下一次重驗時失敗。插槽應該跟 Cube 一樣是**有版本、可更新**的資源 —— 所以這次把它整組
+搬進資料庫，並讓市集負責發佈。
+
+- **新資料表 `sys_slots`**（`packages/kernel/src/migrations.ts`、`platform-tables.ts`）：一個插槽一列，存 `key`／`resource_id`／`cube_type`／`is_core`／`inheritable`／`place`／`capabilities_json`／`version`／`definition_json`。列進 `PLATFORM_TABLES`，換綁平台資料庫時跟著搬。
+- **新型別 `SlotDefinition`**（`packages/shared/src/types.ts`）：`key`／`name`／`hint`／`cubeType`／`core`／`inheritable`／`place`／`capabilities`／`optionalCapabilities`／`extraHref`／`sortOrder`。`SLOT_PLACES` 移到 shared。**刪掉** `CORE_SLOTS`、`CoreSlot`、`isCoreSlot`、`SLOT_CAPABILITIES`、`INHERITABLE_SLOTS`、`NON_INHERITABLE_SLOTS` —— 插槽不再是程式碼常數。
+- **新市集資源 `kind: "slot"`**（`services/marketplace.ts`、`scripts/build-cubes.ts`）：封套跟 skill／assistant 一樣（`schemaVersion`／`kind`／`id`／`version`／`payload`），下載後寫入 `sys_slots`。八個官方定義放在 `cubes/resources/official/slot.*.json`：七個核心插槽（`core: true`）＋ `audit`（選配）。`bun run build:cubes` 會把它們列進市集索引。
+- **kernel 儲存層**（`packages/kernel/src/slots.ts`）：`listSlots()`／`getSlot()`／`getSlotByCubeType()`／`isSlotInheritable()`／`installSlot()`／`removeSlot()`。安裝有三條保護：核心插槽**只能由官方市集定義**（resource id 以 `official.` 開頭）、核心插槽**不可降級／不可改 key 與 cubeType**、一個 resource id 只能提供一個插槽；同版本重複安裝是 no-op（開機補安裝可以重跑），升版就地更新。
+- **契約驗證改成查資料庫**（`packages/kernel/src/contract.ts`）：`verifySlotCapability(manifest, slot)` 接受插槽定義、`verifyContract(installation, providers, slot)`、`verifyAgainstScope()` 自己查 `getSlotByCubeType()`。能力列舉（providers）改成以**綁定列**為起點，不再依賴插槽定義 —— 插槽被移除時綁定還在，能力也還在，不能漏算。`missingRequiredSlots()` 改回 `{ slot, installed }[]`：插槽**沒安裝**（去市集下載）與**沒綁定**（去那一頁綁）要分開講。
+- **繼承規則跟著定義走**（`packages/kernel/src/cubes.ts`、`routes/console.ts`）：`setBinding()` / `resolveSlot()` 改查 `sys_slots.inheritable`，**查不到定義一律視為不可繼承**（繼承是特許）。`schemas.ts` 不再維護寫死的可繼承清單。
+- **API 版本寫成範圍**：官方插槽要求 `^1.0` 而不是 `1.0`。`1.0` 在 semver 是「剛好 1.0.0」，提供 `1.1` 的 Cube 會被判不相容；改成範圍之後「插槽補一個能力」不會把既有 Cube 打死。真的可有可無的能力放 `optionalCapabilities`（有就用、沒有也能綁）。
+- **開機與 setup**（`index.ts`、`routes/setup.ts`、`services/bootstrap.ts`）：新增 `ensureOfficialSlots()`。開機時 `sys_slots` 空才補（`onlyIfEmpty`，涵蓋第一次啟動與搬機器），setup 完成時無條件跑一次（冪等）。`isPlatformReady()` 改看 `is_core`，而且**一個插槽定義都沒有時一律不算就緒**（不能因為空集合全部通過就放行）。
+- **UI**：`services/slots.ts` 從常數表變成 DB 存取層；`SlotStatus` 帶上 `name`／`hint`／`cubeType`／`place`／`extraHref`，`views/robot.ts` 不再認識任何插槽 key（加插槽不必改平台程式）。`adminSlotPage` 收 `def`，插槽不存在時路由回 404 並說「請先從市集下載插槽定義」。市集頁支援 `kind: slot`（就地更新，舊版給「更新」鈕），下載後立刻 `verifyBoundScope()` 重驗並回報哪幾個綁定不合格。選配插槽的綁定頁多一顆「移除插槽」（核心插槽沒有；還有綁定時拒絕）。
+- **刪掉的重複清單**：`routes/admin.ts` 與 `routes/console.ts` 的 `SLOT_TYPES`、`views/developer.ts` 的 `slotNames`、`services/bootstrap.ts` 的 `PLATFORM_SLOTS`／`OPTIONAL_SLOTS`。插槽的名稱與型別只有一個來源 —— `sys_slots`。
+- 測試：新增 `packages/kernel/src/slots.test.ts` 15 條（安裝／升版／no-op／核心保護／衝突／移除／繼承／排序）；`contract.test.ts` 改成用 `installSlot()` 種插槽定義，並新增「`^1.0` 接受 1.1」「插槽沒安裝講『先安裝』」；`execute.test.ts` 改成從市集安裝插槽（跟正式流程同一條路）；`robot.test.ts`／`nav.test.ts`／`admin-slot.test.ts` 改吃 `SlotStatus`／`SlotDefinition` 替身。全庫 184 → **202 pass**，`tsc --noEmit` 乾淨。
+- 實機驗證：開機日誌 `installed 8 slot definition(s) from the marketplace`；`sys_slots` 八列、`core`／`inheritable`／`^1.0` 都正確，既有綁定全部保留；`/admin/bindings`（機器人六個部位＋擴充排 marketplace／audit）、`/admin/bindings/audit`（要求 `audit.entry@^1.0`、有「移除插槽」）、`/admin/marketplace`（八個插槽條目、全部「已安裝」、沒有「下載並安裝」）皆 HTTP 200。
+- 文件：平台規劃書 §2 名詞、§3 資料存放、**§4.1 重寫**（插槽是市集資源）、§4.2 核心插槽與繼承、§4.3–§4.7 重新編號、§6 就緒閘門、§7 setup、§8.1 官方資源；應用層 §3 路由表（`/admin/slots/:key/delete`、市集四種 kind）、§4 綁定頁、§6 setup、§7 入口。平台 v7.8 → **v7.9**。
+
+### 變更：插槽要有自己的 API 契約（`SLOT_CAPABILITIES`）：型別對、API 不對就綁不上
+
+插槽綁定原本只比對 cube type（`audit-cube` → `audit` 插槽）。型別對了就能綁，至於那顆 Cube 到底有沒有「寫稽核」的 API（`append`/`query`/…），要等執行期載入才由 `wrapCube()` 檢查 —— 也就是綁定成功、稽核卻停用。插槽應該先說清楚它要什麼 API。
+
+- **插槽要求清單**（`packages/shared/src/types.ts`）：新增 `SLOT_CAPABILITIES`（`slot → capability@version`）：`ai`→`ai.provider`、`agent`→`agent.runtime`、`db`→`db.provider`、`store`→`store.provider`、`auth`→`auth.provider`、`policy`→`policy.hook`、`marketplace`→`marketplace.registry`、`audit`→`audit.entry`。`db` 刻意只要求 `db.provider`：能不能當**平台資料庫**（`db.platform`）仍由改綁流程另外檢查，不混進插槽契約；沒有宣告的自訂插槽（`sandbox`…）只驗型別。
+- **kernel**（`packages/kernel/src/contract.ts`）：新增 `verifySlotCapability(manifest)`（回 `{ ok, reasons, missing }`，`missing` 給畫面短版），並內建進 `verifyContract()` —— 平台綁定、工作區綁定、`verifyBoundScope` 重驗都會擋。訊息直接寫「`audit` 插槽要求 `audit.entry@1.0`」。
+- **POST 綁定**（`apps/ai-cubes/src/routes/admin.ts`）：型別檢查之後先跑 `verifySlotCapability()`，不通過就寫一筆失敗稽核、導回「…不適用於 … 插槽：…」，保留原有綁定；這樣 `db` 的改綁流程（不經過 `verifyAgainstScope`）也擋得到。
+- **綁定頁**（`views/admin.ts`）：選單下面寫出「這個插槽要求 audit.entry@1.0」；缺 API 的版本 `<option disabled>` 並註明「（缺少插槽要求的 API audit.entry）」，上方警示改成「有些版本現在不能選用」，同時列缺插槽與缺 API 兩種原因。現在綁著的那個版本一樣不鎖。
+- 測試：`contract.test.ts` 新增 5 條（通過、缺 API、版本不相容、自訂插槽只驗型別、綁定前預檢就擋）；`views/admin-slot.test.ts` 新增 1 條（停用＋警示＋插槽要求提示），並更新警示文案斷言。全庫 178 → **184 pass**，`tsc --noEmit` 乾淨。
+- 文件：平台規劃書 §4.3；應用層 §3 路由表、§4（綁定頁）。平台 v7.7 → **v7.8**、應用層 v1.1 → **v1.2**。
+
+### 變更：新增 DB 稽核日誌（`official.audit.db`），並做出「Cube 互相參照」的插槽依賴機制
+
+稽核後端一直是「換綁定就換儲存」：`official.audit.jsonl` 寫檔案。這次補第二個官方實作——**寫進 db 插槽那顆資料庫**——但 DB 版不能用檔案版的思維綁：它需要一個資料庫連線，而那個連線屬於 `db` 插槽。所以順手把「這顆 Cube 需要哪些插槽先綁定」變成 manifest 的正式欄位，而不是某一顆 cube 的特例。
+
+- **manifest 新增 `requiresSlots`**（`packages/shared/src/types.ts`、`schemas.ts`）：`["db"]` 這種形狀，`z.array(slotSchema).max(8).optional()`。與 `requires` 分工明確：`requires` 講能力（`db.platform@1.0`）、`requiresSlots` 講插槽（`db`）——錯誤訊息要對人講「請先綁定 Database Cube」，不是能力代號。
+- **kernel 契約驗證**（`packages/kernel/src/contract.ts`）：新增 `missingRequiredSlots(store, manifest, workspaceId)`，平台插槽看平台綁定、工作區插槽走 `resolveSlot`（含可繼承的向上解析），自己的插槽不算依賴。`verifyAgainstScope()` 把缺的插槽寫成 reason（`需要先綁定 db 插槽：…`）並讓 `ok = false`。因為工作區綁定也走同一支，非 UI 的呼叫端一律擋得住。
+- **`official.audit.db@1.0.0`**（`cubes/official/audit-db/`）：`requiresSlots: ["db"]`、`configSchema` 只有 `retentionDays`（1–3650，預設 180）與 `pageSize`（25–500，預設 200）。契約與 JSONL 版相同（`append`／`query`／`actions`／`purge`／`describe`）；hash 鏈改用 `seq`（自己算，不靠 `AUTOINCREMENT`，才同時吃 SQLite 與 MariaDB），動作前綴用 `substr(action, 1, ?) = ?`（`LIKE` 會把動作名稱裡的 `_` 當萬用字元）。`detail` 一樣過白名單。
+- **執行期注入**（`apps/ai-cubes/src/services/audit-sink.ts`）：載入器把 `requiresSlots` 換成 `ctx.slots`，目前只有 `db` → **平台已經開好的那個 store**（不多開連線、也不讓 cube 存密碼）。宣告了平台還沒實作的插槽就讓載入失敗、稽核停用並記 `console.error`，不要讓 cube 拿到 `undefined` 之後才炸。
+- **資料表**（`packages/kernel/src/migrations.ts` v5、`platform-tables.ts`）：`sys_audit_db` 由平台 migration 建，並列進 `PLATFORM_TABLES`——換綁平台資料庫時稽核歷史才跟著搬。cube 的 `create()` 仍保留一份相同的 `CREATE TABLE IF NOT EXISTS`（綁到沒跑過 migration 的資料庫時用），兩處 DDL 必須一致。
+- **綁定頁**（`routes/admin.ts`、`views/admin.ts`）：候選版本缺插槽時 `<option disabled>` 並註明「（需先綁定 db）」，卡片上方再一段警示列出「哪個版本缺哪個插槽」＋連到該插槽的綁定頁。`POST /admin/bindings/:slot` 在**建 installation 之前**就用 `missingRequiredSlots()` 擋下來，訊息用插槽標籤（`Database Cube（/admin/bindings/db）`）並寫一筆失敗稽核。現在綁著的那個版本不鎖（要看得出「正在用的是哪個」）。
+- **文件**：平台規劃書 §4.3（`requiresSlots`）、§4.6（兩個官方後端、表從哪來）、§8.1；應用層 §3 路由表、§4（綁定頁的停用與警示）、§7（執行期注入）、§8 測試表。平台 v7.6 → **v7.7**、應用層 v1.0 → **v1.1**。
+- 測試：新增 `apps/ai-cubes/src/services/audit-db.test.ts` 8 條（無 `ctx.slots.db` 就拒絕、migration 的表能用、hash／`seq` 跨 instance 接續、白名單、動作前綴、分頁 total、保留期兩種門檻）；`views/admin-slot.test.ts` 新增 3 條（停用選項＋警示＋已綁定的不鎖），`packages/kernel/src/contract.test.ts` 新增 4 條 `requiresSlots`。全庫 163 → **178 pass**，`tsc --noEmit` 乾淨。實機驗證（真的把平台綁定拿掉再放回）：db 未綁時 audit 頁的 DB 版選項 `disabled`＋警示；繞過畫面 POST → 302 導回「DB 稽核日誌 需要先綁定 Database Cube（/admin/bindings/db），才能選用它。已保留原有綁定。」且沒有多出 installation；db 綁好後綁定成功、開機日誌 `audit sink: official.audit.db@1.0.0`、改設定 90 天／50 筆立即生效、手動 purge 回報「已清除 1 筆超過 90 天的稽核紀錄（db）」、重啟後 `seq` 從 4 接續。驗證完已把稽核綁回 `official.audit.jsonl@1.1.1`（DB 版期間的 4 筆紀錄留在 `sys_audit_db`，切回 DB 版就看得到）。
+
+> 以下為 v7.5 之後、尚未發布的變更（含 v7.6 與 v7.7 的內容）；發布時併入對應版本。
+
+### 變更：稽核移出左側選單，改從「平台綁定」的稽核卡片進入
+
+稽核頁 `/admin/audit` 本來是左側「平台管理」的第七個入口，但它其實是 **`audit` 插槽的資料頁**——綁定、設定、看紀錄都是同一件事，跟其他插槽的資訊應該放在一起。
+
+- **管理員選單**：七個入口 → 六個（總覽 → 平台綁定 → Cube 資源庫 → 市集 → 使用者 → 系統設定）。`/admin/audit` 與 `/app/audit` 都還在，只是不再列在選單。
+- **入口**：平台綁定頁的 audit 卡片（擴充排）右側多一個「稽核紀錄 →」連到 `/admin/audit`；插槽自己的頁面（`/admin/bindings/audit`）標題列也放同一顆按鈕，設定完直接能去看紀錄。
+- **選中狀態**：在 `/admin/audit` 時左側選單標的是「平台綁定」（跟 Skills／Assistant 一致），不會出現「整個選單都沒有選中」。
+- **機制**：`SlotDef` 新增 `extraHref`／`extraLabel`（插槽的附屬頁面），目前只有 `audit` 用到；`marketplace` 卡片不會多一條連結。開發者的 `/app/audit` 仍留在「我的工作區」選單——`/app/bindings` 沒有稽核卡片，拿掉就沒有入口了。
+- 測試：`nav.test.ts` 改成六個入口、斷言 `/admin/audit` 不在選單、平台綁定頁一定連得到稽核紀錄；`robot.test.ts` 新增「audit 卡片多一條連結、其他擴充插槽沒有」。全庫 160 → **163 pass**，`tsc --noEmit` 乾淨。實機渲染：選單六項、平台綁定頁含 `href="/admin/audit"`＋「稽核紀錄」、`/admin/audit` 的選單標在「平台綁定」。
+
+### 變更：稽核的保留天數與每頁筆數搬到 audit-cube 自己的設定（`config.schema.json`）
+
+稽核變成 Cube 之後，`audit.retention_days`／`audit.page_size` 還留在平台的 `sys_settings` 裡——那就是「平台知道稽核怎麼保留」。要換一顆 audit-cube（未來的 `export`／`secure`／`email` 版）時，平台得先知道新 cube 有沒有「天數」這種概念，新的 cube 也得配合讀平台的全域設定。這條把它們搬回 cube 身上。
+
+- **`official.audit.jsonl@1.1.1`**（`1.0.0` → `1.1.1`）：新增 `config.schema.json`——`dir`、`retentionDays`（1–3650，預設 180）、`pageSize`（25–500，預設 200），`cube.json` 補上 `configSchema` 與 `defaultConfig`。`purge({ beforeTs })` 的 `beforeTs` 改成可省略：不給就由 cube 用**自己的** `retentionDays` 算門檻，並回報 `{ deleted, cutoff, retentionDays }`；`describe()` 多回 `retentionDays`／`pageSize`；`query()` 沒給 `limit` 時用 `pageSize`。設定值是外部輸入，cube 仍自己夾一次範圍（`retentionDays: 0` 會把紀錄刪光）。
+- **kernel**：`AuditSink.purge(beforeTs?)` 改成回 `{ deleted, cutoff, days }`（`AuditSinkPurge`）；`purgeAudit(store, beforeTs?)` 不傳門檻就是「讓 sink 用它的設定算」，回傳帶 `cutoff`／`days`。
+- **平台**：刪掉 `AUDIT_PAGE_SIZE_KEY`／`AUDIT_RETENTION_DAYS_KEY`、`get/saveAuditPageSize`、`get/saveAuditRetentionDays` 與 `POST /admin/settings/audit`——平台不再存這兩個值。`auditSinkStatus()` 新增 `retentionDays`／`pageSize`／`records`（全部來自 cube 的 `describe()`），`getAuditPageSize()` 改讀它（沒有 cube 時回 200）。系統設定頁的稽核卡片改成**唯讀顯示**「保留 N 天、每頁 M 筆」＋連到 `/admin/bindings/audit`，只留「立即清除過期紀錄」。
+- **內建 cube 換版會跟著升級**：`ensureAuditBinding()` 改成開機時比對「隨程式附帶的版本」，綁定的是預設 cube 就換綁到新版並沿用既有設定（`dir` 不變，舊紀錄照樣讀得到）；管理員手動換綁到別顆 cube 不會被動到。實測日誌 `seeded 1 official cube(s)` → `[audit] 預設 audit-cube 換版：1.1.0 → 1.1.1` → `audit sink: official.audit.jsonl@1.1.1`，換版後設定 180／200 原樣保留。
+- **`dir` 不放 `x-immutable`**：schema 解析與 `immutableLocksCard()` 都有「存過一次就鎖住」，但目前沒有路由真的寫入鎖定，寫上去只會讓說明變成假的。改成明講「改掉之後舊檔不會搬過去，新紀錄寫在新目錄」。鎖定機制列為待辦。
+- **改完立即生效**：新增 `reloadPlatformSlot(deps, slot)`——設定或綁定存檔後重新載入 sink（`openAuditSink` 會用新 config 重建 cube 實例），不必重啟。實測把 30 天／50 筆改成 45／60，重整設定頁立刻是新值。
+- **文件**：兩份規劃書 §4.6／§3.3 改寫成「保留天數與每頁筆數是 audit-cube 的 config，平台只喊 `purge()`」。
+- 測試：`audit-sink.test.ts` 9 條（新增「預設 180／200」「config 決定並回報兩個值＋壞值被夾」「`purge()` 不給門檻用 `retentionDays` 算」）；`audit-query.test.ts` 的每頁筆數測試改成「來自 cube 的 `describe().pageSize`」；kernel `purgeAudit` 斷言補 `cutoff`／`days`。全庫 157 → **160 pass**，`tsc --noEmit` 乾淨。實機驗證：設定頁 180／200 → 存 30／50 → 熱重載生效 → 25 筆分兩頁（37 筆）→ 手動 purge 回報「0 筆超過 45 天（jsonl）」→ 還原 180／200；市集重建為 `official.audit.jsonl@1.1.1`。
+
+### 變更：稽核日誌改走 `audit` 插槽（JSONL audit-cube），按天保留、直接刪檔
+
+「萬物皆 Cube」：稽核日誌不再寫進平台資料庫的 `sys_audit_logs`，而是由 **`audit` 插槽**綁定的 audit-cube 保存。預設 `official.audit.jsonl@1.0.0`：一筆一行 JSON、依本地日期分檔（`data/audit/YYYY-MM-DD.jsonl`）、hash 串接前一筆。
+
+- **保留期**：`audit.retention_days`，預設 **180 天**（可調 1–3650）。`ts < 現在 − N 天` 的紀錄每日凌晨刪除：整天都在門檻之前 → 直接 unlink 整個檔案；門檻當天 → 過濾重寫。開機也會先跑一次（一天重啟很多次的機器不會等到凌晨）。**不先匯出**——匯出是另一個 audit-cube 的職責（未來的 `export`／`secure`／`email` 版換綁定即可，平台程式不動）。
+- **選配插槽**：`audit` 不在七個核心插槽裡、不參與 `isPlatformReady()`。沒綁 audit-cube 就是**不記錄**，不退回 `sys_audit_logs`（避免管理員以為有紀錄、其實記在另一套地方）。開機時若還沒有綁定，會自動綁上內建的 `official.audit.jsonl`——跟 `db` 的自動綁定一樣是「預設值」，不是必要插槽。
+- **kernel**：新增 `audit-sink.ts`（`AuditSink` 介面＋`configureAuditSink()`）。`writeAudit`／`listAudit`／`countAudit`／`listAuditActions`／新增的 `purgeAudit` 全部改走 sink；沒有 sink 時 no-op／回空。刪掉 `buildWhere()` 與 LIKE 跳脫（不再有 SQL 查詢），`sha256Hex` 也移到 sink。
+- **平台**：`services/audit-sink.ts`（解析 `audit` 綁定、動態載入 cube、包成 `AuditSink`、一次性遷移舊資料）、`services/audit-retention.ts`（保留期＋每日排程）。`seedOfficialCubes()` 改成每次開機都掃（本身冪等），升級後新增的官方 Cube 才進得了資源庫。
+- **遷移**：開機時把 `sys_audit_logs` 的舊紀錄搬進 sink、清空該表（hash 重算，寫一筆 `audit.migrate` 標記斷點）。實測搬了 35 筆、3 個日檔。
+- **UI**：系統設定頁的稽核卡片顯示「綁定哪顆 cube、driver、累積筆數」，新增保留天數輸入與「立即清除過期紀錄」；平台綁定頁的擴充插槽多了 `audit`，看得到綁定狀態（`seedOfficialCubes` 之後 `slotStatuses()` 也回報它，但就緒判斷不看）。
+- 測試：新增 `services/audit-sink.test.ts` 6 條（真的載入 cube：按天分檔、hash 鏈、白名單、篩選／分頁／total、actions、purge 整天刪檔 vs 當天過濾、purge 後鏈重新開始）；`audit-query.test.ts` 的 `auditPageData` 改用真 cube 當 sink；`packages/kernel/src/audit.test.ts` 重寫成「沒有 sink 就不寫／有 sink 就透傳」；`execute.test.ts` 兩條稽核斷言改讀 sink。全庫 153 → **155 pass**，`tsc --noEmit` 乾淨；實機驗證：開機日誌 `audit sink: official.audit.jsonl@1.0.0`、`data/audit/` 3 個日檔、`sys_audit_logs` 0 筆、設定頁與稽核頁以真實資料渲染正常。
+- **部署注意**：官方市集 `data/marketplace/` 是 `bun run build:cubes` 產生的，不進 git；已重跑（13 條目，含 `official.audit.jsonl@1.0.0`）。換機或部署後要再跑一次，市集頁才看得到 audit-cube（資源庫本身的 seed 不受影響）。
+
+### 變更：管理員選單重新排序，Skills／Assistant 改從「平台綁定」進入
+
+左側「平台管理」原本是 總覽 → 使用者 → Cube 資源庫 → 市集 → Skills → Assistant → 平台綁定 → 稽核 → 系統設定：常設的功能被 `Skills`／`Assistant` 兩個入口擠到後面，「平台綁定」這種每天要看的頁面排在第 7 個。
+
+- **新順序**：總覽 → 平台綁定 → Cube 資源庫 → 市集 → 使用者 → 稽核 → 系統設定（`views/layout.ts:navigation`）。
+- **選單拿掉 `Skills`／`Assistant`**：兩頁改由「平台綁定」機器人的左右手進入。右手原本是 `/admin/cubes` 的捷徑，但 Cube 資源庫現在就排在平台綁定正下方，再擺一隻手過去是重複，所以右手改指 `/admin/assistants`——那一頁不在選單裡，平台綁定是它唯一的入口（`services/slots.ts:ROBOT_LINKS`）。
+- **選中狀態跟著搬家**：`/admin/skills`、`/admin/skills/:id`、`/admin/assistants`、`/admin/assistants/:id` 的 `active` 由自己的路徑改成 `/admin/bindings`，在那些頁面時選單標的是「平台綁定」，不會出現「整個選單都沒有選中」。
+- 機器人底下那句說明改成「點下去直接進入 Skill 管理 與 Assistant 管理……它們不在左側選單裡，從這裡進去就好」。
+- 測試：新增 `src/views/nav.test.ts` 5 條（七個入口的順序、Skills／Assistant 不在選單、選中標記、左右手連到兩頁、兩隻手不是插槽所以沒有 `/admin/bindings/skills` 這種路由）；`robot.test.ts` 的手部斷言由 `/admin/cubes` 改 `/admin/assistants`。全庫 148 → **153 pass**，`tsc --noEmit` 乾淨；以真實模板渲染確認選單順序為「總覽 → 平台綁定 → Cube 資源庫 → 市集 → 使用者 → 稽核 → 系統設定 → API Keys → 用量」，本次沒有新增任何 CSS class。
+
+### 變更：稽核日誌加分頁與篩選，每頁筆數可在系統設定調整（原本硬砍 200 筆）
+
+`/admin/audit` 與 `/app/audit` 原本都是 `listAudit(store, { limit: 200 })`：沒有 `page`／`offset`、沒有篩選、畫面上也沒有「僅顯示最新 200 筆」的提示——超過 200 筆時管理員會以為那就是全部。
+
+- **kernel**：`AuditQuery` 拆出 `AuditFilter`（`platformOnly`／`workspaceId`／`action`／`result`／`since`／`until`）與 `limit`／`offset`；新增 `countAudit()` 與 `listAuditActions()`。`listAudit` 與 `countAudit` 共用同一個 `buildWhere()`，所以「本頁筆數」與「共 N 筆」不會打架。
+- **動作是前綴比對**：填 `run` 會同時找到 `run.request`、`run.execute`；`%`／`_` 會被跳脫成字面值（`ESCAPE '!'`，不用反斜線——MariaDB 的字串常值會把 `\` 當轉義）。
+- **每頁筆數進系統設定**：`sys_settings` 的 `audit.page_size`，預設 **200**，夾在 25–500（`/admin/settings` 的新卡片，`POST /admin/settings/audit`）。
+- **先算總數再夾頁碼**：`?page=999` 會落在最後一頁，不是空頁；壞掉的 `action`／`result`／日期／頁碼一律當沒填（不讓手改 query 把頁面弄死）。
+- 日期區間是**在地時區**的整天，結束時間用「隔天 00:00 減 1 毫秒」，不是 `+86400000`（跨日光節約會少一小時）。
+- 分頁列（`views/layout.ts` 的 `pager()`）顯示「共 N 筆 · 第 x / y 頁（每頁 p 筆）」與第一頁／上一頁／下一頁／最後一頁；邊界時不給連結。篩選條件會留在網址並帶進分頁連結（`page=1` 省略，網址較乾淨）。
+- **稽核仍然只增不減**：全庫沒有任何 `DELETE FROM sys_audit_logs`，`scheduleDailyCleanup()` 清的是「未綁定且逾 30 天的 Cube 版本」，與稽核無關。設定頁如實寫出「累積 N 筆，沒有自動清除」。保留期（預設 180 天、可調）尚未實作，需先決定 hash chain 的起點處理方式（保留 anchor／每日 seal／匯出封存後才刪）。
+- 測試：kernel `audit.test.ts` 新增 5 條（逐頁取與順序、前綴比對、LIKE 跳脫、結果＋時間範圍與 `countAudit` 一致、範圍條件疊加），新增 `apps/ai-cubes/src/services/audit-query.test.ts` 10 條（查詢字串解析、壞輸入、連結保留篩選、設定夾值與落庫、總數先於夾頁、換頁不重複）。全庫 133 → **148 pass**，`tsc --noEmit` 乾淨；三個頁面另以真實模板＋260 筆資料渲染驗證（第 2 頁、`?page=999`、篩選回填、下一頁連結保留條件）。
+
+### 變更：`/admin/cubes`、`/admin/skills`、`/admin/assistants` 的「表單／資料表」改成上下排列
+
+原本這三頁都是 `lg:grid-cols-3` 的左右兩欄：左邊一張窄卡放表單、右邊 `lg:col-span-2` 放資料表。內容區還要扣掉左側選單（240px）與右側對話（352px），在一般筆電寬度下表單被壓成一條、表格也擠成兩欄，兩邊都不好看。
+
+- **改成上下**：表單整張卡片置頂、資料表整張在下面（`mt-5`），兩者都吃滿內容寬度。
+- **表單內部改橫向排列**，避免變成一長條：`/admin/cubes` 的匯入表單是「檔案輸入（`flex-1`）＋驗證並發布」，`/admin/skills` 的「名稱／Slug」與 `/admin/assistants` 的「名稱／Slug」在 `md` 以上排成兩欄，其餘欄位與說明文字維持整行；`/admin/assistants` 的「頁面 → 助手」是「頁面路徑｜助手下拉｜儲存對應」三欄一列（`items-end` 讓按鈕貼齊輸入框底部）。
+- 兩個區塊之間（助手清單 ↔ 頁面對應）留 `mt-8` 當分隔。
+- **驗證**：以真實模板渲染三頁（含範例資料），確認 `form` 在 `table` 之前、`div`／`form` 標籤配對平衡、新用到的類別（`md:grid-cols-2`、`min-w-0`、`flex-1`、`shrink-0`、`items-end`、`mt-8`）在 `unoCssFor()` 產出的 CSS 裡都有對應規則（`presetWind4` 只產生實際用到的 class，寫錯名字會靜默失效）。`bunx tsc --noEmit` 乾淨、`bun test` 133 pass。
+
+### 變更：平台資料庫就是 `db` 插槽的平台綁定（移除「System SQLite」與 L1 的分層）
+
+原本文件把「平台自己用的 System SQLite」與「L1 綁定的 db-cube」寫成兩件事，程式碼裡實際是三個互不相干的故事：`system.db` 由 `db.ts` 直接開、`shared.db` 由 `workspaces.ts` 直接開（而且 `provisionSharedDb`／`seedSharedData` 零呼叫端，`data/shared.db` 從未產生）、`official.db.sqlite` 這顆 db-cube 只有 `ping()` 與 `describe()`（21 行），`getPlatformBinding(store, "db")` 在整個 repo 有 **零個讀者**。
+
+- **`db` 插槽的平台綁定就是平台資料庫**，不再有第二個「系統資料庫」。預設綁 `official.db.sqlite`（→ `data/system.db`），管理員可改綁到別的 db-cube。
+- **新增 `packages/kernel/src/platform-store.ts`**：`PlatformStore`（`driver`／`get`／`all`／`run`／`exec`／`transaction`／`close`，**全部 async**）。全 async 的理由是遠端資料庫必然非同步；若為 sqlite 保留同步介面就會出現兩套呼叫慣例，呼叫端得知道「我現在連的是哪一種」。
+- **kernel 全面 async 化**：`db`／`auth`／`audit`／`jwt`／`skills`／`assistants`／`cubes`／`contract`／`runs`／`settings`／`workspaces` 與 app 層所有呼叫端。交易改 `await store.transaction(async (tx) => …)`，**交易內一律用 `tx`**——外層 `store` 的每個操作都要先取得序列鎖，而鎖已被交易握著，用 `store` 會死鎖。
+- **可攜化**：3 處 `ON CONFLICT … DO UPDATE` 改成 UPDATE+INSERT／DELETE+INSERT、`ORDER BY ts DESC, rowid DESC` 的 `rowid` 改成 `id`；schema 版本從 `PRAGMA user_version` 改為 `sys_meta` 表。**舊的 sqlite 檔第一次啟動時會把 `user_version` 補寫進 `sys_meta`**，否則它會被當成全新資料庫而重跑 v1〜v3 的 `ALTER TABLE`。
+- **`cubes/official/db-sqlite` 從空殼變成真的 db-cube（1.1.0）**：`ping`／`describe`／`query`（單一語句，用 `columnNames` 判斷讀或寫）／`select`（結構化唯讀查詢），加上平台資料庫專屬的 `exec()`（多語句 DDL）與 `begin()`／`commit()`／`rollback()`，並宣告 `provides: db.platform`。
+- **新增 `packages/kernel/src/cube-store.ts`**：`CubePlatformStore` 把 db-cube 當平台資料庫用；`platformDatabaseProblem()` 在綁定前檢查 `query`／`exec`／`begin`／`commit`／`rollback` 缺哪一個並回一句人話。
+- **開機**：`data/platform.json`（0600）是唯一的外部指標——「資料在哪個資料庫」不能存在它自己描述的資料庫裡。載入 db-cube → 跑 migration → 自動補上 `db` 插槽的平台綁定（`ensurePlatformDbBinding`）。`db` 是唯一不讓管理員「之後再綁」的插槽，因為沒有資料庫平台根本跑不起來。
+- **改綁**：`rebindPlatformDatabase()` 先確認能力、把資料**先全讀、後全寫、最後驗證列數**，成功才寫指標，回應要求重啟。**刻意不熱切換**——同一個 process 中途換 store，會讓先後兩個請求讀到兩個資料庫。失敗時指標不動、舊資料庫完好。`db` 插槽**不能解除綁定**（路由已擋）。
+- **外鍵順序**：搬移時**刪除要反向（子表先）、寫入要正向（父表先）**。`sys_workspaces` 參照 `sys_users` 且沒有 CASCADE，先刪父表會直接被外鍵擋下來。
+- **憑據只能來自環境變數** `AICUBES_PLATFORM_DB_<金鑰名>`：db-cube 的密碼不能存在平台的金鑰庫裡，否則「要開資料庫得先讀資料庫裡的密碼」形成死結。
+- `packages/shared/src/schemas.ts` 的 permissions 白名單補 `fs:data`；`cubes/official/auth-local` 在 bridge 改 async 後補上 `await ctx.accounts.findByEmail/create`（未補會讓註冊寫入 DB 卻回傳無效使用者、登入永遠 `auth.unauthorized`）。
+- 測試：新增 `apps/ai-cubes/src/services/platform-db.test.ts` 7 條（首次啟動決定預設並跑完 migration／交易提交與回滾／`query` 只准單語句而 DDL 走 `exec`／缺 `db.platform` 被拒並說明原因／換庫驗證列數／含外鍵鏈（user→workspace→session）的整份搬移／拒絕時不動指標）。全庫 126 → **133 pass**，`tsc --noEmit` 乾淨。
+- 文件：平台規劃書 §1.1／§2（L1 定義）／§3 全部改寫；app 規劃書 §3 路由表與 §7 setup 步驟同步。
+
+**已知限制（已於同日解除，見下一則）**：`official.db.mariadb@1.3.0` 當時還不能當平台資料庫——它只有 `db.provider`（沒有 `exec` 與交易），而且憑據設計是存在平台金鑰庫，形成循環依賴。`1.4.0` 已補上 `db.platform`、改用 `AICUBES_PLATFORM_DB_MARIADB_PASSWORD`，方言與開機路徑也已實測（見下）。
+
+### 驗證：MariaDB 當平台資料庫（真機 13.0.2 + Bun 1.4）
+
+- **開機路徑實測通過**：`platform.json` 指向 `official.db.mariadb@1.4.0`、帳密只從環境變數取，`openPlatformDatabase()` → migration → `bootstrapSystemAdmin()`（在交易裡）→ `ensurePlatformDbBinding()` → 匯入 8 顆官方 Cube → 兩個 Hono app 起來，`/`、`/setup`、`/admin/*` 全部 200。
+- **方言實測**：17 張平台表 + 53 個索引建立成功；`TEXT PRIMARY KEY` 換成 `VARCHAR(n)`、毫秒時間戳用 `BIGINT`、`CREATE INDEX IF NOT EXISTS`／`CHECK`／`FOREIGN KEY`／`ON DUPLICATE` 皆可用；migration 跑兩次不報錯；交易提交／回滾、`exec()` 在交易中被拒，都與 sqlite 一致。
+- **修掉一個換庫才會出現的壞**：Bun 的 mariadb 驅動把 `BIGINT` 與 `SUM()`／`AVG()`（DECIMAL）以**字串**回傳，SQLite 是 number。平台用 `BIGINT` 存毫秒時間戳，`new Date("1795007199738")` 是 `Invalid Date` —— 管理頁的時間欄整片壞掉（已實測到 `/admin/users` 顯示 `Invalid Date`）。修法在 db-cube 的 `query()`／`select()`：依 `rows.columns` 的 MySQL 型別編號（0／1／2／3／8／9／246）把數字字串轉回 number，**只轉欄位型別本來就是數字的**（`TEXT` 欄位存的 `"1"`、JSON 字串不動），超過 `Number.MAX_SAFE_INTEGER` 保持字串以免失真。
+- **修掉「換庫搬資料」的第二個壞**：`migratePlatformData()` 用來源列的欄位名組 `INSERT`，`sys_settings` 的欄位就叫 `key`／`value`（MariaDB 保留字），未加引號的 SQLite 吃得下、MariaDB 直接語法錯誤。改成一律加反引號（SQLite 也接受）。
+- **改綁路徑實測**：拿正式 sqlite（`data/system.db`）的**副本**跑 `rebindPlatformDatabase()` → MariaDB：17 張表搬過去、列數驗證通過、綁定列寫進新庫、`platform.json` 才被更新；用同一份 `master.key` 重啟後服務真的跑在新庫上（`/login` 200、錯帳密回 401「Email 或密碼不正確」、`/admin` 依綁定要求登入）。
+- 測試：`bun test` 133 pass、`bunx tsc --noEmit` 乾淨（sqlite 路徑不受影響）。
+- **發布**：`official.db.mariadb@1.4.0` 與 `official.db.sqlite@1.1.0` 已用 `bun run scripts/import-official-cubes.ts` 匯入正式資料庫（管理頁 db 插槽現在選得到 1.4.0）。順手把這支腳本改成可重複執行：跳過 `cubes/official/` 裡的非目錄（`.DS_Store` 會讓它 `ENOTDIR` 炸掉），同版號改成 `[skip]` 而不是丟 409。
+
+### 新增：Cube 設定頁的「測試連線」與「抓取選項」
+
+`db`（以及任何帶 `config.schema.json` 的插槽）設定表單一直只能「存了再說」：填錯帳密或庫名，存檔一樣成功（平台只驗 schema，不會去連），要等真的用到才爆。`x-options-source` 欄位的「抓取選項」鈕兩邊都缺：路由 `POST /admin/bindings/:slot/config/options` 不存在（404），Alpine 元件 `optionPicker` 也沒定義（按了毫無反應，console 一行錯）。
+
+- **新增 `services/cube-settings.ts`**：把測試與選項交給 cube 自己的 `probe(ctx)`／`options(ctx, source)` —— 平台不懂 MariaDB 與任何一顆 Cube 的設定，只負責載入入口、限時執行（`manifest.limits.timeoutMs`，上限 60 秒）、把結果整理成畫面形狀。入口路徑驗證「resolve 後必須在版本目錄底下」；錯誤一律變成一句人話，不丟例外、不 500。
+- **`POST /admin/bindings/:slot/test` 支援所有插槽**：`ai` 仍走 `probeAiEndpoint`；其餘插槽用表單上的值（金鑰：表單優先、留空用已存的）跑 cube 的 `probe()`，結果畫回同一頁 —— 一句話、cube 給的 `details` 列表，以及（如果 cube 給了）`followUp` 的「按一下就好」按鈕（例：`createDatabase`）。平台不懂 `followUp` 的內容，只把 `name`／`payload` 原樣送回 `ctx.confirm`；按鈕用 `name="confirm"` 而非 hidden，所以之後按「測試連線」不會順便建立資料庫。**測試不儲存**。
+- **新增 `POST /admin/bindings/:slot/config/options?source=…`**：只接受 schema 真的宣告過的來源，回 `{ options: [{ value, label }] }`；失敗回 `{ error: { code, message } }`（400／502）。用表單上的值去問，第一次設定（什麼都還沒存）也能列出資料庫清單。
+- **`views/cube-settings.ts` 補上 `optionPicker` Alpine 元件**（`x-data="optionPicker({key,source,endpoint})"`）：抓回來後把文字框換成 `<select>`（兩者共用 `name`、`disabled` 互斥），「改為手動輸入」可換回；目前值不在清單裡時留在最上面，不會一按抓取就默默丟掉。
+- **`views/admin.ts`**：`schemaConfigCard()` 加「測試連線」鈕（同一張表單的 `formaction`，沒有 JavaScript 也能用；cube 沒實作 `probe()` 就不畫）與 `probeBlock()` 結果卡；`adminSlotPage()` 的 probe 型別改為 `SlotProbeView`（`details`／`followUp` 選填，AI 插槽只有一句話）。
+- **`packages/kernel/src/audit.ts`**：稽核白名單補 `source`、`count`（都是結構化短值，仍不含任何自由文字）；新動作 `binding.platform.test`、`binding.platform.options`。
+- 測試：`services/cube-settings.test.ts` 10 條（成功／失敗／丟例外／逾時／沒有 probe／選項轉字串／非陣列／路徑穿越／入口不存在／能力偵測）、`views/admin-slot.test.ts` 加 4 條（測試鈕、無 probe 不畫、details、followUp 只在按下時帶 confirm），共 112 → **126 pass**。
+- 實測（真的 HTTP ＋ DB）：存檔 → 重新載入回填 5 個欄位與「✓ 已儲存」；測試連線用**已存的金鑰**（表單沒重打）真的去連，回「連不上資料庫伺服器：請確認位址與連接埠…」；`/config/options` 回 `{"error":{"code":"cube.options_failed",…}}`；未登入 401、缺 `source` 400、未知來源 400。驗證用的假帳密已刪除，`config_json` 還原成 manifest 預設值。
+- 文件：app 規劃書 §3 路由表、§4（插槽設定頁）同步更新。
+
+### 修復：Cube 設定表單的輸入框沒有框線（寫了不存在的 class）
+
+`db` 插槽的設定頁是中規中矩的欄位表單，看起來卻像壞掉：輸入框沒有邊框、沒有內距，說明文字跟標題一樣大，「抓取選項」鈕也只是一段文字。原因是那些欄位用了 **UnoCSS 沒有定義的 class**（`field`、`text-danger`、`text-warn`、`text-faint`、`text-muted`、`bg-raised`、`border-line`、`btn-soft`），而 UnoCSS 是執行時掃描產生 CSS、**不認得的 class 不會報錯，只是什麼都不產生** —— tsc、測試、畫面都不會提示。`ai` 插槽的設定頁是手寫欄位（`views/admin.ts:aiSettingsCard`），用的是 `input input-bordered`，所以一直正常。
+
+- `views/cube-settings.ts`、`views/widgets.ts` 的控件改用平台既有的 `input` / `select` / `textarea` / `checkbox` shortcut（`services/uno.ts`）；語義色改用 `text-error` / `text-warning` / `text-success` / `text-base-content/50`、`border-base-300`、`bg-base-200`。現在 `db` 與 `ai` 兩個設定頁的欄位是同一套規則（`.input, .select, .textarea{border-width:1px; …}`）。
+- 「抓取選項」與「解除鎖定」鈕補上 `btn` 基底（原本是 `btn-soft`、少了基底的 `btn-ghost`，等於完全沒有按鈕造型）。
+- **`services/uno.ts` 移除 `link-primary` shortcut**：`presetWind4` 有比對 `link-*` 的動態規則會把它吃掉（同一份設定下 `link-primary`、`link-strong` 都產不出任何規則，`link` 本身正常）。8 處 `link link-primary` 改成 `link text-primary`，並在 shortcut 表留註解避免有人再加回去。
+- 補 `label-text-alt` shortcut（`block text-xs`，顏色留給呼叫端）：`ai` 設定頁的說明文字原本是預設 16px，看起來跟欄位標籤一樣大。
+- 新增 `apps/ai-cubes/src/views/styling.test.ts`：把設定表單的每種欄位型態都畫一次，再用**真的 UnoCSS 產生器**逐個 class 驗「有沒有規則」，並掃描整個 `views/` 的 `class="…"`（109 pass → 112 pass）。這一類 bug 只能靠這種測試擋，型別檢查與人工看都看不出來。
+
+### 修復：Cube 設定表單沒有送出鈕，而且存檔會留下半套設定
+
+`db` 插槽（以及任何帶 `config.schema.json` 的插槽）的設定頁把欄位畫出來了，卻**沒有 `<form>`、也沒有「儲存設定」鈕**：填完就沒有下一步，只能重整放棄。原因是 `views/cube-settings.ts:configFormFields()` 的契約本來就是「只回欄位、不含 `<form>`」（它的註解寫得很清楚），而 `views/admin.ts` 的 schema 分支直接把回傳值塞進頁面。
+
+- **新增 `views/admin.ts:schemaConfigCard()`**：外框、標題／說明（取 cube 的 schema，不是平台寫死）、驗證錯誤清單、`<form method="post" action="/admin/bindings/<slot>/settings">` 與「儲存設定」鈕。AI 插槽走的是手寫的 `aiSettingsCard()`，不受影響。
+- **驗證失敗改成整份不寫**（`routes/admin.ts`）：`parseConfigValues()` 的行為是「壞欄位跳過、好欄位照填」，原本先 `UPDATE config_json` 再回錯誤，DB 會留下使用者沒確認過的半套設定。現在有 `configErrors` 就直接把表單畫回去（列出每一條、回填剛打的每個值），一筆都不寫。
+- `views/admin-slot.test.ts` 補 5 條測試（有 schema 就要有 `<form>` 與送出鈕、錯誤要全列、schema 讀不到時退回 JSON 但仍能存檔、未綁定時只提示先綁定）。
+
+### 平台綁定頁改為「一插槽一頁」
+
+原本機器人下方鋪著七張工程味很重的表單（插槽名 ＋ 版本下拉 ＋ 一整段 config JSON ＋ 套用），再加一張直接列 `inst-...` 安裝 id 的「已建立的平台安裝」表格。系統管理員用不到那些，機器人下方的空間也該留給插槽本身。
+
+- **`/admin/bindings` 只剩機器人**：摘要、機器人、擴充排、圖例。移除七張表單卡與安裝表；這一頁不再有任何 `form`。
+- **新增 `GET /admin/bindings/:slot`**（`views/admin.ts:adminSlotPage`）：每個插槽自己的綁定與設定頁。身體部位與擴充排卡片都連到這裡（`services/slots.ts:slotHref` 一律回 `/admin/bindings/<key>`，`ai` 也一樣）。
+- 插槽頁預設只露兩個決定：「要使用哪個 Cube？」與「允許工作區繼承（只有 `INHERITABLE_SLOTS` 顯示）」。Cube 專屬 config JSON 收在 `<details>` 進階區；沒有可發布版本時提示先去 Cube 管理。
+- `POST /admin/bindings/:slot` 的 `ok` / `error` 導回該插槽頁（原本導回綁定頁頂端）；解除綁定也導回插槽頁並提示。
+- `ai` 一開始拆成兩頁（`/admin/bindings/ai` 選 Cube、`/admin/ai` 調端點與金鑰），同日改回一頁兩個頁籤，見下一則。
+- 平台規劃書 §5.1、app 規劃書 §3.3／§4.6 同步更新；`robot.test.ts` 改測新連結（含插槽頁的繼承勾選與進階 JSON 收合）。
+
+### AI 插槽設定頁改回「頁籤 ＋ 欄位表單」（參考上一版）
+
+上一版（`data/aicubes`）的插槽頁是 `?tab=bind|config` 兩個頁籤：綁定選版本、設定填那顆 Cube 的參數，`ai` 的參數是有名字的欄位還附「測試設定」。這一版先前把它壓成一頁 ＋ 一段 JSON textarea，系統管理員得去讀 manifest 才知道要填什麼；端點與金鑰又被拆到另一個 `/admin/ai`。
+
+- **插槽頁分兩個頁籤**（`?tab=bind|config`，`views/admin.ts:slotTabs`）：`綁定與版本`（版本下拉 ＋ 繼承勾選）、`設定`。頁籤在 query string，重整與貼連結都不會跑掉。
+- **`ai` 的設定頁籤改成欄位**：API 端點、模型名稱、Temperature、最大輸出 Token、OpenAI API Key，各自帶說明；不再要使用者寫 JSON。未存過設定時先顯示該 Cube manifest 的 `defaultConfig`。
+- **新增「測試設定」鈕**：同一張表單的 `formaction` 送到 `POST /admin/bindings/:slot/test`，用表單上的值真打一次 `chat/completions`（`max_tokens: 1`），成功／失敗直接畫回頁面上方，**不儲存**、也不清掉填到一半的內容（`services/ai-probe.ts`）。
+- **其餘插槽**仍給 config JSON（`POST /admin/bindings/:slot/settings`）：平台不知道那些參數叫什麼，攤開真正的契約並在存檔前驗一次，比畫一張猜出來的表單誠實。
+- **`POST /admin/bindings/:slot` 只負責綁定**：同版本重新綁定保留既有設定，換版本從新版本 `defaultConfig` 開始；綁定成功後導到 `?tab=config`（下一步通常就是填參數）。
+- `GET|POST /admin/ai` 改成轉址到 `/admin/bindings/ai?tab=config`，側欄「AI 設定」項目移除（上一版也沒有這一項）。
+- app 規劃書 §3.3 路由表同步；`robot.test.ts` 補頁籤、AI 欄位、測試鈕、測試結果的測試（83 pass）。
+
+### AI 設定頁「抓取模型」：端點支援哪些模型，用選的
+
+模型名稱原本只能手打。打錯字不會在設定頁出錯 —— 要等到真的有人用 Assistant 時才爆 `model_not_found`，而且那時畫面只會說「執行失敗」。清單本來就在端點的 `/models` 上，問一次就能把欄位變成下拉選單。
+
+- **新路由 `POST /admin/bindings/:slot/models`**：把 `<baseUrl>/models` 代打一次，回 `{ models: string[] }`；失敗回 `{ error: { code, message } }`（502）。金鑰優先用表單上剛貼的值（「想先確認清單再存檔」很常見），沒有才用已存的；金鑰沒填就不帶 `Authorization`（區網的 Ollama／Lemonade 不需要）。
+- **解析**（`services/ai-probe.ts:parseAiModels`，沿用上一版 `data/aicubes` 的判斷）：`{ data: [{ id }] }`（OpenAI／vLLM／LM Studio／llama.cpp）、`{ models: [{ name }] }`（Ollama `/api/tags`）、直接回陣列三種都收；去重、排序、上限 500。錯誤訊息直接講人話：401/403 標「金鑰被拒絕」、404 提醒「端點要指到 .../v1 這一層」、非 JSON、清單為空、連不上各自一句。
+- **UI**（`views/admin.ts:AI_MODEL_PICKER_BOOT`＋`Alpine.data('aiModelPicker')`）：「抓取模型」按鈕 → 文字框換成 `<select>`，兩者共用 `name="model"`、靠 `disabled` 互斥（沒有 JS 時退回文字框）。目前值不在端點清單裡時保留它並標「（目前值，不在清單中）」，不會因為按一下抓取就把已存的值弄掉；改了 API 端點就自動收起舊清單（那是別台機器的模型）；「改為手動輸入」隨時可以退回手打。**刻意不做自動抓取**：帶著剛貼上的金鑰去打一個剛輸入的網址，該由使用者按下去決定。
+- **不重畫整頁**（回 JSON 而非 HTML）：重畫會把使用者填到一半的欄位（尤其還沒存的金鑰）打回已儲存的值。
+- 稽核新增 `ai.settings.models`：只記主機、數量、金鑰來源（form／stored／none），不記完整 URL、不記金鑰。
+- `scripts/mock-openai.ts` 補 `GET /models`（回 `mock-1`／`mock-small`／`mock-embedding`，故意放一個嵌入模型，讓「清單照單全收」看得出來）；新增 `services/ai-probe.test.ts`（15 個測試：三種形狀、Authorization 有無、尾斜線、401／404／非 JSON／空清單／連不上），`robot.test.ts` 補一組 UI 測試。`bun test` 99 pass。
+- app 規劃書 §3.3 路由表、§4.2 元件、§4.6 插槽頁說明同步。
+
+### 文件版號對齊（平台規劃書 v7.6）
+
+- 平台規劃書開頭版號 `v7.5` → **`v7.6`**：§5.1 機器人與後續變更已在 v7.5 之後落地；補登前 CHANGELOG 從未有 `7.3` / `7.4` / `7.5` 的發布條目，原版號無對應紀錄。
+- CHANGELOG 補登 `[7.3]`–`[7.5]` 發布條目（見檔頭補記），`[Unreleased]` 只保留 v7.5 之後的變更。
+- 平台規劃書 §5.1 內文「v7.5 現行實作」同步改為「v7.6 現行實作」；「文件分工（v7.5）」為歷史決策標記，保留不動。
+- `apps/ai-cubes/docs/規劃書.md` 開頭「對應平台規劃書 v7.4」→ `v7.6`。
+- `.dsh/memory.md` 開頭「規格書 v7.4 對照」→ `v7.6`。
+
+### 插槽狀態機器人（平台綁定頁）
+
+從上一版（`/aicubes`，即 `data/aicubes`）帶回來的 `views/robot.ts`，改用目前的 UnoCSS 語彙重接。
+
+#### 元件
+- 新增 `services/slots.ts`：`SLOT_DEFS`（`key` / `label` / `hint` / `place` / `cubeType`）＋ `ROBOT_LINKS`，是機器人與綁定頁的唯一來源。`marketplace` 是後加的插槽，排在 `place: "rack"`（機器人下方擴充排），不佔身上部位。
+- 新增 `views/robot.ts`：`robotSVG()` / `extensionRack()` / `slotState()` / `eyeState()`，只產生 HTML 字串。部位＝插槽（頭 `ai`、身體 `agent`、左腳 `db`、右腳 `store`、左上鑰匙 `auth`、右上警章 `policy`），左右手＝`/admin/skills`、`/admin/cubes` 捷徑。
+- `services/uno.ts` 新增 `ROBOT_CSS` preflight：一律 `currentColor`，`[data-state]` 只改 `color`，顏色全取自 `--c-*`，深色模式自動跟著換（灰虛線＝未綁定、橘＝待設定、紅＝異常、綠＝就緒）。
+
+#### 狀態判定
+- `SlotStatus` 新增 `configured: boolean | null` 與 `error: string | null`（規劃書 §4.6）。`slotStatuses()` 逐層降級：安裝不存在 → 紅、版本非 `published` → 紅、`ai` 缺 `baseUrl` 或 `OPENAI_API_KEY` → 橘。`configured: null` 代表無法判定，**不算**待設定。
+- `eyeState()` 只聚合同一身上的六個基本插槽；擴充排的異常不影響眼睛，只出現在摘要的「擴充插槽異常 N」。
+
+#### 頁面與文件
+- `/admin/bindings` 上方加入摘要、機器人、擴充排與圖例；插槽表單保留在下方（後續改為一插槽一頁，見下節）。
+- 平台規劃書 §5.1 補回機器人的部位對應與顏色語義；app 規劃書新增 §4.6。
+- 新增 `src/views/robot.test.ts`（14 組）；`bun test` 70 pass / 0 fail。
+
+### 深色主題與 `presetWind4`
+
+#### UnoCSS 產生器
+- 產生器由 `presetWind3()` 換成 `presetWind4()`（規劃書 §4.4）。wind4 的 `dark:` 變體預設就是 `.dark` 類別模式，不需要額外設定。
+
+#### 顏色改用 CSS 變數（規劃書 §4.5）
+- `services/uno.ts` 新增 `THEME_CSS`：32 個 `--c-*` 變數，`:root` 為淺色、`.dark` 為深色，兩組**成對定義**（缺一個會讓深色沿用淺色值）。
+- `theme.colors` 全部改指向 `var(--c-*)`，頁面只寫語義 token（`base-100` / `base-content` / `primary` …），切換主題不改任何頁面的 class。
+- shortcuts 內寫死的調色盤改為語義 token：`btn-primary` 的 `hover:bg-blue-700` → `primary-hover`、`badge-*` 的 `*-100`/`*-700` → `*-soft`/`*-strong`、`alert-*` → `*-bg`/`*-strong`、`btn-error` 改用實心的 `error-solid` / `error-solid-hover`（深色下 `text-white` 才有足夠對比）。
+- `body` 的底色與文字、表格的 `th` 顏色／框線／`tr:hover` 全部改吃變數（`--c-page`、`--c-table-*`）。
+- 補上原本缺漏、卻已在頁面使用的 shortcut：`badge-outline`、`link`、`link-primary`。
+
+#### 深色模式切換
+- `views/layout.ts` 新增 `themeHead()`：`<head>` 內同步執行，在第一次繪製前就把 `.dark` 掛到 `documentElement`，不會閃一下淺色。
+- 預設**跟隨系統** `prefers-color-scheme`；右上角太陽／月亮切換鈕按過後寫入 `localStorage['aicubes-theme']`，之後以此為準，清除該鍵即回到跟隨系統。
+- 沒有手動選擇時監聽系統 `change` 事件，系統換主題時頁面跟著換。
+- 圖示以 CSS 決定（`.theme-icon-sun` / `.theme-icon-moon`），不靠 JS 改 DOM，因此沒有 Alpine 的頁面也能切換。
+- `color-scheme` 同步設為 `light` / `dark`，原生捲軸與表單控件跟著變色。
+- `themeHead()` / `themeToggle()` 同時套用到三個獨立外殼：`layout()`、首頁 `landingPage()`、setup 精靈 `setupPage()`。
+- 首頁頁尾技術棧文字由 `Tailwind + DaisyUI` 更正為 `UnoCSS + Alpine.js`。
+
+### 修復：`/admin/skills` 與 `/admin/assistants` 整組路由遺失
+
+側欄的「Skills」「Assistant」兩個連結、`views/admin.ts` 的四個頁面函式、`routes/admin.ts` 的十六個 import 全都在，只有 `router.get|post(...)` 那 20 條註冊在改綁定頁時被一起刪掉，於是點側欄直接 404。
+
+- 選單看得到、頁面不存在 = 路由表（app 規劃書 §3.3）寫了卻沒實作，比完全沒有這個功能更糟。
+- 以 `git show HEAD:apps/ai-cubes/src/routes/admin.ts` 的原樣段落補回 `GET|POST /admin/assistants`、`/admin/assistants/pages`（含刪除）、`/admin/assistants/:id`（編輯／啟停／刪除）、`GET|POST /admin/skills`、`/admin/skills/:id`（編輯／啟停），行為不變。
+- 驗證：`/admin/skills`、`/admin/assistants`、`/admin/skills/:id` 由 404 變 401（未登入）；帶 session 實測兩頁 200，並列出 setup 從市集匯入的「預設聊天助手」「頁面助手」與「JSON 輸出」「正式語氣」——這些資料本來就在 DB，缺的只是入口。`bunx tsc --noEmit` 無錯、`bun test` 99 pass。
+
+### 修復：市集把已匯入的 Skill / Assistant 當成沒裝
+
+setup 明明已把兩個 Assistant 與兩個 Skill 寫進 DB（`sys_assistants` / `sys_skills`），市集頁卻對這四項一直顯示「下載並安裝」，按下去只會得到「已更新」——判定用的識別碼從頭就對不上。
+
+- **成因**：`GET /admin/marketplace` 的 `installedRefs` 只來自 `listCubeVersions`，且 `views/admin.ts` 一律用 `<id>@<version>` 比對。Cube 有版本維度，Skill / Assistant 沒有：Kernel 寫入時用的 ref 是 `<kind>.<slug>`（`services/marketplace.ts:downloadMarketplaceEntry`），重下載是就地更新同一筆，所以帶版本的字串永遠不會相等。
+- **修法**：`installedRefs` 補上 `skill.<slug>` 與 `assistant.<slug>`；`views/admin.ts` 新增 `marketplaceInstalledRef(entry)`，Cube 走 `<id>@<version>`、其餘走條目 id（官方市集的 id 正好就是 `<kind>.<slug>`）。
+- 行為不變：Cube 換版本仍視為未安裝（那是另一份）；已安裝的 Skill / Assistant 仍可從各自的 `/admin/skills`、`/admin/assistants` 編輯，或直接重打 `POST /admin/marketplace/:id/download` 就地更新。
+- 驗證：實測 `/admin/marketplace` 11 個條目全部「已安裝」、0 個下載鈕（修前 4 個錯顯示）；`robot.test.ts` 新增 5 個測試（Skill／Assistant／無版本 id／Cube 版本差異／未安裝），`bun test` 104 pass。
+
+## [7.5] - 2026-11-15
+
+### 文件分工：規格書拆成兩份
+
+- 平台規劃書升為 v7.5：`docs/規劃書.md` 只保留平台契約與邊界（插槽、綁定解析、資料存放、市集邊界、錯誤碼、開發規範）；§9.1 明訂「平台規則只寫平台、實作細節寫應用層」。
+- 新增 `apps/ai-cubes/docs/規劃書.md`（應用層實作規劃書 v1.0）：服務拓樸與兩個 Port、路由總表、UI 三欄與 UnoCSS 執行時產生／Alpine 行為、Assistant 執行路徑、Setup 頁面流程、頁面權限、應用層測試。
+- 平台文件 §5.3 / §7 / §8.1 / §9.4 只保留原則，實作細節改以連結指向應用層文件；§9.4 的應用層測試改為連結（原清單移入應用層文件 §8）。
+
+### 變更
+- 平台規劃書版本 v7.4 → v7.5，狀態維持「架構定案，實作中」。
+
+## [7.4] - 2026-11-15
 
 ### Sprint 4：Assistant 入口層、市集資源與設定頁
 
@@ -55,10 +1430,9 @@
 
 #### 規格書
 - 升為 v7.4：新增 §5.3 UI 佈局（左選單 / 中內容 / 右對話三欄 Drawer）、§2 補 Assistant 定義、§7.3 補官方資源下載流程、§8.1 補市集條目格式與助手執行位置、§9.2 補錯誤碼。
-- 升為 v7.5：**規格書拆成兩份**。
-  - `docs/規劃書.md` 只保留平台契約與邊界（插槽、綁定解析、資料存放、市集邊界、錯誤碼、開發規範）；§9.1 明訂「平台規則寫平台、實作寫應用層」。
-  - 新增 `apps/ai-cubes/docs/規劃書.md`（應用層實作規劃書 v1.0）：服務拓樸與兩個 Port、路由總表、UI 三欄與 UnoCSS 執行時產生／Alpine 行為、Assistant 執行路徑、Setup 頁面流程、頁面權限、應用層測試。
-  - 平台文件中的 §5.3 / §7 / §8.1 / §9.4 只保留原則，實作細節改以連結指向應用層文件。
+- 同批的「規格書拆成兩份」另記於 `[7.5]`。
+
+## [7.3] - 2026-11-15
 
 ### Sprint 1：可啟動的應用層與部署
 
@@ -123,6 +1497,9 @@
 - 環境變數前綴由 `CUBEFORGE_*` 改為 `AICUBES_*`（`PORT`、`HOST`、`PUBLIC_URL`、`INTERNAL_PORT`、`NODE_ID`、`ROOT`、`MASTER_KEY`、`STORAGE_QUOTA_BYTES`、`INTERNAL_MAX_CONCURRENCY`、`MOCK_AI`）。舊變數不再讀取，部署時請同步更新。
 - DaisyUI 主題名由 `cubeforge` 改為 `aicubes`（`packages/ui/src/app.css` 與各頁 `data-theme`）。
 - 預設對外 port 改為 `7000`（內部區維持 `8788`）。
+
+### 變更
+- 規劃書升為 v7.3：文件備註明載 Sprint 2（契約驗證、市集下載、容量治理）與 Sprint 3（首次啟動引導、就緒閘門、健康度、測試）已完成，實作細節連回本檔。
 
 ## [7.2] - 2026-11-14
 

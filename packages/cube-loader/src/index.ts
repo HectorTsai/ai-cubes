@@ -5,13 +5,43 @@ import { unzipSync, zipSync } from "fflate";
 import { cubeManifestSchema } from "@aicubes/shared";
 import type { CubeManifest, CubeVersionRecord } from "@aicubes/shared";
 import { AppError } from "@aicubes/shared";
-import type { Store } from "@aicubes/kernel";
+import type { PlatformStore } from "@aicubes/kernel";
 import type { Paths } from "@aicubes/kernel";
 import { getCubeVersionByRef } from "@aicubes/kernel";
 
 const MAX_ZIP_BYTES = 50 * 1024 * 1024;
 const MAX_UNZIPPED_BYTES = 80 * 1024 * 1024;
 const RATIO_LIMIT = 200;
+
+/** 單顆 Cube 的圖示上限：128×128 的 PNG 大約 10–20KB，64KB 已經很寬。 */
+export const MAX_ICON_BYTES = 64 * 1024;
+
+/** PNG 檔頭（`\x89PNG\r\n\x1a\n`）：不看檔名，看內容，副檔名改一改騙不過。 */
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/**
+ * 驗證 manifest 宣告的圖示。
+ *
+ * 圖示是**套件的一部分**（跟著 zip 進 `data/cubes/<id>/<version>/`），所以安裝時就
+ * 要擋掉「宣告了卻沒帶」與「帶了但不是 PNG」——不然資源庫的清單會出現破圖，
+ * 而且要到有人打開頁面才會發現。
+ */
+export function assertCubeIcon(name: string, bytes: Uint8Array | undefined): void {
+  if (!bytes) {
+    throw new AppError("cube.missing_icon", 400, `icon 不存在：${name}`);
+  }
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_ICON_BYTES) {
+    throw new AppError(
+      "cube.invalid_icon",
+      400,
+      `圖示大小必須在 1 byte–${MAX_ICON_BYTES / 1024}KB 之間（目前 ${bytes.byteLength} bytes）`,
+    );
+  }
+  const isPng = PNG_MAGIC.every((byte, index) => bytes[index] === byte);
+  if (!isPng) {
+    throw new AppError("cube.invalid_icon", 400, `圖示必須是 PNG：${name}`);
+  }
+}
 
 export interface InstallOptions {
   status?: "published" | "security_hold" | "deprecated";
@@ -45,12 +75,12 @@ export function readManifestFromDir(dir: string): CubeManifest {
   return parsed.data as CubeManifest;
 }
 
-export function installCubeFromZip(
-  store: Store,
+export async function installCubeFromZip(
+  store: PlatformStore,
   paths: Paths,
   bytes: Uint8Array,
   options: InstallOptions = {},
-): CubeVersionRecord {
+): Promise<CubeVersionRecord> {
   if (bytes.byteLength > MAX_ZIP_BYTES) {
     throw new AppError("cube.too_large", 400, "zip 超過 50MB 上限");
   }
@@ -98,8 +128,9 @@ export function installCubeFromZip(
   if (manifest.configSchema && !entries[manifest.configSchema]) {
     throw new AppError("cube.missing_schema", 400, "configSchema 不存在");
   }
+  if (manifest.icon) assertCubeIcon(manifest.icon, entries[manifest.icon]);
 
-  const existing = getCubeVersionByRef(store, manifest.id, manifest.version);
+  const existing = await getCubeVersionByRef(store, manifest.id, manifest.version);
   if (existing) {
     throw new AppError("cube.version_exists", 409, `版本已存在：${manifest.id}@${manifest.version}`);
   }
@@ -119,7 +150,7 @@ export function installCubeFromZip(
 
   const checksumHex = checksum(bytes);
   const now = Date.now();
-  store.run(
+  await store.run(
     `INSERT INTO sys_cube_versions
       (id, cube_id, version, type, name, manifest_json, zip_path, checksum, size_bytes, status, published_at, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -157,6 +188,8 @@ function collectFiles(dir: string): Record<string, Uint8Array> {
   const out: Record<string, Uint8Array> = {};
   const walk = (current: string): void => {
     for (const name of readdirSync(current)) {
+      // 測試檔不進套件（同 build-cubes 的理由）。
+      if (name.endsWith(".test.ts") || name.endsWith(".test.js")) continue;
       const full = join(current, name);
       const stat = statSync(full);
       if (stat.isDirectory()) {
@@ -171,12 +204,12 @@ function collectFiles(dir: string): Record<string, Uint8Array> {
   return out;
 }
 
-export function installCubeFromDir(
-  store: Store,
+export async function installCubeFromDir(
+  store: PlatformStore,
   paths: Paths,
   dir: string,
   options: InstallOptions = {},
-): CubeVersionRecord {
+): Promise<CubeVersionRecord> {
   const files = collectFiles(dir);
   const zipped = zipSync(files, { level: 6 });
   const bytes = new Uint8Array(zipped);
@@ -188,11 +221,11 @@ export interface OfficialSeedResult {
   skipped: CubeVersionRecord[];
 }
 
-export function seedOfficialCubes(
-  store: Store,
+export async function seedOfficialCubes(
+  store: PlatformStore,
   paths: Paths,
   root: string,
-): OfficialSeedResult {
+): Promise<OfficialSeedResult> {
   const result: OfficialSeedResult = { installed: [], skipped: [] };
   const officialRoot = join(root, "cubes", "official");
   if (!existsSync(officialRoot)) return result;
@@ -201,12 +234,12 @@ export function seedOfficialCubes(
     if (!statSync(dir).isDirectory()) continue;
     if (!existsSync(join(dir, "cube.json"))) continue;
     const manifest = readManifestFromDir(dir);
-    const existing = getCubeVersionByRef(store, manifest.id, manifest.version);
+    const existing = await getCubeVersionByRef(store, manifest.id, manifest.version);
     if (existing) {
       result.skipped.push(existing);
       continue;
     }
-    const installed = installCubeFromDir(store, paths, dir, { status: "published" });
+    const installed = await installCubeFromDir(store, paths, dir, { status: "published" });
     result.installed.push(installed);
   }
   return result;
@@ -226,3 +259,51 @@ export function verifyCubeChecksum(paths: Paths, cubeId: string, version: string
   const actual = checksum(new Uint8Array(readFileSync(file)));
   return actual === expected;
 }
+
+// Re-export config-schema and widgets for view rendering
+import {
+  parseConfigSchema,
+  loadConfigSchema,
+  parseConfigValues,
+  configReadiness,
+} from "./config-schema";
+import {
+  parseWidgetRef,
+  serverWidget,
+  SERVER_WIDGETS,
+  KNOWN_WIDGET_REFS,
+} from "./widgets";
+import type {
+  ConfigFieldKind,
+  ConfigFieldOption,
+  ConfigField,
+  ConfigSecretField,
+  ConfigSchemaDoc,
+  ConfigSchemaLoad,
+  ConfigParseInput,
+  ConfigParseResult,
+  ConfigReadiness,
+} from "./config-schema";
+import type { WidgetRef, ServerWidget } from "./widgets";
+
+export {
+  parseConfigSchema,
+  loadConfigSchema,
+  parseConfigValues,
+  configReadiness,
+  type ConfigFieldKind,
+  type ConfigFieldOption,
+  type ConfigField,
+  type ConfigSecretField,
+  type ConfigSchemaDoc,
+  type ConfigSchemaLoad,
+  type ConfigParseInput,
+  type ConfigParseResult,
+  type ConfigReadiness,
+  parseWidgetRef,
+  serverWidget,
+  SERVER_WIDGETS,
+  KNOWN_WIDGET_REFS,
+  type WidgetRef,
+  type ServerWidget,
+};

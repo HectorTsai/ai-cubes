@@ -1,11 +1,19 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Basic Guard Policy Config",
+  "title": "基礎防護政策設定",
   "type": "object",
   "properties": {
-    "maxInputBytes": { "type": "integer", "minimum": 1024, "maximum": 1048576 },
-    "blockInjection": { "type": "boolean" },
-    "maskPii": { "type": "boolean" }
+    "maxInputBytes": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 1048576
+    },
+    "blockInjection": {
+      "type": "boolean"
+    },
+    "maskPii": {
+      "type": "boolean"
+    }
   },
   "additionalProperties": false
 }

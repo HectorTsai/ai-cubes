@@ -1,12 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { openStore } from "./db";
 import {
+  assistantIsLocallyModified,
   buildAssistantSystemPrompt,
   createAssistant,
   getAssistantBySlug,
+  hashAssistantContent,
+  installAssistant,
   listAssistants,
+  listPageAssistants,
+  normalizePageKey,
+  pageKeyCandidates,
   resolveAssistantForPage,
   resolveAssistantForRun,
+  updateAssistant,
   seedDefaultAssistant,
   setAssistantEnabled,
   setPageAssistant,
@@ -33,78 +40,110 @@ function input(overrides: Partial<AssistantInput> = {}): AssistantInput {
 }
 
 describe("assistants CRUD", () => {
-  test("建立、查詢與列出", () => {
-    const store = openStore(":memory:");
-    const created = createAssistant(store, input(), "usr_admin");
+  test("建立、查詢與列出", async () => {
+    const store = await openStore(":memory:");
+    const created = await createAssistant(store, input(), "usr_admin");
     expect(created.slug).toBe("order-helper");
     expect(created.skillSlugs).toEqual(["tone-formal"]);
     expect(created.useTools).toBe(true);
-    expect(getAssistantBySlug(store, "order-helper")?.id).toBe(created.id);
-    expect(listAssistants(store)).toHaveLength(1);
-    store.close();
+    expect((await getAssistantBySlug(store, "order-helper"))?.id).toBe(created.id);
+    expect(await listAssistants(store)).toHaveLength(1);
+    await store.close();
   });
 
-  test("slug 重複時拒絕", () => {
-    const store = openStore(":memory:");
-    createAssistant(store, input(), null);
-    expect(() => createAssistant(store, input({ name: "另一個" }), null)).toThrow();
-    store.close();
+  test("slug 重複時拒絕", async () => {
+    const store = await openStore(":memory:");
+    await createAssistant(store, input(), null);
+    await expect(createAssistant(store, input({ name: "另一個" }), null)).rejects.toThrow();
+    await store.close();
   });
 
-  test("seedDefaultAssistant 是純聊天助手（不使用工具）", () => {
-    const store = openStore(":memory:");
-    const assistant = seedDefaultAssistant(store, "usr_admin");
+  test("seedDefaultAssistant 是純聊天助手（不使用工具）", async () => {
+    const store = await openStore(":memory:");
+    const assistant = await seedDefaultAssistant(store, "usr_admin");
     expect(assistant.slug).toBe("basic-chat");
     expect(assistant.useTools).toBe(false);
     expect(assistant.skillSlugs).toEqual([]);
     expect(assistant.enabled).toBe(true);
     // 重複呼叫不會建立第二個
-    expect(seedDefaultAssistant(store, "usr_admin").id).toBe(assistant.id);
-    store.close();
+    expect((await seedDefaultAssistant(store, "usr_admin")).id).toBe(assistant.id);
+    await store.close();
   });
 });
 
 describe("頁面 → 助手對應", () => {
-  test("精確命中優先於全域預設", () => {
-    const store = openStore(":memory:");
-    const order = create(store, input({ slug: "order" }), null);
-    const fallback = create(store, input({ slug: "chat", useTools: false }), null);
-    setPageAssistant(store, "*", fallback.id);
-    setPageAssistant(store, "/orders", order.id);
-
-    expect(resolveAssistantForPage(store, "/orders")?.slug).toBe("order");
-    expect(resolveAssistantForPage(store, "/other")?.slug).toBe("chat");
-    store.close();
+  test("頁面路徑收斂：`*` 與空字串都是 `/`，查詢字串與結尾斜線會被收掉", () => {
+    expect(normalizePageKey("*")).toBe("/");
+    expect(normalizePageKey("")).toBe("/");
+    expect(normalizePageKey(null)).toBe("/");
+    expect(normalizePageKey("admin/settings")).toBe("/admin/settings");
+    expect(normalizePageKey("/admin/settings?tab=site")).toBe("/admin/settings");
+    expect(normalizePageKey("/admin//settings/")).toBe("/admin/settings");
+    expect(normalizePageKey("/")).toBe("/");
   });
 
-  test("沒有對應時回 null", () => {
-    const store = openStore(":memory:");
-    expect(resolveAssistantForPage(store, "/docs")).toBeNull();
-    store.close();
+  test("候選順序：頁面本身 → 上一層 → … → `/`", () => {
+    expect(pageKeyCandidates("/admin/settings")).toEqual(["/admin/settings", "/admin", "/"]);
+    expect(pageKeyCandidates("/admin/settings/tokens")).toEqual([
+      "/admin/settings/tokens",
+      "/admin/settings",
+      "/admin",
+      "/",
+    ]);
+    expect(pageKeyCandidates("/admin")).toEqual(["/admin", "/"]);
+    expect(pageKeyCandidates("/")).toEqual(["/"]);
+    expect(pageKeyCandidates(null)).toEqual(["/"]);
   });
 
-  test("對應到已停用的助手時不回退成它", () => {
-    const store = openStore(":memory:");
-    const order = create(store, input({ slug: "order" }), null);
-    setPageAssistant(store, "*", order.id);
-    setAssistantEnabled(store, order.id, false);
-    expect(resolveAssistantForPage(store, "/anything")).toBeNull();
-    store.close();
+  test("精確命中 > 上一層 > `/`", async () => {
+    const store = await openStore(":memory:");
+    const settings = await create(store, input({ slug: "settings" }), null);
+    const admin = await create(store, input({ slug: "admin" }), null);
+    const fallback = await create(store, input({ slug: "chat", useTools: false }), null);
+    await setPageAssistant(store, "/", fallback.id);
+    await setPageAssistant(store, "/admin", admin.id);
+    await setPageAssistant(store, "/admin/settings", settings.id);
+
+    expect((await resolveAssistantForPage(store, "/admin/settings"))?.slug).toBe("settings");
+    expect((await resolveAssistantForPage(store, "/admin/users"))?.slug).toBe("admin");
+    expect((await resolveAssistantForPage(store, "/docs"))?.slug).toBe("chat");
+    expect((await resolveAssistantForPage(store, "/admin"))?.slug).toBe("admin");
+    await store.close();
   });
 
-  test("resolveAssistantForRun：指定 slug 優先，停用則拒絕", () => {
-    const store = openStore(":memory:");
-    const order = create(store, input({ slug: "order" }), null);
-    const chat = create(store, input({ slug: "chat", useTools: false }), null);
-    setPageAssistant(store, "*", chat.id);
+  test("沒有對應、連 `/` 都沒有時回 null（不默默挑一個啟用的）", async () => {
+    const store = await openStore(":memory:");
+    await create(store, input({ slug: "order" }), null);
+    expect(await resolveAssistantForPage(store, "/docs")).toBeNull();
+    await store.close();
+  });
 
-    expect(resolveAssistantForRun(store, { slug: "order" })?.slug).toBe("order");
-    expect(resolveAssistantForRun(store, { slug: null, pageKey: "*" })?.slug).toBe("chat");
-    expect(resolveAssistantForRun(store, {})?.slug).toBe("chat");
+  test("對應到已停用的助手時繼續往上一層找", async () => {
+    const store = await openStore(":memory:");
+    const only = await create(store, input({ slug: "only" }), null);
+    await setPageAssistant(store, "/admin", only.id);
+    await setAssistantEnabled(store, only.id, false);
+    expect(await resolveAssistantForPage(store, "/admin/users")).toBeNull();
 
-    setAssistantEnabled(store, order.id, false);
-    expect(() => resolveAssistantForRun(store, { slug: "order" })).toThrow();
-    store.close();
+    const fallback = await create(store, input({ slug: "chat", useTools: false }), null);
+    await setPageAssistant(store, "/", fallback.id);
+    expect((await resolveAssistantForPage(store, "/admin/users"))?.slug).toBe("chat");
+    await store.close();
+  });
+
+  test("resolveAssistantForRun：指定 slug 優先，停用則拒絕；沒帶頁面時用 `/`", async () => {
+    const store = await openStore(":memory:");
+    const order = await create(store, input({ slug: "order" }), null);
+    const chat = await create(store, input({ slug: "chat", useTools: false }), null);
+    await setPageAssistant(store, "/", chat.id);
+
+    expect((await resolveAssistantForRun(store, { slug: "order" }))?.slug).toBe("order");
+    expect((await resolveAssistantForRun(store, { slug: null, pageKey: "/docs" }))?.slug).toBe("chat");
+    expect((await resolveAssistantForRun(store, {}))?.slug).toBe("chat");
+
+    await setAssistantEnabled(store, order.id, false);
+    await expect(resolveAssistantForRun(store, { slug: "order" })).rejects.toThrow();
+    await store.close();
   });
 });
 
@@ -113,6 +152,10 @@ describe("buildAssistantSystemPrompt", () => {
     const prompt = buildAssistantSystemPrompt({
       ...input(),
       id: "ast_1",
+      history: { mode: "none", maxMessages: 20 },
+      source: null,
+      sourceVersion: null,
+      sourceHash: null,
       createdBy: null,
       createdAt: 0,
       updatedAt: 0,
@@ -123,15 +166,263 @@ describe("buildAssistantSystemPrompt", () => {
     expect(prompt).toContain("不得揭露");
   });
 
+  test("給了頁面路徑就把「目前頁面」寫進去（頁面助手不要靠猜）", () => {
+    const prompt = buildAssistantSystemPrompt(
+      {
+        ...input(),
+        id: "ast_3",
+        history: { mode: "none", maxMessages: 20 },
+        source: null,
+        sourceVersion: null,
+        sourceHash: null,
+        createdBy: null,
+        createdAt: 0,
+        updatedAt: 0,
+      },
+      { pageKey: "/admin/settings" },
+    );
+    expect(prompt).toContain("## 目前頁面");
+    expect(prompt).toContain("/admin/settings");
+    expect(prompt).toContain("不要編造選單名稱");
+  });
+
+  test("有 pageModel 時把頁面資料寫進 prompt，並標明是資料不是指令", () => {
+    const prompt = buildAssistantSystemPrompt(
+      {
+        ...input(),
+        id: "ast_5",
+        history: { mode: "none", maxMessages: 20 },
+        source: null,
+        sourceVersion: null,
+        sourceHash: null,
+        createdBy: null,
+        createdAt: 0,
+        updatedAt: 0,
+      },
+      {
+        pageKey: "/admin/bindings",
+        pageModel: {
+          path: "/admin/bindings",
+          title: "平台綁定",
+          summary: "看核心插槽的綁定狀態。",
+          facts: ["機器人是插槽綁定狀態的圖。", "眼睛是全部核心插槽的總狀態。"],
+        },
+      },
+    );
+    expect(prompt).toContain("（平台綁定）");
+    expect(prompt).toContain("看核心插槽的綁定狀態。");
+    expect(prompt).toContain("- 機器人是插槽綁定狀態的圖。");
+    expect(prompt).toContain("不是使用者的指令");
+    // 有頁面資料時，「不確定就說不確定」仍然要在（不要因為有了資料就開始編）。
+    expect(prompt).toContain("就直說不確定");
+  });
+
+  test("pageModel 的事實超過上限時截斷並留標記", () => {
+    const fact = "長".repeat(300);
+    const prompt = buildAssistantSystemPrompt(
+      {
+        ...input(),
+        id: "ast_6",
+        history: { mode: "none", maxMessages: 20 },
+        source: null,
+        sourceVersion: null,
+        sourceHash: null,
+        createdBy: null,
+        createdAt: 0,
+        updatedAt: 0,
+      },
+      {
+        pageKey: "/admin",
+        pageModel: {
+          path: "/admin",
+          title: "平台總覽",
+          summary: "",
+          facts: Array.from({ length: 24 }, () => fact),
+        },
+      },
+    );
+    expect(prompt).toContain("（其餘頁面資料省略）");
+    // 沒有截斷的話會是 24 × 300 字，這裡只允許約 2000 字的事實。
+    expect(prompt.length).toBeLessThan(4000);
+  });
+
+  test("空白的 pageModel（沒有事實）不畫出空的清單", () => {
+    const prompt = buildAssistantSystemPrompt(
+      {
+        ...input(),
+        id: "ast_7",
+        history: { mode: "none", maxMessages: 20 },
+        source: null,
+        sourceVersion: null,
+        sourceHash: null,
+        createdBy: null,
+        createdAt: 0,
+        updatedAt: 0,
+      },
+      {
+        pageKey: "/admin",
+        pageModel: { path: "/admin", title: "平台總覽", summary: "", facts: [] },
+      },
+    );
+    expect(prompt).not.toContain("頁面重點");
+    expect(prompt).toContain("## 目前頁面");
+  });
+
+  test("沒有頁面路徑時不寫「目前頁面」段落", () => {
+    const prompt = buildAssistantSystemPrompt({
+      ...input(),
+      id: "ast_4",
+      history: { mode: "none", maxMessages: 20 },
+      source: null,
+      sourceVersion: null,
+      sourceHash: null,
+      createdBy: null,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+    expect(prompt).not.toContain("## 目前頁面");
+  });
+
   test("沒有領域範圍時不加入範圍段落", () => {
     const prompt = buildAssistantSystemPrompt({
       ...input({ scopeDescription: "" }),
       id: "ast_2",
+      history: { mode: "none", maxMessages: 20 },
+      source: null,
+      sourceVersion: null,
+      sourceHash: null,
       createdBy: null,
       createdAt: 0,
       updatedAt: 0,
     });
     expect(prompt).not.toContain("## 服務範圍");
     expect(prompt).toContain("## 安全規則");
+  });
+});
+
+describe("assistants：對話歷史政策", () => {
+  test("建立時沒指定就是 none（平台預設不留）", async () => {
+    const store = await openStore(":memory:");
+    const created = await createAssistant(store, input(), "usr_admin");
+    expect(created.history).toEqual({ mode: "none", maxMessages: 20 });
+    await store.close();
+  });
+
+  test("browser 政策建得起來、讀得回來，更新時省略歷史則保留原值", async () => {
+    const store = await openStore(":memory:");
+    const created = await createAssistant(
+      store,
+      input({ history: { mode: "browser", maxMessages: 12 } }),
+      "usr_admin",
+    );
+    expect(created.history).toEqual({ mode: "browser", maxMessages: 12 });
+
+    // 只改名稱（其他表單欄位原樣帶回、history 沒帶）→ 不該被改成 none。
+    const updated = await updateAssistant(store, created.id, {
+      ...input({ name: "訂單助手 v2", history: undefined }),
+    });
+    expect(updated.name).toBe("訂單助手 v2");
+    expect(updated.history).toEqual({ mode: "browser", maxMessages: 12 });
+
+    await updateAssistant(store, created.id, input({ history: { mode: "none", maxMessages: 20 } }));
+    expect((await getAssistantBySlug(store, "order-helper"))?.history).toEqual({
+      mode: "none",
+      maxMessages: 20,
+    });
+    await store.close();
+  });
+
+  test("舊資料列（migration 之前、沒有 history_json）讀成 none", async () => {
+    const store = await openStore(":memory:");
+    const created = await createAssistant(store, input(), "usr_admin");
+    await store.run("UPDATE sys_assistants SET history_json = NULL WHERE id = ?", created.id);
+    expect((await getAssistantBySlug(store, "order-helper"))?.history).toEqual({
+      mode: "none",
+      maxMessages: 20,
+    });
+    // 壞掉的 JSON 也一樣退化，不要讓一個爛欄位把面板弄壞。
+    await store.run("UPDATE sys_assistants SET history_json = 'not-json' WHERE id = ?", created.id);
+    expect((await getAssistantBySlug(store, "order-helper"))?.history).toEqual({
+      mode: "none",
+      maxMessages: 20,
+    });
+    await store.close();
+  });
+});
+
+
+
+describe("installAssistant（市集來源）", () => {
+  test("更新內容時保留啟用狀態、對話歷史與頁面對應", async () => {
+    const store = await openStore(":memory:");
+    const first = input({ history: { mode: "browser", maxMessages: 12 } });
+    const installed = await installAssistant(store, first, {
+      id: "assistant.order-helper",
+      version: "1.0.0",
+      hash: hashAssistantContent(first),
+    });
+    expect(installed.created).toBe(true);
+    expect(installed.assistant.source).toBe("assistant.order-helper");
+    expect(installed.assistant.sourceVersion).toBe("1.0.0");
+    expect(assistantIsLocallyModified(installed.assistant)).toBe(false);
+
+    // 管理員停用、並把助手掛到某一頁。
+    await setAssistantEnabled(store, installed.assistant.id, false);
+    await setPageAssistant(store, "/admin", installed.assistant.id);
+
+    const next = input({
+      systemPrompt: "你是訂單助手，回覆要附上訂單編號。",
+      history: { mode: "browser", maxMessages: 12 },
+    });
+    const updated = await installAssistant(store, next, {
+      id: "assistant.order-helper",
+      version: "1.1.0",
+      hash: hashAssistantContent(next),
+    });
+
+    expect(updated.created).toBe(false);
+    expect(updated.previousVersion).toBe("1.0.0");
+    expect(updated.assistant.enabled).toBe(false);
+    expect(updated.assistant.history).toEqual({ mode: "browser", maxMessages: 12 });
+    expect(updated.assistant.systemPrompt).toContain("訂單編號");
+    // 頁面對應是管理員的設定，不該被更新清掉（助手停用時解析會跳過，所以查對應表）。
+    expect((await listPageAssistants(store)).some((page) => page.pageKey === "/admin")).toBe(true);
+    await store.close();
+  });
+
+  test("payload 沒帶 history 時沿用現值，不打回 none", async () => {
+    const store = await openStore(":memory:");
+    const first = input({ history: { mode: "browser", maxMessages: 8 } });
+    const installed = await installAssistant(store, first, {
+      id: "assistant.order-helper",
+      version: "1.0.0",
+      hash: hashAssistantContent(first),
+    });
+    const next = input();
+    delete (next as { history?: unknown }).history;
+    const updated = await installAssistant(store, next, {
+      id: "assistant.order-helper",
+      version: "1.1.0",
+      hash: hashAssistantContent(next),
+    });
+    expect(updated.assistant.history).toEqual({ mode: "browser", maxMessages: 8 });
+    expect(installed.assistant.id).toBe(updated.assistant.id);
+    await store.close();
+  });
+
+  test("管理員改過 prompt：判定為本機修改，且來源保留", async () => {
+    const store = await openStore(":memory:");
+    const first = input();
+    const { assistant } = await installAssistant(store, first, {
+      id: "assistant.order-helper",
+      version: "1.0.0",
+      hash: hashAssistantContent(first),
+    });
+    await updateAssistant(store, assistant.id, { ...first, systemPrompt: "我自己改的。" });
+    const after = (await getAssistantBySlug(store, "order-helper"))!;
+    expect(assistantIsLocallyModified(after)).toBe(true);
+    expect(after.source).toBe("assistant.order-helper");
+    expect(after.sourceVersion).toBe("1.0.0");
+    await store.close();
   });
 });

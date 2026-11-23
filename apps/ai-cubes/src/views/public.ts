@@ -1,5 +1,5 @@
-import type { SessionUser } from "@aicubes/shared";
-import { layout, pageHeader } from "./layout";
+import type { PageModel, SessionUser } from "@aicubes/shared";
+import { layout, pageHeader, themeHead, themeToggle } from "./layout";
 
 export function landingPage(): string {
   return `<!doctype html>
@@ -8,16 +8,18 @@ export function landingPage(): string {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Ai-Cubes · 開發者的 AI Agent 平台</title>
+  ${themeHead()}
   <!--uno-->
 </head>
 <body class="min-h-screen bg-base-200">
   <div class="mx-auto max-w-6xl px-4 py-10">
     <header class="flex items-center justify-between">
       <div class="flex items-center gap-2">
-        <span class="grid h-10 w-10 place-items-center rounded-xl bg-primary text-xl font-black text-primary-content">A</span>
+        <span class="grid h-10 w-10 place-items-center rounded-xl bg-primary-solid text-xl font-black text-primary-content">A</span>
         <span class="text-xl font-semibold">Ai-Cubes</span>
       </div>
       <div class="flex gap-2">
+        ${themeToggle()}
         <a class="btn btn-ghost btn-sm" href="/login">登入</a>
         <a class="btn btn-primary btn-sm" href="/register">免費註冊</a>
       </div>
@@ -37,7 +39,7 @@ export function landingPage(): string {
           <a class="btn btn-primary" href="/register">建立工作區</a>
           <a class="btn btn-outline" href="/login">登入控制台</a>
         </div>
-        <p class="mt-3 text-xs text-base-content/50">開放註冊 · 立即取得 API Key · 內建 OpenAI 相容 AI Cube</p>
+        <p class="mt-3 text-xs text-base-content/50">開放註冊 · 立即取得 API Key · 內建 OpenAI 相容模型</p>
       </div>
       <div class="grid gap-4">
         <div class="card border border-base-300 bg-base-100 shadow-sm">
@@ -84,14 +86,15 @@ Accept: text/event-stream</pre>
       </div></div>
     </section>
     <footer class="border-t border-base-300 pt-6 text-xs text-base-content/50">
-      Ai-Cubes · 萬物皆 Cube · Bun + Hono + Tailwind + DaisyUI + SQLite
+      Ai-Cubes · 萬物皆 Cube · Bun + Hono + UnoCSS + Alpine.js + SQLite
     </footer>
   </div>
 </body>
 </html>`;
 }
 
-export function loginPage(error?: string): string {
+export function loginPage(error?: string, options: { allowRegister?: boolean } = {}): string {
+  const allowRegister = options.allowRegister !== false;
   return layout({
     title: "登入",
     user: null,
@@ -107,7 +110,11 @@ export function loginPage(error?: string): string {
               <input class="input input-bordered" type="password" name="password" required />
             </label>
             <button class="btn btn-primary" type="submit">登入</button>
-            <p class="text-sm text-base-content/60">還沒有帳號？<a class="link link-primary" href="/register">免費註冊</a></p>
+            ${
+              allowRegister
+                ? '<p class="text-sm text-base-content/60">還沒有帳號？<a class="link text-primary" href="/register">免費註冊</a></p>'
+                : '<p class="text-sm text-base-content/60">這個站台目前不開放註冊；需要帳號請聯絡管理員。</p>'
+            }
           </div>
         </form>
       </div>
@@ -116,7 +123,11 @@ export function loginPage(error?: string): string {
   });
 }
 
-export function registerPage(error?: string): string {
+export function registerPage(
+  error?: string,
+  options: { passwordMinLength?: number } = {},
+): string {
+  const minLength = options.passwordMinLength ?? 8;
   return layout({
     title: "註冊開發者",
     user: null,
@@ -131,11 +142,11 @@ export function registerPage(error?: string): string {
             <label class="form-control"><span class="label-text">Email</span>
               <input class="input input-bordered" type="email" name="email" required />
             </label>
-            <label class="form-control"><span class="label-text">密碼（至少 8 碼）</span>
-              <input class="input input-bordered" type="password" name="password" required minlength="8" />
+            <label class="form-control"><span class="label-text">密碼（至少 ${minLength} 碼）</span>
+              <input class="input input-bordered" type="password" name="password" required minlength="${minLength}" />
             </label>
             <button class="btn btn-primary" type="submit">建立帳號</button>
-            <p class="text-sm text-base-content/60">已經有帳號？<a class="link link-primary" href="/login">登入</a></p>
+            <p class="text-sm text-base-content/60">已經有帳號？<a class="link text-primary" href="/login">登入</a></p>
           </div>
         </form>
       </div>
@@ -145,10 +156,23 @@ export function registerPage(error?: string): string {
 }
 
 export function docsPage(user: SessionUser | null): string {
+  const pageModel: PageModel = {
+    path: "/docs",
+    title: "API 文件",
+    summary: "公開 API 的用法：用 API Key 呼叫 POST /v1/runs（SSE 串流或非串流）與 GET /v1/models。",
+    facts: [
+      "建立執行是 POST /v1/runs，標頭帶 Authorization: Bearer sk_live_...，事件有 run.started、message.delta、usage、run.completed、run.failed。",
+      "加上 stream: false 會改回一次性 JSON，不串流。",
+      "列出模型是 GET /v1/models；API Key 在「我的工作區 → API Keys」建立（/app/keys）。",
+      "每個請求都先經過 policy 插槽的政策檢查，再由平台依工作區的 Agent／AI／Skill 綁定簽一張 60 秒單次 JWT 交給內部區執行。",
+      "這個頁面是公開的，沒登入也看得到；右側助手只登入後才會出現。",
+    ],
+  };
   return layout({
     title: "API 文件",
     user,
     active: "/docs",
+    pageModel,
     content: `
       ${pageHeader("API 文件", "使用 API Key 呼叫平台提供的 Agent。")}
       <div class="grid gap-5 lg:grid-cols-2">
@@ -178,7 +202,7 @@ export function docsPage(user: SessionUser | null): string {
         </div>
       </div>
       <div class="mt-5 rounded-xl border border-dashed border-base-300 bg-base-100 p-5 text-sm text-base-content/60">
-        <p>每個請求都會先經過第一道稽核（Policy Cube），再由平台解析目前工作區的 Agent / AI / Skill 綁定，簽發 60 秒單次 JWT 交給內部區執行。</p>
+        <p>每個請求都會先經過第一道稽核（政策插槽），再由平台解析目前工作區的 Agent / AI / Skill 綁定，簽發 60 秒單次 JWT 交給內部區執行。</p>
       </div>
     `,
   });

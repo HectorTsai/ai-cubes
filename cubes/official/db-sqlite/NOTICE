@@ -1,0 +1,10 @@
+圖示來源與商標
+================
+
+icon.png 的圖形取自 Simple Icons 的 sqlite 圖示（CC0 1.0），使用 SQLite 品牌色
+#003B57，加上淺色圓角底板（SQLite 官方只提供帶文字的橫式標誌，且在深色主題下不適用）。
+
+SQLite 是 Hwaci 的註冊商標。這裡只用來辨識「這個 Cube 使用 SQLite」，
+不代表 Hwaci 對 Ai-Cubes 的背書或合作關係。
+
+原始檔與再製方式：scripts/brand-icons/（在 Ai-Cubes 的 repo 裡，不隨套件散佈）。

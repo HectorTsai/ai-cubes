@@ -1,6 +1,8 @@
 import { readFileSync, existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
 import { AppError } from "@aicubes/shared";
+import { getCubeVersion } from "@aicubes/kernel";
 import type { Deps } from "./config";
 import { sessionMiddleware } from "./middleware/session";
 import type { AppEnv } from "./middleware/session";
@@ -11,6 +13,8 @@ import { publicApiRoutes } from "./routes/public-api";
 import { setupRoutes } from "./routes/setup";
 import { errorPage, websiteRoutes } from "./routes/website";
 import { unoCssFor } from "./services/uno";
+import { loadInstalledCubeIcon, loadMarketplace, loadMarketplaceIcon } from "./services/marketplace";
+import { fallbackIconForEntry, fallbackIconName, readBundledIcon } from "./services/marketplace-icons";
 
 /** layout 會在 <head> 留這個佔位符，回應前換成即時產生的 CSS。 */
 export const UNO_PLACEHOLDER = "<!--uno-->";
@@ -50,6 +54,60 @@ export function createApp(deps: Deps) {
     });
     return c.body(readFileSync(alpinePath, "utf8"), 200, {
       "content-type": "text/javascript; charset=utf-8",
+      "cache-control": "public, max-age=86400",
+    });
+  });
+
+  // 市集卡片圖示：`public/icons/*.png`，檔名固定 `[a-z0-9-]`，不經過任何打包。
+  app.get("/assets/icons/:file", (c) => {
+    const file = c.req.param("file");
+    if (!/^[a-z0-9-]+\.png$/.test(file)) return c.notFound();
+    const iconPath = fileURLToPath(new URL(`../public/icons/${file}`, import.meta.url));
+    if (!existsSync(iconPath)) return c.notFound();
+    return c.body(readFileSync(iconPath), 200, {
+      "content-type": "image/png",
+      "cache-control": "public, max-age=86400",
+    });
+  });
+
+  // 每筆市集條目自己的圖示（v7.12）：`/assets/marketplace-icons/<條目 id>.png`。
+  //
+  // 圖示本身由市集 Cube 帶著走（`fetchIcon`），平台不認得任何一個商品；沒有自己
+  // 圖示的條目（舊市集、第三方沒帶）退回類型圖，所以這個網址永遠有東西回。
+  // 條目 id 含點（`official.ai.openai-compatible`），檔名規則因此允許 `.`。
+  app.get("/assets/marketplace-icons/:file", async (c) => {
+    const file = c.req.param("file");
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.png$/.test(file)) return c.notFound();
+    const id = file.slice(0, -".png".length);
+
+    const loaded = await loadMarketplace(deps);
+    if (!loaded) return c.notFound();
+    const entries = await loaded.cube.listCubes();
+    const entry = entries.find((candidate) => candidate.id === id);
+    if (!entry) {
+      // 條目不在市集裡（換版、刪除）：給類型圖也不對，直接 404。
+      return c.notFound();
+    }
+
+    const own = await loadMarketplaceIcon(loaded, id);
+    const bytes = own ?? readBundledIcon(fallbackIconForEntry(entry));
+    if (!bytes) return c.notFound();
+    return c.body(Buffer.from(bytes), 200, {
+      "content-type": "image/png",
+      "cache-control": "public, max-age=86400",
+    });
+  });
+
+  // 已安裝 Cube 自己的圖示：從**它的套件**讀（`cube.json` 的 `icon`）。
+  // 版本是不可變的，所以這個網址可以快取；沒有圖示就退回類型圖。
+  app.get("/assets/cubes/:versionId/icon", async (c) => {
+    const version = await getCubeVersion(deps.store, c.req.param("versionId"));
+    if (!version) return c.notFound();
+    const own = await loadInstalledCubeIcon(deps, version);
+    const bytes = own ?? readBundledIcon(fallbackIconName(version.type));
+    if (!bytes) return c.notFound();
+    return c.body(Buffer.from(bytes), 200, {
+      "content-type": "image/png",
       "cache-control": "public, max-age=86400",
     });
   });
