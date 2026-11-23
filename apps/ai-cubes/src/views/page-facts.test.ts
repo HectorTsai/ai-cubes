@@ -8,15 +8,17 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import type { AssistantRecord, SkillRecord } from "@aicubes/kernel";
+import type { AssistantRecord, AuditRow, SkillRecord } from "@aicubes/kernel";
 import type { CubeVersionRecord, PageModel, SessionUser } from "@aicubes/shared";
 import { pageModelSchema } from "@aicubes/shared";
 import type { SlotStatus } from "../services/bootstrap";
 import {
   adminAssistantsPage,
+  adminAuditPage,
   adminBindingsPage,
   adminCubesPage,
   adminSkillsPage,
+  adminUsersPage,
 } from "./admin";
 import { listFacts } from "./page-facts";
 
@@ -180,6 +182,135 @@ describe("頁面資料含清單：Skills 與 Assistants", () => {
     expect(facts).toContain("/ → 頁面助手");
     expect(facts).toContain("/admin → 頁面助手");
     expectWithinBudget(model);
+  });
+});
+
+describe("頁面資料含清單：使用者管理（刻意不含 email 與帳號 id）", () => {
+  test("列出顯示名稱、角色、狀態與工作區", () => {
+    const model = pageModelOf(
+      adminUsersPage({
+        user: USER,
+        users: [
+          {
+            id: "u_1",
+            email: "admin@example.com",
+            display_name: "阿明",
+            role: "system_admin",
+            status: "active",
+            created_at: 0,
+            last_login_at: null,
+            workspace_slug: null,
+          },
+          {
+            id: "u_2",
+            email: "dev@example.com",
+            display_name: "小華",
+            role: "developer",
+            status: "suspended",
+            created_at: 0,
+            last_login_at: null,
+            workspace_slug: "shop",
+          },
+        ],
+      }),
+    );
+    const facts = model.facts.join("\n");
+    expect(facts).toContain("阿明（系統管理員，啟用）");
+    expect(facts).toContain("小華（開發者，停權，工作區 shop）");
+    expectWithinBudget(model);
+  });
+
+  test("email 與帳號 id 都不會進頁面資料（不把可指認的帳號字串送給模型端點）", () => {
+    const model = pageModelOf(
+      adminUsersPage({
+        user: USER,
+        users: [
+          {
+            id: "u_1",
+            email: "admin@example.com",
+            display_name: "阿明",
+            role: "system_admin",
+            status: "active",
+            created_at: 0,
+            last_login_at: null,
+            workspace_slug: null,
+          },
+        ],
+      }),
+    );
+    const facts = model.facts.join("\n");
+    expect(facts).not.toContain("admin@example.com");
+    expect(facts).not.toContain("u_1");
+    // 但要把「為什麼沒有」講出來，否則助手被問 email 時會含糊帶過。
+    expect(facts).toContain("不含 email 與帳號 id");
+  });
+});
+
+describe("頁面資料含清單：稽核日誌（只帶時間／動作／結果）", () => {
+  const log = (patch: Partial<AuditRow>): AuditRow =>
+    ({
+      id: "log_1",
+      ts: Date.UTC(2026, 10, 20, 1, 30),
+      actor_type: "user",
+      actor_id: "u_secret_id",
+      workspace_id: "ws_secret_id",
+      action: "auth.login",
+      resource: null,
+      result: "ok",
+      detail_json: "{}",
+      hash: "0123456789abcdef",
+      ...patch,
+    }) as AuditRow;
+
+  const auditInput = (
+    logs: AuditRow[],
+  ): Parameters<typeof adminAuditPage>[0] => ({
+    user: USER,
+    logs,
+    total: logs.length,
+    page: 1,
+    pageCount: 1,
+    perPage: 20,
+    form: {},
+    params: {},
+    actions: ["auth.login", "run.execute"],
+  });
+
+  test("每一列的時間、動作與結果都寫進 facts", () => {
+    const model = pageModelOf(
+      adminAuditPage(
+        auditInput([
+          log({}),
+          log({ id: "log_2", action: "run.execute", result: "deny" }),
+          log({ id: "log_3", action: "key.create", result: "error" }),
+        ]),
+      ),
+    );
+    const facts = model.facts.join("\n");
+    expect(facts).toContain("auth.login → 成功");
+    expect(facts).toContain("run.execute → 失敗");
+    expect(facts).toContain("key.create → 失敗");
+    expectWithinBudget(model);
+  });
+
+  test("actor_id、workspace_id 與 hash 不進頁面資料", () => {
+    const model = pageModelOf(adminAuditPage(auditInput([log({})])));
+    const facts = model.facts.join("\n");
+    expect(facts).not.toContain("u_secret_id");
+    expect(facts).not.toContain("ws_secret_id");
+    expect(facts).not.toContain("0123456789abcdef");
+    expect(facts).toContain("actor_id、workspace_id 與 hash 不在裡面");
+  });
+
+  test("一整頁 20 筆也不會撐破額度（時間用短格式，不用 toLocaleString）", () => {
+    const logs = Array.from({ length: 20 }, (_, index) =>
+      log({ id: `log_${index}`, action: "run.execute", ts: Date.UTC(2026, 10, 20, index, 30) }),
+    );
+    const model = pageModelOf(adminAuditPage(auditInput(logs)));
+    expectWithinBudget(model);
+    // 20 筆每一筆都還在（分段不能漏）；只比對次數，不比對時間，測試才不吃時區。
+    const facts = model.facts.join("");
+    expect(facts.match(/run\.execute → 成功/g)?.length).toBe(20);
   });
 });
 

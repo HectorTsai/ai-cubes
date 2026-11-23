@@ -67,6 +67,18 @@ const typeNames: Record<string, string> = {
   slot: "Slot",
 };
 
+/**
+ * 角色代碼 → 畫面與助手都看得到的說法。
+ *
+ * 抽出來是因為使用者清單的 `facts` 要用同一份文字：兩邊各寫一次三元式，
+ * 改了一邊就會出現「畫面寫訪客、助手說 guest」這種不一致。
+ */
+function userRoleLabel(role: string): string {
+  if (role === "system_admin") return "系統管理員";
+  if (role === "developer") return "開發者";
+  return "訪客";
+}
+
 export function adminDashboard(input: {
   user: SessionUser;
   stats: { users: number; workspaces: number; cubes: number; runs: number };
@@ -226,7 +238,7 @@ export function adminUsersPage(input: {
         <div class="text-xs text-base-content/50">${esc(user.email)}</div>
       </td>
       <td>${badge(
-        user.role === "system_admin" ? "系統管理員" : user.role === "developer" ? "開發者" : "訪客",
+        userRoleLabel(user.role),
         user.role === "system_admin" ? "primary" : "neutral",
       )}</td>
       <td>${badge(user.status === "active" ? "啟用" : "停權", user.status === "active" ? "success" : "error")}</td>
@@ -253,6 +265,18 @@ export function adminUsersPage(input: {
     summary: "列出所有帳號（角色、狀態、工作區、註冊時間），系統管理員可以在這裡停權或恢復開發者。",
     facts: [
       `目前共 ${input.users.length} 個帳號，其中啟用 ${activeCount} 個、停權 ${input.users.length - activeCount} 個。`,
+      // 清單直接來自畫面上那一批 input.users；刻意不帶 email 與帳號 id ——
+      // 這一頁是管理面，兩種值都足以在站外指認一個人，沒有必要送進模型端點。
+      ...listFacts(
+        "帳號清單（顯示名稱、角色、狀態、工作區）",
+        input.users.map(
+          (row) =>
+            `${row.display_name}（${userRoleLabel(row.role)}，${row.status === "active" ? "啟用" : "停權"}${
+              row.workspace_slug ? `，工作區 ${row.workspace_slug}` : ""
+            }）`,
+        ),
+      ),
+      "頁面資料不含 email 與帳號 id：助手看不到，被問到時會說沒有這項資料（不是它在隱瞞）。",
       "角色三種：系統管理員（看得到 /admin/*）、開發者（只有 /app/*）、訪客。",
       "每一列右邊的「停權／恢復」按鈕會立即改變那個帳號能不能登入；系統管理員自己的帳號沒有這顆按鈕。",
       "開發者採開放註冊（是否開放由「系統設定 → 站台」的「開放註冊」決定），停權不影響已註冊的資料。",
@@ -1841,6 +1865,18 @@ export interface AuditPageInput {
   actions: string[];
 }
 
+/**
+ * 稽核清單放進 `facts` 用的時間格式：`MM/DD HH:mm`。
+ *
+ * 不用 `toLocaleString("zh-TW")`（畫面那一欄用的）：一列就 20 個字，
+ * 每頁 20 列會把整份 `pageModel` 的 2000 字額度吃掉一半以上。
+ */
+function shortStamp(ts: number): string {
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function adminAuditPage(input: AuditPageInput & { user: SessionUser }): string {
   const { user, logs, total, page, pageCount, perPage, form, params, actions } = input;
   const pageModel: PageModel = {
@@ -1849,6 +1885,19 @@ export function adminAuditPage(input: AuditPageInput & { user: SessionUser }): s
     summary: "稽核紀錄列表：登入、API Key、綁定、Cube 與每次執行的決策，用 hash chain 串接，可篩選與翻頁。",
     facts: [
       `符合目前篩選條件的紀錄共 ${total} 筆，第 ${page} / ${Math.max(1, pageCount)} 頁，每頁 ${perPage} 筆。`,
+      // 清單來自畫面同一批 logs，但只取「時間／動作／結果」：
+      // actor_id 與 workspace_id 是可以用來指認人的識別碼，hash 也只是驗證用的雜訊，
+      // 三者對「這一頁在記什麼」沒有幫助，不送進模型端點。
+      ...listFacts(
+        "這一頁的紀錄（時間、動作、結果）",
+        logs.map(
+          (log) =>
+            `${shortStamp(log.ts)} ${log.action} → ${
+              log.result === "deny" || log.result === "error" ? "失敗" : "成功"
+            }`,
+        ),
+      ),
+      "頁面資料只帶時間、動作與結果；actor_id、workspace_id 與 hash 不在裡面，所以問「誰做的」只能答到種類（使用者／API Key／系統），答不出是哪個帳號。",
       "這是 audit 插槽的資料頁，不在左側選單：入口在「平台綁定」的 AUDIT-SLOT 晶片或插槽頁右上角的「稽核紀錄」。",
       "上方篩選列可以依動作、結果、時間範圍與關鍵字過濾；篩選條件會留在網址上，重新整理或分享都看得到同樣結果。",
       "結果欄的成功／失敗：deny 與 error 都算失敗（被政策擋下或執行出錯）。",
