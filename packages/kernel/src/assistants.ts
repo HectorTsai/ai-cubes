@@ -26,9 +26,23 @@ export interface AssistantHistory {
   mode: "none" | "browser";
   /** `browser` 模式保留最近幾則（一問一答算兩則）。 */
   maxMessages: number;
+  /**
+   * 紀錄範圍（只有 `browser` 模式有意義）：
+   * `page`＝同一份紀錄只屬於那一頁（頁面助手：每個頁面各自獨立）；
+   * `global`＝整個站共用一份（聊天助手：從 `/app` 換到 `/app/keys` 接得下去）。
+   *
+   * 為什麼是助手自己宣告、不是依頁面對應推導：頁面對應講的是「誰來回答」，
+   * 這裡講的是「這段對話是誰的」。同一個助手被明確指定到某一頁時，兩者會分歧，
+   * 由管理員在助手設定裡一次講清楚，比事後猜規則好。
+   */
+  scope: "page" | "global";
 }
 
-export const DEFAULT_ASSISTANT_HISTORY: AssistantHistory = { mode: "none", maxMessages: 20 };
+export const DEFAULT_ASSISTANT_HISTORY: AssistantHistory = {
+  mode: "none",
+  maxMessages: 20,
+  scope: "page",
+};
 
 export interface AssistantRecord {
   id: string;
@@ -96,14 +110,17 @@ function parseList(value: string): string[] {
 export function parseAssistantHistory(value: string | null | undefined): AssistantHistory {
   if (!value) return { ...DEFAULT_ASSISTANT_HISTORY };
   try {
-    const parsed = JSON.parse(value) as { mode?: unknown; maxMessages?: unknown };
+    const parsed = JSON.parse(value) as { mode?: unknown; maxMessages?: unknown; scope?: unknown };
     const mode = parsed.mode === "browser" ? "browser" : "none";
     const raw = Number(parsed.maxMessages);
     const maxMessages =
       Number.isFinite(raw) && raw >= 2 && raw <= 50
         ? Math.floor(raw)
         : DEFAULT_ASSISTANT_HISTORY.maxMessages;
-    return { mode, maxMessages };
+    // 舊資料列（migration 10 之前）沒有 `scope`：一律當 `page`，也就是維持它們
+    // 原本的行為。升級不該偷偷把某個助手的對話變成全站共用。
+    const scope = parsed.scope === "global" ? "global" : "page";
+    return { mode, maxMessages, scope };
   } catch {
     return { ...DEFAULT_ASSISTANT_HISTORY };
   }

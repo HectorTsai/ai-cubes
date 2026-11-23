@@ -123,7 +123,7 @@ import { adminSkeletonPage } from "../views/skeleton";
 import type { SkeletonForcePrompt, SkeletonSlot } from "../views/skeleton";
 
 /** 解析 Assistant 表單（checkbox 多值要用 FormData.getAll）。 */
-function parseAssistantForm(form: FormData) {
+export function parseAssistantForm(form: FormData) {
   const get = (key: string) => String(form.get(key) ?? "");
   return {
     slug: get("slug").trim(),
@@ -138,9 +138,11 @@ function parseAssistantForm(form: FormData) {
     maxInputBytes: Number(get("maxInputBytes") || 32768),
     maxMessages: Number(get("maxMessages") || 32),
     // 對話歷史由助手自己宣告（`assistantHistorySchema`）：沒填＝不留。
+    // `scope` 決定紀錄屬於一頁還是全站：頁面助手用 `page`，聊天助手用 `global`。
     history: {
       mode: get("historyMode") || "none",
       maxMessages: Number(get("historyMaxMessages") || 20),
+      scope: get("historyScope") === "global" ? "global" : "page",
     },
     enabled: get("enabled") === "1",
   };

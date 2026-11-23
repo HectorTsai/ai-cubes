@@ -401,7 +401,7 @@ describe("officialResourceStatesFrom", () => {
       allowedModalities: ["text"],
       maxInputBytes: 1024,
       maxMessages: 8,
-      history: { mode: "none", maxMessages: 20 },
+      history: { mode: "none", maxMessages: 20, scope: "page" },
       enabled: true,
       source: "assistant.page-helper",
       sourceVersion: null,

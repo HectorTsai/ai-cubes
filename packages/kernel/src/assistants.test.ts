@@ -152,7 +152,7 @@ describe("buildAssistantSystemPrompt", () => {
     const prompt = buildAssistantSystemPrompt({
       ...input(),
       id: "ast_1",
-      history: { mode: "none", maxMessages: 20 },
+      history: { mode: "none", maxMessages: 20, scope: "page" },
       source: null,
       sourceVersion: null,
       sourceHash: null,
@@ -171,7 +171,7 @@ describe("buildAssistantSystemPrompt", () => {
       {
         ...input(),
         id: "ast_3",
-        history: { mode: "none", maxMessages: 20 },
+        history: { mode: "none", maxMessages: 20, scope: "page" },
         source: null,
         sourceVersion: null,
         sourceHash: null,
@@ -191,7 +191,7 @@ describe("buildAssistantSystemPrompt", () => {
       {
         ...input(),
         id: "ast_5",
-        history: { mode: "none", maxMessages: 20 },
+        history: { mode: "none", maxMessages: 20, scope: "page" },
         source: null,
         sourceVersion: null,
         sourceHash: null,
@@ -223,7 +223,7 @@ describe("buildAssistantSystemPrompt", () => {
       {
         ...input(),
         id: "ast_6",
-        history: { mode: "none", maxMessages: 20 },
+        history: { mode: "none", maxMessages: 20, scope: "page" },
         source: null,
         sourceVersion: null,
         sourceHash: null,
@@ -251,7 +251,7 @@ describe("buildAssistantSystemPrompt", () => {
       {
         ...input(),
         id: "ast_7",
-        history: { mode: "none", maxMessages: 20 },
+        history: { mode: "none", maxMessages: 20, scope: "page" },
         source: null,
         sourceVersion: null,
         sourceHash: null,
@@ -272,7 +272,7 @@ describe("buildAssistantSystemPrompt", () => {
     const prompt = buildAssistantSystemPrompt({
       ...input(),
       id: "ast_4",
-      history: { mode: "none", maxMessages: 20 },
+      history: { mode: "none", maxMessages: 20, scope: "page" },
       source: null,
       sourceVersion: null,
       sourceHash: null,
@@ -287,7 +287,7 @@ describe("buildAssistantSystemPrompt", () => {
     const prompt = buildAssistantSystemPrompt({
       ...input({ scopeDescription: "" }),
       id: "ast_2",
-      history: { mode: "none", maxMessages: 20 },
+      history: { mode: "none", maxMessages: 20, scope: "page" },
       source: null,
       sourceVersion: null,
       sourceHash: null,
@@ -304,7 +304,7 @@ describe("assistants：對話歷史政策", () => {
   test("建立時沒指定就是 none（平台預設不留）", async () => {
     const store = await openStore(":memory:");
     const created = await createAssistant(store, input(), "usr_admin");
-    expect(created.history).toEqual({ mode: "none", maxMessages: 20 });
+    expect(created.history).toEqual({ mode: "none", maxMessages: 20, scope: "page" });
     await store.close();
   });
 
@@ -312,22 +312,23 @@ describe("assistants：對話歷史政策", () => {
     const store = await openStore(":memory:");
     const created = await createAssistant(
       store,
-      input({ history: { mode: "browser", maxMessages: 12 } }),
+      input({ history: { mode: "browser", maxMessages: 12, scope: "page" } }),
       "usr_admin",
     );
-    expect(created.history).toEqual({ mode: "browser", maxMessages: 12 });
+    expect(created.history).toEqual({ mode: "browser", maxMessages: 12, scope: "page" });
 
     // 只改名稱（其他表單欄位原樣帶回、history 沒帶）→ 不該被改成 none。
     const updated = await updateAssistant(store, created.id, {
       ...input({ name: "訂單助手 v2", history: undefined }),
     });
     expect(updated.name).toBe("訂單助手 v2");
-    expect(updated.history).toEqual({ mode: "browser", maxMessages: 12 });
+    expect(updated.history).toEqual({ mode: "browser", maxMessages: 12, scope: "page" });
 
-    await updateAssistant(store, created.id, input({ history: { mode: "none", maxMessages: 20 } }));
+    await updateAssistant(store, created.id, input({ history: { mode: "none", maxMessages: 20, scope: "page" } }));
     expect((await getAssistantBySlug(store, "order-helper"))?.history).toEqual({
       mode: "none",
       maxMessages: 20,
+      scope: "page",
     });
     await store.close();
   });
@@ -339,13 +340,53 @@ describe("assistants：對話歷史政策", () => {
     expect((await getAssistantBySlug(store, "order-helper"))?.history).toEqual({
       mode: "none",
       maxMessages: 20,
+      scope: "page",
     });
     // 壞掉的 JSON 也一樣退化，不要讓一個爛欄位把面板弄壞。
     await store.run("UPDATE sys_assistants SET history_json = 'not-json' WHERE id = ?", created.id);
     expect((await getAssistantBySlug(store, "order-helper"))?.history).toEqual({
       mode: "none",
       maxMessages: 20,
+      scope: "page",
     });
+    await store.close();
+  });
+
+  /**
+   * 範圍（`scope`）決定 localStorage 的鍵要不要帶頁面：`page`＝每一頁各自一份，
+   * `global`＝全站共用一份。舊資料列沒有這個鍵，必須退化成 `page`（維持原行為），
+   * 不能因為升級就把某個助手的對話偷偷變成全站共用。
+   */
+  test("scope 存得回來；舊資料列與壞值一律退化成 page", async () => {
+    const store = await openStore(":memory:");
+
+    const global = await createAssistant(
+      store,
+      input({ history: { mode: "browser", maxMessages: 30, scope: "global" } }),
+      "usr_admin",
+    );
+    expect(global.history.scope).toBe("global");
+    expect((await getAssistantBySlug(store, "order-helper"))?.history).toEqual({
+      mode: "browser",
+      maxMessages: 30,
+      scope: "global",
+    });
+
+    // 舊資料列：只有 mode 與 maxMessages，沒有 scope。
+    await store.run(
+      `UPDATE sys_assistants SET history_json = '{"mode":"browser","maxMessages":20}' WHERE id = ?`,
+      global.id,
+    );
+    expect((await getAssistantBySlug(store, "order-helper"))?.history.scope).toBe("page");
+
+    // 亂填的 scope 不接受，也不該讓整份歷史設定壞掉。
+    await store.run(
+      `UPDATE sys_assistants SET history_json = '{"mode":"browser","maxMessages":20,"scope":"everything"}' WHERE id = ?`,
+      global.id,
+    );
+    const repaired = (await getAssistantBySlug(store, "order-helper"))?.history;
+    expect(repaired?.scope).toBe("page");
+    expect(repaired?.mode).toBe("browser");
     await store.close();
   });
 });
@@ -355,7 +396,7 @@ describe("assistants：對話歷史政策", () => {
 describe("installAssistant（市集來源）", () => {
   test("更新內容時保留啟用狀態、對話歷史與頁面對應", async () => {
     const store = await openStore(":memory:");
-    const first = input({ history: { mode: "browser", maxMessages: 12 } });
+    const first = input({ history: { mode: "browser", maxMessages: 12, scope: "page" } });
     const installed = await installAssistant(store, first, {
       id: "assistant.order-helper",
       version: "1.0.0",
@@ -372,7 +413,7 @@ describe("installAssistant（市集來源）", () => {
 
     const next = input({
       systemPrompt: "你是訂單助手，回覆要附上訂單編號。",
-      history: { mode: "browser", maxMessages: 12 },
+      history: { mode: "browser", maxMessages: 12, scope: "page" },
     });
     const updated = await installAssistant(store, next, {
       id: "assistant.order-helper",
@@ -383,7 +424,7 @@ describe("installAssistant（市集來源）", () => {
     expect(updated.created).toBe(false);
     expect(updated.previousVersion).toBe("1.0.0");
     expect(updated.assistant.enabled).toBe(false);
-    expect(updated.assistant.history).toEqual({ mode: "browser", maxMessages: 12 });
+    expect(updated.assistant.history).toEqual({ mode: "browser", maxMessages: 12, scope: "page" });
     expect(updated.assistant.systemPrompt).toContain("訂單編號");
     // 頁面對應是管理員的設定，不該被更新清掉（助手停用時解析會跳過，所以查對應表）。
     expect((await listPageAssistants(store)).some((page) => page.pageKey === "/admin")).toBe(true);
@@ -392,7 +433,7 @@ describe("installAssistant（市集來源）", () => {
 
   test("payload 沒帶 history 時沿用現值，不打回 none", async () => {
     const store = await openStore(":memory:");
-    const first = input({ history: { mode: "browser", maxMessages: 8 } });
+    const first = input({ history: { mode: "browser", maxMessages: 8, scope: "page" } });
     const installed = await installAssistant(store, first, {
       id: "assistant.order-helper",
       version: "1.0.0",
@@ -405,7 +446,7 @@ describe("installAssistant（市集來源）", () => {
       version: "1.1.0",
       hash: hashAssistantContent(next),
     });
-    expect(updated.assistant.history).toEqual({ mode: "browser", maxMessages: 8 });
+    expect(updated.assistant.history).toEqual({ mode: "browser", maxMessages: 8, scope: "page" });
     expect(installed.assistant.id).toBe(updated.assistant.id);
     await store.close();
   });

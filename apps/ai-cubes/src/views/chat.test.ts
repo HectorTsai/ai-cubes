@@ -26,7 +26,8 @@ function page(): string {
 describe("右側對話面板", () => {
   test("有送出、停止、清除與換行提示", () => {
     const html = page();
-    expect(html).toContain('x-data="chatWidget()"');
+    // 使用者 id 由面板帶進元件：localStorage 的鍵要靠它分辨帳號（見下面那條測試）。
+    expect(html).toContain("chatWidget({&quot;user&quot;:&quot;u-dev&quot;})");
     expect(html).toContain(">送出<");
     expect(html).toContain(">停止<");
     expect(html).toContain(">清除<");
@@ -39,6 +40,23 @@ describe("右側對話面板", () => {
     const html = page();
     expect(html).toContain("history.mode === 'browser'");
     expect(html).toContain("對話只留在這台瀏覽器");
+  });
+
+  /**
+   * 對話紀錄的鍵：`aicubes.chat.<使用者>.<助手>[.<頁面>]`。
+   *
+   * 兩件事都由這裡釘住：
+   * 1. 帶使用者 id —— 同一台電腦換帳號登入，不該讀到上一個人的對話；
+   * 2. `scope=global` 時**不含頁面** —— 聊天助手從 `/app` 換到 `/app/keys` 接得下去，
+   *    而頁面助手（`page`）仍然每一頁各自一份。
+   */
+  test("紀錄的鍵帶使用者 id，全站共用時不含頁面", () => {
+    const html = page();
+    expect(html).toContain("'aicubes.chat.' + this.userId + '.' + this.assistantSlug");
+    expect(html).toContain("if (this.history.scope === 'global') return key;");
+    expect(html).toContain("scope: 'page'");
+    // 存進 localStorage 的位址要講清楚「全站共用」，不然使用者以為換頁就斷了。
+    expect(html).toContain("對話全站共用（只留在這台瀏覽器）");
   });
 
   test("面板先問後端「這一頁配到誰」，而不是寫死助手名", () => {
@@ -94,7 +112,7 @@ describe("右側對話面板", () => {
       user: { ...USER, id: "system" },
       content: "",
     });
-    expect(html).not.toContain('x-data="chatWidget()"');
+    expect(html).not.toContain('x-data="chatWidget(');
   });
 });
 

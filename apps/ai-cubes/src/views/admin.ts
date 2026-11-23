@@ -2547,7 +2547,10 @@ export function adminAssistantsPage(input: {
       <td class="text-xs">
         ${
           assistant.history.mode === "browser"
-            ? badge(`瀏覽器 ${assistant.history.maxMessages} 則`, "primary")
+            ? badge(
+                `瀏覽器 ${assistant.history.maxMessages} 則${assistant.history.scope === "global" ? "（全站）" : ""}`,
+                "primary",
+              )
             : badge("不留", "neutral")
         }
       </td>
@@ -2637,7 +2640,7 @@ export function adminAssistantsPage(input: {
       "解析順序：先找頁面本身，再往上一層（/admin/settings → /admin → /），所以 / 是預設、/admin 會罩住底下所有 /admin/* 頁面。",
       "這一頁的入口在「平台綁定」機器人的右手（它不在左側選單裡）。",
       "表格的「使用頁面」欄是被這條對應指到的頁面；仍被使用的助手不能刪除（刪除鈕是灰色的）。",
-      "「對話歷史」欄：不留＝關掉面板就清空；瀏覽器 N 則＝只存在使用者自己的 localStorage，平台不保存。",
+      "「對話歷史」欄：不留＝關掉面板就清空；瀏覽器 N 則＝只存在使用者自己的 localStorage，平台不保存；有「（全站）」代表那個助手不管在哪一頁都用同一段對話。",
       "新助手的 systemPrompt 是「你是誰、負責什麼」，服務範圍欄決定超出範圍時用的固定婉拒句。",
       "「來源／版本」欄跟 Skills 一樣：市集下載的會寫官方版本、改過標「本機分支」（可用編輯頁的「還原市集版」回去）、沒改過又有新版才連到市集；平台不會自動升級官方助手。",
     ],
@@ -2685,6 +2688,7 @@ export function adminAssistantsPage(input: {
         <input type="hidden" name="allowedModalities" value="text" />
         <input type="hidden" name="historyMode" value="none" />
         <input type="hidden" name="historyMaxMessages" value="20" />
+        <input type="hidden" name="historyScope" value="page" />
       </form>
       <div class="mt-5">
         ${table(["助手", "說明", "服務範圍", "工具", "使用頁面", "對話歷史", "狀態", "來源／版本", ""], rows, "尚未建立任何助手。")}
@@ -2778,7 +2782,13 @@ export function adminAssistantEditPage(input: {
     facts: [
       `這個助手目前${assistant.enabled ? "是啟用狀態" : "是停用狀態"}，${assistant.useTools ? `帶 ${assistant.skillSlugs.length} 個工具（Skill）` : "是純聊天、不帶任何工具"}。`,
       "systemPrompt 是「它是什麼助手、負責什麼」；服務範圍留空＝不限；超範圍回覆是超出範圍時那句固定話。",
-      "對話歷史：不留＝關掉面板就清空；瀏覽器 N 則＝只存在使用者自己的瀏覽器，平台不保存。",
+      assistant.history.mode === "browser"
+        ? `對話歷史：留在使用者自己的瀏覽器（localStorage），保留最近 ${assistant.history.maxMessages} 則，平台不保存。紀錄範圍＝${
+            assistant.history.scope === "global"
+              ? "全站共用一份（不管在哪一頁被指到這個助手，看到的都是同一段對話）"
+              : "每一頁各自一份（在 /a 和 /b 各自累積、互不相通）"
+          }。`
+        : "對話歷史：不留，關掉面板就清空（平台不保存，瀏覽器也不留）。",
       "右側「試聊」會用這個助手目前的設定真的跑一次（會計入用量），走的是正式對話那條路徑。",
       "這個頁面不在左側選單，入口是「平台綁定」機器人的右手 → Assistant 列表 → 編輯。",
     ],
@@ -2834,7 +2844,7 @@ export function adminAssistantEditPage(input: {
               <strong>平台不儲存對話。</strong><code class="font-mono">browser</code> 只是允許右側對話把最近幾則留在
               <strong>使用者的瀏覽器</strong>（localStorage），換裝置就沒有；<code class="font-mono">none</code> 是關掉面板即清空。
             </p>
-            <div class="mt-2 grid gap-3 md:grid-cols-2">
+            <div class="mt-2 grid gap-3 md:grid-cols-3">
               <label class="form-control"><span class="label-text">模式</span>
                 <select class="select select-bordered select-sm" name="historyMode">
                   <option value="none" ${assistant.history.mode === "none" ? "selected" : ""}>不留（每次重新開始）</option>
@@ -2844,7 +2854,19 @@ export function adminAssistantEditPage(input: {
               <label class="form-control"><span class="label-text">保留幾則（browser 模式，一問一答算兩則）</span>
                 <input class="input input-bordered input-sm" type="number" name="historyMaxMessages" min="2" max="50" value="${esc(assistant.history.maxMessages)}" />
               </label>
+              <label class="form-control"><span class="label-text">紀錄範圍（browser 模式）</span>
+                <select class="select select-bordered select-sm" name="historyScope">
+                  <option value="page" ${assistant.history.scope === "page" ? "selected" : ""}>每一頁各自一份（頁面助手）</option>
+                  <option value="global" ${assistant.history.scope === "global" ? "selected" : ""}>全站共用一份（聊天助手）</option>
+                </select>
+              </label>
             </div>
+            <p class="mt-2 text-xs text-base-content/60">
+              紀錄範圍講的是<strong>「這段對話是誰的」</strong>，跟頁面對應（「誰來回答」）是兩件事：
+              <strong>每一頁各自一份</strong>＝在 /a 和 /b 各自累積、互不相通（頁面助手要這樣）；
+              <strong>全站共用一份</strong>＝不管是哪一頁被指到這個助手，看到的都是同一段對話（聊天助手要這樣）。
+              只有「留在瀏覽器」時才有差別。
+            </p>
           </fieldset>
           <div class="flex flex-wrap gap-4">
             <label class="label cursor-pointer justify-start gap-2">

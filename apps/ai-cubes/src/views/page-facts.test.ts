@@ -155,7 +155,7 @@ describe("頁面資料含清單：Skills 與 Assistants", () => {
       allowedModalities: ["text"],
       maxInputBytes: 1024,
       maxMessages: 8,
-      history: { mode: "none", maxMessages: 20 },
+      history: { mode: "none", maxMessages: 20, scope: "page" },
       enabled: true,
       source: null,
       sourceVersion: null,

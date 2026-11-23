@@ -113,10 +113,12 @@ function navigation(user: SessionUser | null, active: string): string {
  */
 function chatPanel(user: SessionUser | null): string {
   if (!user || user.id === "system") return "";
+  // 使用者 id 進 localStorage 的鍵：同一台電腦換帳號登入時，不會讀到上一個人的對話。
+  const options = esc(JSON.stringify({ user: user.id }));
   return `
     <aside class="shell-chat"
       :class="chatOpen ? 'is-open' : ''"
-      x-data="chatWidget()">
+      x-data="chatWidget(${options})">
       <div class="flex items-start justify-between gap-2 border-b border-base-300 px-4 py-3">
         <div class="min-w-0">
           <div class="text-sm font-semibold">AI 對話</div>
@@ -152,7 +154,8 @@ function chatPanel(user: SessionUser | null): string {
         </div>
         <div class="mt-1 flex items-center justify-between gap-2 text-[11px] text-base-content/40">
           <span x-text="meta"></span>
-          <span x-show="history.mode === 'browser'" class="shrink-0">對話只留在這台瀏覽器</span>
+          <span x-show="history.mode === 'browser'" class="shrink-0"
+            x-text="history.scope === 'global' ? '對話全站共用（只留在這台瀏覽器）' : '對話只留在這台瀏覽器'"></span>
         </div>
       </form>
     </aside>`;
@@ -172,12 +175,15 @@ const ALPINE_BOOT = `
         var config = options || {};
         return {
           page: config.page || window.location.pathname,
+          // localStorage 的鍵要帶使用者 id，否則同一台電腦換帳號會讀到前一個人的對話。
+          // 匿名（沒有 id）時用 anon：寧可共用，也不要把鍵算成空字串。
+          userId: config.user || 'anon',
           endpoint: config.endpoint || '/app/chat',
           hasContext: config.context !== false,
           assistantSlug: config.assistant || '',
           assistantName: '',
           greeting: config.greeting || '你好，我是這個頁面的助手。有操作或設定上的問題都可以問我。',
-          history: { mode: 'none', maxMessages: 20 },
+          history: { mode: 'none', maxMessages: 20, scope: 'page' },
           messages: [],
           input: '',
           busy: false,
@@ -209,7 +215,12 @@ const ALPINE_BOOT = `
           },
           storageKey() {
             if (this.history.mode !== 'browser' || !this.assistantSlug) return '';
-            return 'aicubes.chat.' + this.assistantSlug + '.' + (this.page || '/');
+            // aicubes.chat.<使用者>.<助手>[.<頁面>]
+            // 頁面助手每一頁各自一份；聊天助手（scope=global）全站共用一份 ——
+            // 從 /app 換到 /app/keys 接得下去，同一段對話不會被切成兩半。
+            var key = 'aicubes.chat.' + this.userId + '.' + this.assistantSlug;
+            if (this.history.scope === 'global') return key;
+            return key + '.' + (this.page || '/');
           },
           async loadContext() {
             try {

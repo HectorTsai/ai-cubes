@@ -284,7 +284,7 @@ describe("Skills / Assistants 列表：來源與版本", () => {
     allowedModalities: ["text"],
     maxInputBytes: 1024,
     maxMessages: 8,
-    history: { mode: "none", maxMessages: 20 },
+    history: { mode: "none", maxMessages: 20, scope: "page" },
     enabled: true,
     source: "assistant.page-helper",
     sourceVersion: "1.2.0",

@@ -383,6 +383,11 @@ export const assistantHistorySchema = z
     mode: z.enum(["none", "browser"]).default("none"),
     /** `browser` 模式保留最近幾則（一問一答算兩則）。 */
     maxMessages: z.coerce.number().int().min(2).max(50).default(20),
+    /**
+     * 紀錄範圍：`page` 每一頁各存一份，`global` 全站共用一份（見 kernel 的
+     * `AssistantHistory`）。預設 `page`＝舊行為，升級不會改變既有助手的語意。
+     */
+    scope: z.enum(["page", "global"]).default("page"),
   })
   .strict();
 
