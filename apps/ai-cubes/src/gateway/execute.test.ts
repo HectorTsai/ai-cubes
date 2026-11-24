@@ -88,7 +88,10 @@ const SLOT_TYPE_KEYS = ["marketplace", "ai", "agent", "policy", "db", "store", "
  * 這是唯一能看到「平台到底把什麼送進 system prompt」的地方 ——
  * `pageModel` 有沒有被採用、有沒有被公開 API 擋掉，都只能從這裡驗。
  */
-const chatRequests: { messages?: { role?: string; content?: string }[] }[] = [];
+const chatRequests: {
+  messages?: { role?: string; content?: string }[];
+  tools?: { type?: string; function?: { name?: string; parameters?: unknown } }[];
+}[] = [];
 
 function startMockOpenAi() {
   const encoder = new TextEncoder();
@@ -101,11 +104,76 @@ function startMockOpenAi() {
       if (!url.pathname.endsWith("/chat/completions")) {
         return new Response("not found", { status: 404 });
       }
+      let body: {
+        messages?: { role?: string; content?: string }[];
+        tools?: { type?: string; function?: { name?: string; parameters?: unknown } }[];
+      } = {};
       try {
-        chatRequests.push((await request.clone().json()) as (typeof chatRequests)[number]);
+        body = (await request.clone().json()) as typeof body;
+        chatRequests.push(body as (typeof chatRequests)[number]);
       } catch {
         // 不是 JSON 就只是不記錄，不影響這個假端點回話。
       }
+      /**
+       * 工具呼叫的觸發條件刻意寫得「明示」：使用者訊息裡有「查插槽」、而且這一輪
+       * 還沒有任何 role:"tool" 的回填。其餘測試的訊息都不含這四個字，所以它們走的
+       * 仍是原本的純文字路徑，不會被工具迴圈拖慢或改變斷言。
+       */
+      const wantsTool =
+        Array.isArray(body.tools) &&
+        body.tools.length > 0 &&
+        (body.messages ?? []).some(
+          (message) => message.role === "user" && String(message.content ?? "").includes("查插槽"),
+        ) &&
+        !(body.messages ?? []).some((message) => message.role === "tool");
+
+      if (wantsTool) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              frame({
+                choices: [
+                  {
+                    index: 0,
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: "call_mock_1",
+                          type: "function",
+                          function: { name: "workspace_status", arguments: "" },
+                        },
+                      ],
+                    },
+                    finish_reason: null,
+                  },
+                ],
+              }),
+            );
+            controller.enqueue(
+              frame({
+                choices: [
+                  {
+                    index: 0,
+                    delta: { tool_calls: [{ index: 0, function: { arguments: '{"include":"slots"}' } }] },
+                    finish_reason: null,
+                  },
+                ],
+              }),
+            );
+            controller.enqueue(frame({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }));
+            controller.enqueue(
+              frame({ choices: [], usage: { prompt_tokens: 7, completion_tokens: 4, total_tokens: 11 } }),
+            );
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          headers: { "content-type": "text/event-stream; charset=utf-8" },
+        });
+      }
+
       const chunks = ["（Mock）", "收到你的訊息", "。"];
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -308,6 +376,43 @@ describe("executeRun 執行路徑 e2e", () => {
       expect(run?.status).toBe("completed");
       expect(run?.ai_cube).toBe("official.ai.openai-compatible");
       expect(run?.agent_cube).toBe("official.agent.react");
+    },
+    30000,
+  );
+
+  test(
+    "工具迴圈：模型要求呼叫 → 宿主執行 → 結果回填 → 再回答（並寫 tool.call 稽核）",
+    async () => {
+      const before = chatRequests.length;
+      const { response } = await executeRun(deps, {
+        apiKey,
+        request: {
+          input: { messages: [{ role: "user", content: "幫我查插槽綁定狀況" }] },
+          stream: false,
+        },
+      });
+      const payload = (await response.json()) as { status: string; output: string };
+      expect(payload.status).toBe("completed");
+      // 工具跑完之後模型還是要給出答案，不是停在工具呼叫。
+      expect(payload.output).toContain("Mock");
+
+      // 第一次送出的請求要帶工具規格（信封 `allow.tools` 的來源）。
+      expect(chatRequests[before]?.tools?.map((tool) => tool.function?.name)).toContain(
+        "workspace_status",
+      );
+
+      // 第二次要把結果以 role:"tool" 回填，內容是真的查到的插槽清單。
+      const toolMessage = (chatRequests[before + 1]?.messages ?? []).find(
+        (message) => message.role === "tool",
+      );
+      expect(toolMessage?.content ?? "").toContain("核心插槽");
+
+      const rows = await listAudit(null, { action: "tool.call" });
+      expect(rows.length).toBeGreaterThanOrEqual(1);
+      expect(rows[0]?.result).toBe("allow");
+      expect(rows[0]?.resource).toBe("workspace_status");
+      const detail = JSON.parse(rows[0]!.detail_json) as Record<string, unknown>;
+      expect(detail.toolName).toBe("workspace_status");
     },
     30000,
   );

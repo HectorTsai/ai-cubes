@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import type { ToolResult, ToolSpec } from "@aicubes/shared";
 
 export interface CubeRuntimeSpec {
   id: string;
@@ -13,8 +14,24 @@ export interface WorkerBundle {
   agent: CubeRuntimeSpec;
   ai: CubeRuntimeSpec;
   skills: { id: string; slug: string; name: string; content: string }[];
-  input: { messages: { role: string; content: string }[] };
+  /**
+   * 這次執行可用的工具規格。實際執行在**宿主**（那裡才有 store、權限與稽核），
+   * Worker 只能透過 `callTool()` 發意圖。
+   */
+  tools?: ToolSpec[];
+  input: { messages: ToolMessage[] };
   limits: { maxTokens: number; timeoutMs: number; maxSteps: number };
+}
+
+/**
+ * 送給模型的訊息。除了 `role`／`content`，工具迴圈還會用到
+ * `tool_calls`（assistant 要求呼叫）與 `tool_call_id`（回填結果）。
+ */
+export interface ToolMessage {
+  role: string;
+  content: string;
+  tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
+  tool_call_id?: string;
 }
 
 const g = globalThis as unknown as {
@@ -59,6 +76,50 @@ function makeGuardedFetch(baseUrl: unknown) {
   };
 }
 
+/**
+ * Worker → 宿主的工具呼叫橋。
+ *
+ * 為什麼要橋：工具一定要在宿主執行（`store`、權限、稽核都在那邊），而 Worker
+ * 只有單向的 `postMessage`。所以這裡開一張 pending 表，把「送出去」與
+ * 「等回音」黏成一個 Promise。
+ *
+ * 逾時比宿主端（15 秒）寬 5 秒：正常情況下宿主會先回 `ok: false`，
+ * 這裡只是防「宿主整個沒回應」時 Worker 卡死到 run 逾時。
+ */
+const TOOL_WAIT_MS = 20_000;
+const pendingTools = new Map<
+  string,
+  { resolve: (result: ToolResult) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+>();
+let toolSeq = 0;
+
+function callHostTool(name: string, args: unknown): Promise<ToolResult> {
+  const id = `tool-${Date.now()}-${++toolSeq}`;
+  return new Promise<ToolResult>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingTools.delete(id);
+      reject(new Error(`工具「${name}」沒有在時限內回應`));
+    }, TOOL_WAIT_MS);
+    pendingTools.set(id, { resolve, reject, timer });
+    post({ type: "tool.exec", id, name, args });
+  });
+}
+
+function resolveHostTool(data: { id?: string; ok?: boolean; content?: string; error?: string }): void {
+  if (!data.id) return;
+  const entry = pendingTools.get(data.id);
+  if (!entry) return;
+  pendingTools.delete(data.id);
+  clearTimeout(entry.timer);
+  if (typeof data.content === "string") {
+    // 失敗也是「結果」：模型要看得到「工具說參數錯了」才有機會自己修。
+    // 只有連內容都沒有（協定層錯誤）才 reject。
+    entry.resolve({ ok: Boolean(data.ok), content: data.content });
+    return;
+  }
+  entry.reject(new Error(String(data.error ?? "工具執行失敗")));
+}
+
 async function run(bundle: WorkerBundle): Promise<void> {
   const agentModule = await import(pathToFileURL(bundle.agent.entry).href);
   const aiModule = await import(pathToFileURL(bundle.ai.entry).href);
@@ -83,6 +144,10 @@ async function run(bundle: WorkerBundle): Promise<void> {
     config: bundle.agent.config,
     skills: bundle.skills ?? [],
     ai,
+    /** 可用工具的規格；空陣列＝這次執行不帶工具。 */
+    tools: bundle.tools ?? [],
+    /** 要求宿主執行一顆工具（名字必須在信封的 allow.tools 裡，否則宿主會拒絕）。 */
+    callTool: callHostTool,
     log: makeLogger(bundle.agent.id),
     tenantId: bundle.tenantId,
     limits: bundle.limits,
@@ -109,7 +174,18 @@ async function run(bundle: WorkerBundle): Promise<void> {
 }
 
 g.onmessage = (event: MessageEvent) => {
-  const data = event.data as { type?: string; bundle?: WorkerBundle };
+  const data = event.data as {
+    type?: string;
+    bundle?: WorkerBundle;
+    id?: string;
+    ok?: boolean;
+    content?: string;
+    error?: string;
+  };
+  if (data.type === "tool.result") {
+    resolveHostTool(data);
+    return;
+  }
   if (data.type !== "init" || !data.bundle) return;
   run(data.bundle)
     .then(() => post({ type: "done" }))

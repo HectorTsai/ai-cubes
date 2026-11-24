@@ -231,6 +231,26 @@ export interface SkillPlan {
   content: string;
 }
 
+/**
+ * 平台提供給 agent 的一顆工具（應用層規劃書 §5.3）。
+ *
+ * 工具**由平台執行**，不是 cube：Worker 只能「要求」宿主執行，
+ * 參數與結果都經過宿主驗證、計時與稽核。
+ */
+export interface ToolSpec {
+  /** 模型看到的名字；同時是信封 `allow.tools` 的放行依據。 */
+  name: string;
+  description: string;
+  /** JSON Schema（object）；原樣轉成 `function.parameters` 送給模型。 */
+  parameters: Record<string, unknown>;
+}
+
+/** 工具執行結果；`content` 會變成 `role: "tool"` 的訊息內容。 */
+export interface ToolResult {
+  ok: boolean;
+  content: string;
+}
+
 export interface ExecutionPlan {
   runId: string;
   tenantId: string;
@@ -243,6 +263,11 @@ export interface ExecutionPlan {
    */
   assistant: { slug: string; name: string; systemPrompt: string } | null;
   skills: SkillPlan[];
+  /**
+   * 本次執行允許使用的工具（§5.3）。空陣列＝不帶工具，agent 就是單純的單趟呼叫。
+   * 這份清單同時是信封 `allow.tools` 的來源，宿主只認簽過名的名字。
+   */
+  tools: ToolSpec[];
   limits: {
     maxSteps: number;
     maxTokens: number;

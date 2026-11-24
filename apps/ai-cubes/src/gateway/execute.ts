@@ -19,6 +19,7 @@ import type { AssistantRecord } from "@aicubes/kernel";
 import type { Deps } from "../config";
 import { handleInternalRun, INTERNAL_AUDIENCE } from "../routes/internal-api";
 import { isPlatformReady } from "../services/bootstrap";
+import { listToolSpecs } from "../tools";
 import { evaluatePolicy } from "./policy";
 
 export interface ExecuteInput {
@@ -284,6 +285,9 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
       assistant,
       input.request.page,
       pageModel,
+      // M1：平台內建工具全部可用（唯讀）。之後要逐助手開關就是換掉這一行
+      // 的來源，不必動這條執行路徑。
+      listToolSpecs(),
     );
   } catch (error) {
     // skill 錯誤要原樣回傳（404），不要被吞成 platform.not_ready。
@@ -346,7 +350,8 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
         (cube) => `${cube.id}@${cube.version}#${cube.checksum}`,
       ),
       models: [model],
-      tools: [],
+      // 宿主執行工具的唯一放行依據（plans 已經簽進同一個信封）。
+      tools: plan.tools.map((tool) => tool.name),
     },
     limits: plan.limits,
     policy: {

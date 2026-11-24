@@ -31,6 +31,29 @@ export default {
         const apiKey = ctx.secrets.OPENAI_API_KEY;
         if (!apiKey) throw new Error("OPENAI_API_KEY 尚未設定");
 
+        /**
+         * 工具規格 → OpenAI 的 `tools` 陣列。
+         *
+         * 平台送進來的是 `ToolSpec`（`name`／`description`／`parameters`），
+         * 這裡只做形狀轉換，不改內容：參數 schema 是平台寫的，這一層不該有
+         * 自己的意見。空陣列時**不送** `tools`（有些端點看到空陣列會回 400）。
+         */
+        const toolSpecs = Array.isArray(req.tools) ? req.tools : [];
+        const toolsPayload =
+          toolSpecs.length > 0
+            ? {
+                tools: toolSpecs.map((tool) => ({
+                  type: "function",
+                  function: {
+                    name: tool.name,
+                    description: tool.description,
+                    parameters: tool.parameters || { type: "object", properties: {} },
+                  },
+                })),
+                tool_choice: "auto",
+              }
+            : {};
+
         const res = await ctx.fetch(`${baseUrl}/chat/completions`, {
           method: "POST",
           headers: {
@@ -45,6 +68,7 @@ export default {
             max_tokens: req.maxTokens ?? ctx.config.maxTokens ?? 4096,
             stream: true,
             stream_options: { include_usage: true },
+            ...toolsPayload,
           }),
           signal,
         });
@@ -60,6 +84,14 @@ export default {
         let buffer = "";
         let usage = null;
         let sawDone = false;
+        let finishReason = null;
+
+        /**
+         * 串流裡的工具呼叫是**碎片**：`id`、`function.name` 只在第一塊出現，
+         * `function.arguments` 是一段一段的 JSON 字串（可能被切成兩半）。
+         * 所以依 `index` 累積，最後才組合成完整的一次呼叫。
+         */
+        const toolCalls = new Map();
 
         const handleLine = (line) => {
           const trimmed = line.trim();
@@ -73,6 +105,20 @@ export default {
           }
         };
 
+        const absorbToolDeltas = (delta) => {
+          if (!Array.isArray(delta?.tool_calls)) return;
+          for (const piece of delta.tool_calls) {
+            const index = Number(piece.index ?? toolCalls.size);
+            const current = toolCalls.get(index) ?? { id: "", name: "", arguments: "" };
+            if (piece.id) current.id = piece.id;
+            if (piece.function?.name) current.name += piece.function.name;
+            if (typeof piece.function?.arguments === "string") {
+              current.arguments += piece.function.arguments;
+            }
+            toolCalls.set(index, current);
+          }
+        };
+
         while (!sawDone) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -82,31 +128,58 @@ export default {
           for (const line of lines) {
             const json = handleLine(line);
             if (!json) continue;
-            const delta = json.choices?.[0]?.delta?.content;
+            const choice = json.choices?.[0];
+            const delta = choice?.delta?.content;
             if (typeof delta === "string" && delta.length > 0) {
               yield { type: "delta", text: delta };
             }
+            absorbToolDeltas(choice?.delta);
             if (json.usage) {
               usage = {
                 promptTokens: json.usage.prompt_tokens ?? 0,
                 completionTokens: json.usage.completion_tokens ?? 0,
               };
             }
-            if (json.choices?.[0]?.finish_reason) sawDone = true;
+            if (choice?.finish_reason) {
+              finishReason = choice.finish_reason;
+              sawDone = true;
+            }
           }
         }
 
         if (buffer) {
           const json = handleLine(buffer);
-          const delta = json?.choices?.[0]?.delta?.content;
+          const choice = json?.choices?.[0];
+          const delta = choice?.delta?.content;
           if (typeof delta === "string" && delta.length > 0) yield { type: "delta", text: delta };
+          absorbToolDeltas(choice?.delta);
+        }
+
+        // 工具呼叫要排在 `done` 之前：agent 得先拿到「要呼叫什麼」才能決定下一步。
+        for (const [index, call] of [...toolCalls.entries()].sort((a, b) => a[0] - b[0])) {
+          let args = {};
+          if (call.arguments) {
+            try {
+              args = JSON.parse(call.arguments);
+            } catch {
+              // 模型吐了不完整的 JSON：原樣留著，讓平台端的 schema 驗證去報錯，
+              // 比在這裡默默吞掉好除錯。
+              args = { __raw: call.arguments };
+            }
+          }
+          yield {
+            type: "tool_call",
+            id: call.id || `call-${index}`,
+            name: call.name,
+            args,
+          };
         }
 
         if (!usage) {
           const promptApprox = req.messages.reduce((n, m) => n + Math.ceil(String(m.content).length / 4), 0);
           usage = { promptTokens: promptApprox, completionTokens: 0 };
         }
-        yield { type: "done", usage };
+        yield { type: "done", usage, finishReason: finishReason || "stop" };
       },
     };
   },

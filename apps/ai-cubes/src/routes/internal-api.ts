@@ -2,18 +2,33 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { Hono } from "hono";
 import { cubeDirFor, verifyCubeChecksum } from "@aicubes/cube-loader";
-import { decryptSecret, sha256Hex, stableStringify, verifyEnvelope } from "@aicubes/kernel";
+import {
+  decryptSecret,
+  sha256Hex,
+  stableStringify,
+  verifyEnvelope,
+  writeAudit,
+} from "@aicubes/kernel";
 import type { EnvelopeClaims, ExecutionPlan } from "@aicubes/shared";
 import type { Deps } from "../config";
+import { runToolCall } from "../tools";
 
 /** 內部區信封的固定 audience；公開區簽發與內部區驗證都使用此值。 */
 export const INTERNAL_AUDIENCE = "ai-cubes:internal";
+
+/** 訊息形狀與 `WorkerBundle` 一致：工具迴圈會用到 `tool_calls`／`tool_call_id`。 */
+export interface InternalMessage {
+  role: string;
+  content: string;
+  tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
+  tool_call_id?: string;
+}
 
 export interface InternalRunRequest {
   token: string;
   plan?: ExecutionPlan;
   sealed?: { aiApiKey?: string };
-  input?: { messages: { role: string; content: string }[] };
+  input?: { messages: InternalMessage[] };
 }
 
 const usedJti = new Map<string, number>();
@@ -221,9 +236,61 @@ export async function handleInternalRun(
         closeOnce();
       }, Math.min(plan.limits.timeoutMs, 300_000));
 
+      /**
+       * Worker 要求執行一顆工具。
+       *
+       * 這裡是**唯一**的執行入口，三關都在 `runToolCall()` 裡：
+       * 名字要簽進 `allow.tools`、參數要過 schema、逾時與結果大小都在那裡收斂。
+       * 不論成敗都回一筆 `tool.result`，讓模型看得到「工具說了什麼」。
+       */
+      const executeTool = async (request: {
+        id?: string;
+        name?: string;
+        args?: unknown;
+      }): Promise<void> => {
+        const id = String(request.id ?? "");
+        const name = String(request.name ?? "");
+        if (!id || !name) return;
+        const outcome = await runToolCall(
+          { store: deps.store, workspaceId: claims.tenant, runId: plan.runId },
+          { name, args: request.args, allowed: claims.allow.tools },
+        );
+        await writeAudit(deps.store, {
+          actorType: "agent",
+          actorId: plan.agent.id,
+          workspaceId: claims.tenant,
+          action: "tool.call",
+          resource: name,
+          result: outcome.ok ? "allow" : "error",
+          detail: {
+            runId: plan.runId,
+            toolName: name,
+            errorCode: outcome.errorCode,
+            latencyMs: outcome.latencyMs,
+            sizeBytes: outcome.sizeBytes,
+          },
+        });
+        try {
+          worker.postMessage({ type: "tool.result", id, ok: outcome.ok, content: outcome.content });
+        } catch {
+          // worker 已經結束（run 逾時被 terminate）：呼叫端拿不到結果，但也沒人等了。
+        }
+      };
+
       worker.onmessage = (message: MessageEvent) => {
-        const data = message.data as { type?: string; event?: { type?: string }; message?: string };
+        const data = message.data as {
+          type?: string;
+          event?: { type?: string };
+          message?: string;
+          id?: string;
+          name?: string;
+          args?: unknown;
+        };
         if (data.type === "ready") return;
+        if (data.type === "tool.exec") {
+          void executeTool(data);
+          return;
+        }
         if (data.type === "event" && data.event) {
           emit(data.event);
           return;
@@ -303,6 +370,7 @@ export async function handleInternalRun(
               content: skill.content,
             })),
           ],
+          tools: plan.tools ?? [],
           input,
           limits: plan.limits,
         },

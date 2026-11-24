@@ -7,6 +7,7 @@ import type {
   ExecutionPlan,
   InstallationStatus,
   PageModel,
+  ToolSpec,
 } from "@aicubes/shared";
 import type { PlatformStore } from "./platform-store";
 import { buildAssistantSystemPrompt } from "./assistants";
@@ -457,6 +458,11 @@ export async function resolveExecutionPlan(
   pageKey?: string | null,
   /** 那一頁自己整理的資料（`pageModelSchema`）；同樣只寫進 system prompt。 */
   pageModel?: PageModel | null,
+  /**
+   * 本次執行可用的工具（§5.3）。由應用層的 registry 決定，kernel 只負責
+   * 原樣放進計畫——履約驗證（名字要簽進 `allow.tools`）在宿主端做。
+   */
+  tools: ToolSpec[] = [],
 ): Promise<ExecutionPlan> {
   const agent = await resolveSlot(store, workspaceId, "agent");
   const ai = await resolveSlot(store, workspaceId, "ai");
@@ -515,6 +521,7 @@ export async function resolveExecutionPlan(
       name: skill.name,
       content: skill.content,
     })),
+    tools,
     limits: {
       maxSteps: 8,
       maxTokens: Number(ai.config.maxTokens ?? 8192),

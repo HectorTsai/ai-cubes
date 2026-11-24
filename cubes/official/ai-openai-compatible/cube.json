@@ -3,7 +3,7 @@
   "id": "official.ai.openai-compatible",
   "name": "OpenAI 相容模型",
   "nameEn": "openai-compatible-ai-cube",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "type": "ai-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",

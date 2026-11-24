@@ -69,6 +69,7 @@ const DETAIL_KEYS = new Set([
   "agent",
   "ai",
   "assistant",
+  "toolName",
   "decision",
   "policyDecision",
   "reasonCount",

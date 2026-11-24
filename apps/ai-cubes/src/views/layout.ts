@@ -152,6 +152,7 @@ function chatPanel(user: SessionUser | null): string {
           <button class="btn btn-ghost btn-xs" type="button" x-show="busy" @click="stop()">停止</button>
           <button class="btn btn-primary btn-sm" type="submit" :disabled="busy || !ready">送出</button>
         </div>
+        <div class="mt-1 text-[11px] text-base-content/40" x-show="toolNote" x-text="toolNote"></div>
         <div class="mt-1 flex items-center justify-between gap-2 text-[11px] text-base-content/40">
           <span x-text="meta"></span>
           <span x-show="history.mode === 'browser'" class="shrink-0"
@@ -192,6 +193,8 @@ const ALPINE_BOOT = `
           // 注意：這段字串會原樣送進瀏覽器，反引號會直接截斷這個 template literal。
           ready: true,
           meta: '',
+          // 工具呼叫的進度（「🔧 使用工具：…」）；沒有工具就一直是空的。
+          toolNote: '',
           controller: null,
           // 這一頁的資訊（script#page-model，由 layout() 內嵌）。
           // 有它助手才知道「這一頁有什麼」，不然只知道路徑。
@@ -285,6 +288,7 @@ const ALPINE_BOOT = `
             this.input = '';
             this.busy = true;
             this.meta = '';
+            this.toolNote = '';
             this.messages.push({ role: 'user', content: text });
             var index = this.messages.length;
             this.messages.push({ role: 'assistant', content: '' });
@@ -339,6 +343,12 @@ const ALPINE_BOOT = `
                   } else if (data.type === 'message.delta') {
                     append(data.delta);
                     this.scroll();
+                  } else if (data.type === 'tool.call') {
+                    // 工具是「agent 真的去查了什麼」的證據，不是雜訊：
+                    // 使用者看到這一行才知道那一句答案不是憑空生出來的。
+                    this.toolNote = '🔧 使用工具：' + data.name;
+                  } else if (data.type === 'tool.result') {
+                    this.toolNote = (data.ok ? '✓ 已完成：' : '⚠ 工具回報問題：') + data.name;
                   } else if (data.type === 'usage') {
                     this.meta = 'tokens ' + data.promptTokens + ' / ' + data.completionTokens;
                   } else if (data.type === 'run.failed') {
