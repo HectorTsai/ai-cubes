@@ -285,8 +285,9 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
       assistant,
       input.request.page,
       pageModel,
-      // M1：平台內建工具全部可用（唯讀）。之後要逐助手開關就是換掉這一行
-      // 的來源，不必動這條執行路徑。
+      // 這裡只交出「平台上目前有哪些工具」；**要不要給這個助手**由 kernel 依
+      // 助手設定的 `toolNames` 白名單過濾（`selectTools()`），再簽進信封。
+      // 所以加一顆工具不會讓所有助手自動獲得能力 —— 那是助手自己的設定。
       listToolSpecs(),
     );
   } catch (error) {

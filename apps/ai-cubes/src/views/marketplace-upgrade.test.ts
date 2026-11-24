@@ -281,6 +281,7 @@ describe("Skills / Assistants 列表：來源與版本", () => {
     outOfScopeReply: "",
     skillSlugs: [],
     useTools: false,
+    toolNames: [],
     allowedModalities: ["text"],
     maxInputBytes: 1024,
     maxMessages: 8,

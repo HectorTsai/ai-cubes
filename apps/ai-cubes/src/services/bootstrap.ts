@@ -620,6 +620,7 @@ export async function adoptLegacyOfficialResources(deps: Deps): Promise<LegacyAd
             outOfScopeReply: existing.outOfScopeReply,
             skillSlugs: existing.skillSlugs,
             useTools: existing.useTools,
+            toolNames: existing.toolNames,
             allowedModalities: existing.allowedModalities,
             maxInputBytes: existing.maxInputBytes,
             maxMessages: existing.maxMessages,

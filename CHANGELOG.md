@@ -8,6 +8,41 @@
 
 ## [Unreleased]
 
+### 新增：工具授權回到助手設定——`toolNames` 白名單、編輯頁勾選框（v1.41）
+
+**背景**：v1.40 讓 agent 真的會用工具，但「誰能用哪顆」寫在錯的地方 —— `execute.ts` 無條件把
+`listToolSpecs()` 全塞進計畫，於是**連宣告 `useTools: false` 的純聊天助手也拿得到工具**。兩顆官方
+助手（`basic-chat`、`page-helper`）都宣告「不使用任何工具」，實機卻能呼叫 `workspace_status`。
+使用者一句話點出問題：*「為什麼是我挑，不是應該是助手設定這個助手會用到什麼工具嗎」*。
+
+**做法**：授權下沉到 assistant，平台只提供能力目錄。
+
+| 層次 | 來源 | 語意 |
+| --- | --- | --- |
+| 平台有哪些工具 | `apps/ai-cubes/src/tools/` 的 registry | 能力目錄，與助手無關 |
+| 這個助手能用哪幾顆 | assistant `toolNames: string[]` | **唯一授權來源**；空＝不能用任何工具 |
+| 這次 run 帶哪些 | `selectTools()`（`packages/kernel/src/cubes.ts`）→ `plan.tools` → 簽進 `allow.tools` | 沒有 assistant 也不帶 |
+| 真正放行 | 宿主 `runToolCall()` 比對信封 `allow.tools` | 兩邊都沒列到就拒絕 |
+
+- **資料**：migration 11 加 `sys_assistants.tool_names TEXT`（可為 NULL；舊資料讀成空陣列）。
+  `AssistantRecord.toolNames`、`AssistantInput.toolNames`、`assistantSchema.toolNames`（格式 `^[a-z][a-z0-9_]{1,63}$`、上限 50 顆）。
+- **過濾只看一件事**：助手勾了才帶。`useTools` 維持它原本的意思（會不會用 Skill），不再兼任工具總開關 ——
+  兩顆開關的意義記不住。`selectTools()` 的第一條規則是「沒有 assistant → 一顆都不帶」。
+- **UI**：助手編輯頁多一區「可用工具（平台提供）」，清單直接來自 registry（多一顆工具就多一個勾選框），
+  說明寫明「勾了就給、沒勾就不給」；列表徽章拆成 `Skill N 個`／`工具 N 顆`；頁面 facts 也一起更新
+  （問「這個助手能用什麼工具」答得出來）。順手修掉表單上一個簡體字（「你是什么助手」）。
+- **不計入來源雜湊**：`hashAssistantContent()` 刻意不含 `toolNames`。理由與頁面對應相同——勾工具是
+  管理決策，不是助手內容；放進去會讓「勾一顆工具」被判定成「本機分支」而卡住市集更新。市集更新
+  assistant 時也**不動** `toolNames`（與 `enabled` 同一個原則）。
+- **行為改變**：兩顆官方助手出廠 `toolNames: []`，升級後不會自動有工具；要用工具得到
+  `/admin/assistants/:id` 勾。這是刻意的——平台多一顆工具不該讓所有助手自動獲得新能力。
+
+**驗證**：`bun test` 506 pass / 0 fail（+10）、`bunx tsc --noEmit` 乾淨；
+`.run/verify-assistant-tools.ts` 打真服務 12 項全過（表單 → 路由 → DB → 畫面往返，
+並確認其他欄位沒被整份覆寫、跑完還原原本的白名單）；`.run/verify-tools.ts` 18 項全過
+（臨時 workspace＋兩個臨時助手：有勾的走完工具迴圈、沒勾的請求裡連 `tools` 都沒有）；
+`.run/probe-real-tool-run.ts` 用真的 Qwen3.6-35B 全迴圈照常（改用臨時助手授權，不動你的設定）。
+
 ### 新增：agent 真的會用工具了——ReAct 迴圈、`tool.exec`／`tool.result` 往返、第一顆唯讀工具（v1.40）
 
 **背景**：`official.agent.react` 名字叫 ReAct，但 Re 與 Act 都沒有——它把 skills 排成 system 訊息、

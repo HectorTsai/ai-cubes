@@ -134,6 +134,9 @@ export function parseAssistantForm(form: FormData) {
     outOfScopeReply: get("outOfScopeReply"),
     skillSlugs: form.getAll("skillSlugs").map(String).filter(Boolean),
     useTools: get("useTools") === "1",
+    // 平台工具的**白名單**：勾了才有（複選框 → FormData.getAll）。
+    // 名字本身在 `assistantSchema` 會被驗格式，這裡不做第二套判斷。
+    toolNames: form.getAll("toolNames").map(String).filter(Boolean),
     allowedModalities: form.getAll("allowedModalities").map(String),
     maxInputBytes: Number(get("maxInputBytes") || 32768),
     maxMessages: Number(get("maxMessages") || 32),

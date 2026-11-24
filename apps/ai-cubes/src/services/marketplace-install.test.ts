@@ -106,6 +106,7 @@ const ASSISTANT = (systemPrompt: string) => ({
   outOfScopeReply: "我只協助說明這個頁面。",
   skillSlugs: [],
   useTools: false,
+  toolNames: [],
   allowedModalities: ["text"],
   maxInputBytes: 16384,
   maxMessages: 24,

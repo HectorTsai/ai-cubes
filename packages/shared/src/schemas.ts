@@ -406,6 +406,20 @@ export const assistantSchema = z
     outOfScopeReply: z.string().max(500).default(""),
     skillSlugs: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]{1,40}$/)).max(50).default([]),
     useTools: z.boolean().default(true),
+    /**
+     * 這個助手可以用哪幾顆**平台工具**（`ToolSpec.name`，例如 `workspace_status`）。
+     *
+     * 空陣列＝不能用任何工具。工具不是由助手（cube）自己跑，而是「助手要求、平台
+     * 執行」，所以這份清單是**白名單**：真正放行時還會再比對一次信封簽過的
+     * `allow.tools`，任何一邊沒列到就擋下。
+     *
+     * 刻意預設空：平台多了一顆工具，不會讓所有助手自動獲得新能力 —— 「這個助手
+     * 該不該動用工具」是助手自己的設定，不是平台替他決定。
+     */
+    toolNames: z
+      .array(z.string().regex(/^[a-z][a-z0-9_]{1,63}$/, "工具名稱只能用小寫英數字與底線"))
+      .max(50)
+      .default([]),
     allowedModalities: z.array(modalitySchema).min(1).default(["text"]),
     maxInputBytes: z.coerce.number().int().min(256).max(1_048_576).default(32768),
     maxMessages: z.coerce.number().int().min(1).max(50).default(32),

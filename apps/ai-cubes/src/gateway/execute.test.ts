@@ -26,9 +26,11 @@ import type { AuditSink, PlatformStore } from "@aicubes/kernel";
 import { seedOfficialCubes } from "@aicubes/cube-loader";
 import {
   clearPageAssistant,
+  listAssistants,
   resolveAssistantForPage,
   seedDefaultAssistant,
   setPageAssistant,
+  updateAssistant,
 } from "@aicubes/kernel";
 import type { AppConfig, Deps } from "../config";
 import { executeRun } from "../gateway/execute";
@@ -241,6 +243,30 @@ describe("executeRun 執行路徑 e2e", () => {
   let deps: Deps;
   let server: ReturnType<typeof Bun.serve>;
   let apiKey: string;
+  /** 頁面對應 `/` 的那個助手；工具授權的測試會直接改它的 `toolNames`。 */
+  let assistantId: string;
+
+  /** 改這個助手的工具白名單（走正式的 `updateAssistant`，不是直接寫 SQL）。 */
+  async function setAssistantTools(toolNames: string[]): Promise<void> {
+    const record = (await listAssistants(store)).find((item) => item.id === assistantId);
+    if (!record) throw new Error("找不到測試用的助手");
+    await updateAssistant(store, record.id, {
+      slug: record.slug,
+      name: record.name,
+      description: record.description,
+      systemPrompt: record.systemPrompt,
+      scopeDescription: record.scopeDescription,
+      outOfScopeReply: record.outOfScopeReply,
+      skillSlugs: record.skillSlugs,
+      useTools: record.useTools,
+      toolNames,
+      allowedModalities: record.allowedModalities,
+      maxInputBytes: record.maxInputBytes,
+      maxMessages: record.maxMessages,
+      history: record.history,
+      enabled: record.enabled,
+    });
+  }
 
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), "aicubes-e2e-"));
@@ -324,6 +350,11 @@ describe("executeRun 執行路徑 e2e", () => {
     // `resolveAssistantForRun()` 會回 null，`executeRun` 會直接拒絕。
     const seeded = await seedDefaultAssistant(store, user.id);
     await setPageAssistant(store, "/", seeded.id);
+    // 預設助手（`basic-chat`）出廠是純聊天、一顆工具都沒有；工具授權是**助手自己
+    // 的設定**（`toolNames`），所以這一組測試要自己把它打開 —— 這正是新契約：
+    // 平台有幾顆工具不重要，助手沒勾就一顆都拿不到。
+    assistantId = seeded.id;
+    await setAssistantTools(["workspace_status"]);
 
     // 稽核已經不寫 sys_audit_logs，而是走 audit 插槽；這裡掛上真的 JSONL cube。
     configureAuditSink(await openCubeSink(join(root, "audit")));
@@ -413,6 +444,40 @@ describe("executeRun 執行路徑 e2e", () => {
       expect(rows[0]?.resource).toBe("workspace_status");
       const detail = JSON.parse(rows[0]!.detail_json) as Record<string, unknown>;
       expect(detail.toolName).toBe("workspace_status");
+    },
+    30000,
+  );
+
+  test(
+    "助手沒勾工具就一顆都拿不到（白名單是助手設定，不是平台決定）",
+    async () => {
+      // 同一句話、同一個模型端點，唯一差別是助手設定裡的 `toolNames` 被清空。
+      await setAssistantTools([]);
+      try {
+        const before = chatRequests.length;
+        const toolCallsBefore = (await listAudit(null, { action: "tool.call" })).length;
+
+        const { response } = await executeRun(deps, {
+          apiKey,
+          request: {
+            input: { messages: [{ role: "user", content: "幫我查插槽綁定狀況" }] },
+            stream: false,
+          },
+        });
+        const payload = (await response.json()) as { status: string; output: string };
+        expect(payload.status).toBe("completed");
+
+        // 沒有授權 → 送給模型的請求裡根本沒有 `tools` 這個欄位，
+        // 不是「送了再擋」。模型連看到工具規格的機會都沒有。
+        expect(chatRequests[before]?.tools ?? []).toHaveLength(0);
+        // 也沒有任何 tool.call 稽核。
+        expect((await listAudit(null, { action: "tool.call" })).length).toBe(toolCallsBefore);
+        // 模型還是要回答（純文字路徑沒被工具迴圈影響）。
+        expect(payload.output).toContain("Mock");
+      } finally {
+        // 後面的測試（例如稽核斷言）依賴原本的白名單，跑完要還原。
+        await setAssistantTools(["workspace_status"]);
+      }
     },
     30000,
   );

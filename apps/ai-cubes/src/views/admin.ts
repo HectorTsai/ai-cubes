@@ -36,6 +36,7 @@ import type {
 import { entryVersions, resourceUpdateState } from "../services/marketplace";
 import { compareVersions } from "@aicubes/shared";
 import { formatExtraBody } from "../services/ai-extra";
+import { listToolSpecs } from "../tools";
 
 /**
  * 設定頁「測試」結果的畫面形狀。
@@ -2538,9 +2539,8 @@ export function adminAssistantsPage(input: {
       <td class="text-xs">${esc(assistant.scopeDescription || "不限範圍")}</td>
       <td>
         ${
-          assistant.useTools
-            ? badge(`工具 ${assistant.skillSlugs.length} 個`, "primary")
-            : badge("純聊天（不使用工具）", "neutral")
+          `${assistant.useTools ? badge(`Skill ${assistant.skillSlugs.length} 個`, "primary") : badge("不使用 Skill", "neutral")}
+           ${assistant.toolNames.length ? badge(`工具 ${assistant.toolNames.length} 顆`, "primary") : badge("不使用工具", "neutral")}`
         }
       </td>
       <td class="text-xs">${usedBy.length ? usedBy.map((key) => `<code class="font-mono">${esc(key)}</code>${normalizePageKey(key) === "/" ? "（預設）" : ""}`).join(" ") : "—"}</td>
@@ -2625,7 +2625,9 @@ export function adminAssistantsPage(input: {
           (assistant) =>
             `${assistant.name}（${assistant.enabled ? "啟用" : "停用"}，${
               assistant.source ? `官方 v${assistant.sourceVersion ?? "未記錄"}` : "本機建立"
-            }${assistant.useTools ? `，工具 ${assistant.skillSlugs.length} 個` : "，純聊天"}）`,
+            }，${assistant.useTools ? `Skill ${assistant.skillSlugs.length} 個` : "不帶 Skill"}，${
+              assistant.toolNames.length ? `平台工具 ${assistant.toolNames.join("、")}` : "不使用工具"
+            }）`,
         ),
       ),
       ...(pages.length > 0
@@ -2667,7 +2669,7 @@ export function adminAssistantsPage(input: {
           <label class="form-control"><span class="label-text">說明（一句話，給列表與市集看）</span>
             <input class="input input-bordered input-sm" name="description" maxlength="500" placeholder="協助使用者查詢訂單狀態與退款進度。" />
           </label>
-          <label class="form-control"><span class="label-text">你是什么助手、負責什麼</span>
+          <label class="form-control"><span class="label-text">你是什麼助手、負責什麼</span>
             <textarea class="textarea textarea-bordered textarea-sm" name="systemPrompt" rows="4" required placeholder="你是訂單助手，協助使用者查詢訂單狀態與退款進度。"></textarea>
           </label>
           <label class="form-control"><span class="label-text">服務範圍（不相關就委婉拒絕）</span>
@@ -2766,6 +2768,21 @@ export function adminAssistantEditPage(input: {
       </label>`,
     )
     .join("");
+  // 平台工具（宿主端執行）的勾選清單：來源就是 registry 本身，不另外維護一份
+  // 名字清單 —— 多一顆工具，這一頁就會多一個勾選框。
+  const toolChecks = listToolSpecs();
+  const toolChecksHtml = toolChecks
+    .map(
+      (tool) => `<label class="label cursor-pointer items-start justify-start gap-2">
+        <input class="checkbox checkbox-sm checkbox-primary mt-1" type="checkbox" name="toolNames" value="${esc(tool.name)}"
+          ${assistant.toolNames.includes(tool.name) ? "checked" : ""} />
+        <span class="label-text text-xs">
+          <code class="font-mono">${esc(tool.name)}</code><br />
+          <span class="text-base-content/60">${esc(tool.description)}</span>
+        </span>
+      </label>`,
+    )
+    .join("");
   const modalityChecks = ["text", "image", "audio"]
     .map(
       (modality) => `<label class="label cursor-pointer justify-start gap-2">
@@ -2778,9 +2795,15 @@ export function adminAssistantEditPage(input: {
   const pageModel: PageModel = {
     path: "/admin/assistants (編輯單一助手)",
     title: `編輯 ${assistant.name}`,
-    summary: `編輯助手「${assistant.name}」（${assistant.slug}）的 system prompt、服務範圍、超範圍回覆、可用工具、模態、上限與對話歷史，右側可以直接試聊。`,
+    summary: `編輯助手「${assistant.name}」（${assistant.slug}）的 system prompt、服務範圍、超範圍回覆、可用 Skill 與平台工具、模態、上限與對話歷史，右側可以直接試聊。`,
     facts: [
-      `這個助手目前${assistant.enabled ? "是啟用狀態" : "是停用狀態"}，${assistant.useTools ? `帶 ${assistant.skillSlugs.length} 個工具（Skill）` : "是純聊天、不帶任何工具"}。`,
+      `這個助手目前${assistant.enabled ? "是啟用狀態" : "是停用狀態"}；${
+        assistant.useTools ? `帶 ${assistant.skillSlugs.length} 個 Skill` : "不帶任何 Skill"
+      }；${
+        assistant.toolNames.length
+          ? `可以用平台工具：${assistant.toolNames.join("、")}（工具由平台執行，助手只負責要求）`
+          : "不能用任何平台工具（要在「可用工具（平台提供）」勾選才會生效）"
+      }。`,
       "systemPrompt 是「它是什麼助手、負責什麼」；服務範圍留空＝不限；超範圍回覆是超出範圍時那句固定話。",
       assistant.history.mode === "browser"
         ? `對話歷史：留在使用者自己的瀏覽器（localStorage），保留最近 ${assistant.history.maxMessages} 則，平台不保存。紀錄範圍＝${
@@ -2816,7 +2839,7 @@ export function adminAssistantEditPage(input: {
           <label class="form-control"><span class="label-text">說明</span>
             <input class="input input-bordered" name="description" maxlength="500" value="${esc(assistant.description)}" />
           </label>
-          <label class="form-control"><span class="label-text">你是什么助手、負責什麼</span>
+          <label class="form-control"><span class="label-text">你是什麼助手、負責什麼</span>
             <textarea class="textarea textarea-bordered" name="systemPrompt" rows="6" required maxlength="20000">${esc(assistant.systemPrompt)}</textarea>
           </label>
           <label class="form-control"><span class="label-text">服務範圍（留空 = 不限）</span>
@@ -2826,8 +2849,17 @@ export function adminAssistantEditPage(input: {
             <input class="input input-bordered" name="outOfScopeReply" maxlength="500" value="${esc(assistant.outOfScopeReply)}" />
           </label>
           <fieldset class="rounded-lg border border-base-300 p-3">
-            <legend class="px-1 text-xs font-medium">可用工具（Skill）</legend>
+            <legend class="px-1 text-xs font-medium">可用 Skill</legend>
             ${skillChecks || `<p class="text-xs text-base-content/50">目前沒有任何 skill，請先到「Skills」建立。</p>`}
+          </fieldset>
+          <fieldset class="rounded-lg border border-base-300 p-3">
+            <legend class="px-1 text-xs font-medium">可用工具（平台提供）</legend>
+            <p class="mb-1 text-xs text-base-content/60">
+              工具由<strong>平台</strong>執行（查資料、寫稽核），助手只能要求平台執行哪一顆。
+              <strong>勾了就給、沒勾就不給</strong>：這裡是這個助手唯一的工具授權來源，
+              平台多一顆工具不會自動打開。
+            </p>
+            ${toolChecksHtml || `<p class="text-xs text-base-content/50">平台目前沒有提供任何工具。</p>`}
           </fieldset>
           <div class="grid gap-3 md:grid-cols-3">
             <label class="form-control"><span class="label-text">最大輸入（bytes）</span>
@@ -2871,7 +2903,7 @@ export function adminAssistantEditPage(input: {
           <div class="flex flex-wrap gap-4">
             <label class="label cursor-pointer justify-start gap-2">
               <input class="checkbox checkbox-sm" type="checkbox" name="useTools" value="1" ${assistant.useTools ? "checked" : ""} />
-              <span class="label-text text-xs">允許使用工具與 skill</span>
+              <span class="label-text text-xs">允許使用 Skill（平台工具看上面那一區，兩者分開）</span>
             </label>
             <label class="label cursor-pointer justify-start gap-2">
               <input class="checkbox checkbox-sm" type="checkbox" name="enabled" value="1" ${assistant.enabled ? "checked" : ""} />

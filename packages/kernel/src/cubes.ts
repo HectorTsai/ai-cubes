@@ -421,7 +421,8 @@ export async function upsertInstallationSecret(
 /**
  * 選出這次執行要帶的 skill（規劃書 §8.1）：
  * - 沒有 assistant：維持舊行為（全部啟用，或指定單一）。
- * - `assistant.useTools = false`：一律不帶 skill / tool（例如預設聊天助手）。
+ * - `assistant.useTools = false`：一律不帶 skill（例如預設聊天助手）。
+ *   **平台工具不看這個欄位**，看 `assistant.toolNames`（見 `selectTools()`）。
  * - 有 assistant：只允許 assistant 設定的 skill；請求指定的必須在允許清單內。
  */
 function selectSkills(
@@ -445,6 +446,29 @@ function selectSkills(
   const selected = allowed.filter((skill) => skill.slug === skillSlug);
   if (selected.length === 0) throw Errors.skillUnavailable(skillSlug);
   return selected;
+}
+
+/**
+ * 選出這次執行要帶的**平台工具**（§5.3）。
+ *
+ * 規則只有一條：**助手設定勾了哪幾顆，就帶哪幾顆**（`assistant.toolNames`）。
+ * 沒勾＝這個助手不能用工具；沒有 assistant＝一顆都不帶（沒有「誰被授權」這件事，
+ * 就不要預設放行）。
+ *
+ * 刻意**不看 `useTools`**：那個欄位的歷史語意是「這個助手會不會用 Skill」
+ * （`selectSkills()` 在用），拿它當工具的總開關會變成「勾了工具還要再開一個開關
+ * 才會動」，兩顆開關的意義記不住。工具歸工具、Skill 歸 Skill。
+ *
+ * 這裡只是「計畫裡放哪些」，真正的履約檢查在宿主端：`runToolCall()` 會再比對一次
+ * 信封簽過的 `allow.tools`，兩邊都沒列到就拒絕。
+ */
+function selectTools(
+  tools: ToolSpec[],
+  assistant: AssistantRecord | null | undefined,
+): ToolSpec[] {
+  if (!assistant) return [];
+  const allowed = new Set(assistant.toolNames);
+  return tools.filter((tool) => allowed.has(tool.name));
 }
 
 export async function resolveExecutionPlan(
@@ -476,6 +500,7 @@ export async function resolveExecutionPlan(
 
   const enabledSkills = await listEnabledSkills(store);
   const selectedSkills = selectSkills(enabledSkills, skillSlug, assistant);
+  const selectedTools = selectTools(tools, assistant);
 
   const agentEntry = agent.version.manifest.entry ?? null;
   const aiEntry = ai.version.manifest.entry ?? null;
@@ -521,7 +546,7 @@ export async function resolveExecutionPlan(
       name: skill.name,
       content: skill.content,
     })),
-    tools,
+    tools: selectedTools,
     limits: {
       maxSteps: 8,
       maxTokens: Number(ai.config.maxTokens ?? 8192),

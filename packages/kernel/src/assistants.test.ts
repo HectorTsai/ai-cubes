@@ -31,6 +31,7 @@ function input(overrides: Partial<AssistantInput> = {}): AssistantInput {
     outOfScopeReply: "我只協助訂單相關問題。",
     skillSlugs: ["tone-formal"],
     useTools: true,
+    toolNames: [],
     allowedModalities: ["text"],
     maxInputBytes: 4096,
     maxMessages: 8,
@@ -464,6 +465,97 @@ describe("installAssistant（市集來源）", () => {
     expect(assistantIsLocallyModified(after)).toBe(true);
     expect(after.source).toBe("assistant.order-helper");
     expect(after.sourceVersion).toBe("1.0.0");
+    await store.close();
+  });
+});
+
+describe("平台工具白名單（toolNames）", () => {
+  test("建立時寫入、查回來一致；沒宣告就是空陣列（不能用工具）", async () => {
+    const store = await openStore(":memory:");
+    const created = await createAssistant(
+      store,
+      input({ toolNames: ["workspace_status"] }),
+      null,
+    );
+    expect(created.toolNames).toEqual(["workspace_status"]);
+    expect((await getAssistantBySlug(store, "order-helper"))?.toolNames).toEqual([
+      "workspace_status",
+    ]);
+
+    const plain = await createAssistant(store, input({ slug: "plain", toolNames: [] }), null);
+    expect(plain.toolNames).toEqual([]);
+    await store.close();
+  });
+
+  test("更新可以改白名單，也可以整個收回", async () => {
+    const store = await openStore(":memory:");
+    const created = await createAssistant(store, input({ toolNames: [] }), null);
+    const granted = await updateAssistant(
+      store,
+      created.id,
+      input({ toolNames: ["workspace_status"] }),
+    );
+    expect(granted.toolNames).toEqual(["workspace_status"]);
+    const revoked = await updateAssistant(store, created.id, input({ toolNames: [] }));
+    expect(revoked.toolNames).toEqual([]);
+    await store.close();
+  });
+
+  test("舊資料列沒有這個欄位（NULL）＝不能用任何工具，不是「全部開放」", async () => {
+    const store = await openStore(":memory:");
+    const created = await createAssistant(store, input({ toolNames: ["workspace_status"] }), null);
+    // 模擬 migration 之後的舊資料列：欄位存在但沒寫過值。
+    await store.run("UPDATE sys_assistants SET tool_names = NULL WHERE id = ?", created.id);
+    expect((await getAssistantBySlug(store, "order-helper"))?.toolNames).toEqual([]);
+    await store.close();
+  });
+
+  test("市集更新只換內容，不動管理員勾好的工具", async () => {
+    const store = await openStore(":memory:");
+    const first = input({ toolNames: [] });
+    const installed = await installAssistant(store, first, {
+      id: "assistant.order-helper",
+      version: "1.0.0",
+      hash: hashAssistantContent(first),
+    });
+    // 管理員在編輯頁勾了一顆工具。
+    await updateAssistant(
+      store,
+      installed.assistant.id,
+      input({ toolNames: ["workspace_status"] }),
+    );
+
+    const next = input({ systemPrompt: "你是訂單助手（新版）。", toolNames: [] });
+    const updated = await installAssistant(store, next, {
+      id: "assistant.order-helper",
+      version: "1.1.0",
+      hash: hashAssistantContent(next),
+    });
+    expect(updated.assistant.systemPrompt).toContain("新版");
+    expect(updated.assistant.toolNames).toEqual(["workspace_status"]);
+    await store.close();
+  });
+
+  test("工具白名單不算助手內容：勾工具不會被標成「本機分支」", async () => {
+    const store = await openStore(":memory:");
+    const first = input({ toolNames: [] });
+    const installed = await installAssistant(store, first, {
+      id: "assistant.order-helper",
+      version: "1.0.0",
+      hash: hashAssistantContent(first),
+    });
+    expect(hashAssistantContent(input({ toolNames: ["workspace_status"] }))).toBe(
+      hashAssistantContent(input({ toolNames: [] })),
+    );
+
+    const granted = await updateAssistant(
+      store,
+      installed.assistant.id,
+      input({ toolNames: ["workspace_status"] }),
+    );
+    expect(assistantIsLocallyModified(granted)).toBe(false);
+    // 真正的內容改動才算分支。
+    expect(assistantIsLocallyModified({ ...granted, systemPrompt: "改過的 prompt" })).toBe(true);
     await store.close();
   });
 });

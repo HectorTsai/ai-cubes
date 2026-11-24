@@ -42,3 +42,24 @@ describe("parseAssistantForm：對話歷史", () => {
     expect(parsed.history.maxMessages).toBe(12);
   });
 });
+
+describe("parseAssistantForm：平台工具白名單", () => {
+  function formMulti(fields: Record<string, string>, multi: Record<string, string[]>): FormData {
+    const data = form(fields);
+    for (const [key, values] of Object.entries(multi)) {
+      for (const value of values) data.append(key, value);
+    }
+    return data;
+  }
+
+  test("勾了幾個就存幾個（複選框要用 getAll，不能用 get）", () => {
+    const parsed = parseAssistantForm(
+      formMulti(BASE, { toolNames: ["workspace_status", "workspace_status"] }),
+    );
+    expect(parsed.toolNames).toEqual(["workspace_status", "workspace_status"]);
+  });
+
+  test("一個都沒勾＝空陣列（不能用任何工具），不是 undefined", () => {
+    expect(parseAssistantForm(form(BASE)).toolNames).toEqual([]);
+  });
+});

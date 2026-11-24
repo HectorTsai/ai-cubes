@@ -387,4 +387,16 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE sys_assistants ADD COLUMN source_version VARCHAR(64);
   ALTER TABLE sys_assistants ADD COLUMN source_hash VARCHAR(64);
   `,
+  // Assistant 的平台工具白名單（第 11 條）：`["workspace_status"]`。
+  //
+  // 工具由**平台**執行（宿主端）、不是 cube；助手只能「要求」平台執行哪一顆，
+  // 所以「這個助手能用哪些工具」是助手自己的設定 —— 平台多了一顆工具，不該讓
+  // 所有助手自動獲得新能力。空值／NULL 一律讀成空陣列＝不能用任何工具
+  // （`parseList()`），比預設全開安全。
+  //
+  // 欄位同樣可為 NULL、不給 DEFAULT：MariaDB 要到 10.2 才接受 `TEXT DEFAULT`，
+  // 而「同一份 DDL 跑得動 SQLite 與 MariaDB」是這個專案的硬規則。
+  `
+  ALTER TABLE sys_assistants ADD COLUMN tool_names TEXT;
+  `,
 ];

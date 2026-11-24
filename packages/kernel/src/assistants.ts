@@ -54,6 +54,8 @@ export interface AssistantRecord {
   outOfScopeReply: string;
   skillSlugs: string[];
   useTools: boolean;
+  /** 可以用哪幾顆**平台工具**（`ToolSpec.name`）；空＝不能用工具（規劃書 §5.3）。 */
+  toolNames: string[];
   allowedModalities: string[];
   maxInputBytes: number;
   maxMessages: number;
@@ -80,6 +82,7 @@ interface AssistantRow {
   out_of_scope_reply: string;
   skill_slugs: string;
   use_tools: number;
+  tool_names: string | null;
   allowed_modalities: string;
   max_input_bytes: number;
   max_messages: number;
@@ -93,7 +96,9 @@ interface AssistantRow {
   updated_at: number;
 }
 
-function parseList(value: string): string[] {
+function parseList(value: string | null | undefined): string[] {
+  // NULL／未寫入（舊資料列）＝空陣列：白名單語意下「空的」就是「什麼都不給」。
+  if (!value) return [];
   try {
     const parsed = JSON.parse(value);
     return Array.isArray(parsed) ? parsed.map(String) : [];
@@ -137,6 +142,7 @@ function mapAssistant(row: AssistantRow): AssistantRecord {
     outOfScopeReply: row.out_of_scope_reply,
     skillSlugs: parseList(row.skill_slugs),
     useTools: row.use_tools === 1,
+    toolNames: parseList(row.tool_names),
     allowedModalities: parseList(row.allowed_modalities),
     maxInputBytes: row.max_input_bytes,
     maxMessages: row.max_messages,
@@ -182,6 +188,8 @@ export interface AssistantInput {
   outOfScopeReply: string;
   skillSlugs: string[];
   useTools: boolean;
+  /** 平台工具的**白名單**（見 `assistantSchema` 的 `toolNames`）；空＝不能用工具。 */
+  toolNames: string[];
   allowedModalities: string[];
   maxInputBytes: number;
   maxMessages: number;
@@ -203,9 +211,9 @@ export async function createAssistant(
   await store.run(
     `INSERT INTO sys_assistants
       (id, slug, name, description, system_prompt, scope_description, out_of_scope_reply,
-       skill_slugs, use_tools, allowed_modalities, max_input_bytes, max_messages, history_json,
-       enabled, created_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       skill_slugs, use_tools, tool_names, allowed_modalities, max_input_bytes, max_messages,
+       history_json, enabled, created_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     input.slug,
     input.name,
@@ -215,6 +223,7 @@ export async function createAssistant(
     input.outOfScopeReply,
     JSON.stringify(input.skillSlugs),
     input.useTools ? 1 : 0,
+    JSON.stringify(input.toolNames),
     JSON.stringify(input.allowedModalities),
     input.maxInputBytes,
     input.maxMessages,
@@ -239,8 +248,9 @@ export async function updateAssistant(
   await store.run(
     `UPDATE sys_assistants
         SET slug = ?, name = ?, description = ?, system_prompt = ?, scope_description = ?,
-            out_of_scope_reply = ?, skill_slugs = ?, use_tools = ?, allowed_modalities = ?,
-            max_input_bytes = ?, max_messages = ?, history_json = ?, enabled = ?, updated_at = ?
+            out_of_scope_reply = ?, skill_slugs = ?, use_tools = ?, tool_names = ?,
+            allowed_modalities = ?, max_input_bytes = ?, max_messages = ?, history_json = ?,
+            enabled = ?, updated_at = ?
       WHERE id = ?`,
     input.slug,
     input.name,
@@ -250,6 +260,8 @@ export async function updateAssistant(
     input.outOfScopeReply,
     JSON.stringify(input.skillSlugs),
     input.useTools ? 1 : 0,
+    // 沒帶＝保留現值（市集 payload 省略這個欄位時，不該把管理員勾好的工具清掉）。
+    JSON.stringify(input.toolNames ?? existing.toolNames),
     JSON.stringify(input.allowedModalities),
     input.maxInputBytes,
     input.maxMessages,
@@ -281,7 +293,14 @@ export async function deleteAssistant(store: PlatformStore, id: string): Promise
   await store.run("DELETE FROM sys_assistants WHERE id = ?", id);
 }
 
-/** Assistant 內容欄位的雜湊（不含 `enabled`；理由見 `ResourceSourceMeta`）。 */
+/**
+ * Assistant 內容欄位的雜湊（不含 `enabled`；理由見 `ResourceSourceMeta`）。
+ *
+ * 也**不含 `toolNames`**：工具白名單是「這個助手在這個平台上被允許動用什麼」的
+ * 管理決策，跟頁面對應一樣屬於平台側設定，不是助手內容。放進來會有兩個壞處：
+ * 1. 管理員勾一顆工具就被標成「本機分支」，之後市集有新版反而不能更新；
+ * 2. 市集 payload 的 `toolNames`（通常空陣列）會在更新時把管理員的選擇清掉。
+ */
 export function hashAssistantContent(input: AssistantInput): string {
   return resourceContentHash([
     input.slug,
@@ -312,6 +331,7 @@ export function assistantIsLocallyModified(assistant: AssistantRecord): boolean 
       outOfScopeReply: assistant.outOfScopeReply,
       skillSlugs: assistant.skillSlugs,
       useTools: assistant.useTools,
+      toolNames: assistant.toolNames,
       allowedModalities: assistant.allowedModalities,
       maxInputBytes: assistant.maxInputBytes,
       maxMessages: assistant.maxMessages,
@@ -352,9 +372,10 @@ export async function installAssistant(
     await store.run(
       `INSERT INTO sys_assistants
         (id, slug, name, description, system_prompt, scope_description, out_of_scope_reply,
-         skill_slugs, use_tools, allowed_modalities, max_input_bytes, max_messages, history_json,
-         enabled, source, source_version, source_hash, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         skill_slugs, use_tools, tool_names, allowed_modalities, max_input_bytes, max_messages,
+         history_json, enabled, source, source_version, source_hash, created_by, created_at,
+         updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       input.slug,
       input.name,
@@ -364,6 +385,7 @@ export async function installAssistant(
       input.outOfScopeReply,
       JSON.stringify(input.skillSlugs),
       input.useTools ? 1 : 0,
+      JSON.stringify(input.toolNames),
       JSON.stringify(input.allowedModalities),
       input.maxInputBytes,
       input.maxMessages,
@@ -382,8 +404,8 @@ export async function installAssistant(
   await store.run(
     `UPDATE sys_assistants
         SET name = ?, description = ?, system_prompt = ?, scope_description = ?,
-            out_of_scope_reply = ?, skill_slugs = ?, use_tools = ?, allowed_modalities = ?,
-            max_input_bytes = ?, max_messages = ?, history_json = ?,
+            out_of_scope_reply = ?, skill_slugs = ?, use_tools = ?, tool_names = ?,
+            allowed_modalities = ?, max_input_bytes = ?, max_messages = ?, history_json = ?,
             source = ?, source_version = ?, source_hash = ?, updated_at = ?
       WHERE id = ?`,
     input.name,
@@ -393,6 +415,8 @@ export async function installAssistant(
     input.outOfScopeReply,
     JSON.stringify(input.skillSlugs),
     input.useTools ? 1 : 0,
+    // 工具白名單**不動**：跟 `enabled` 一樣是管理員的決定，市集更新只換內容。
+    JSON.stringify(existing.toolNames),
     JSON.stringify(input.allowedModalities),
     input.maxInputBytes,
     input.maxMessages,
@@ -665,6 +689,8 @@ const DEFAULT_ASSISTANT: AssistantInput = {
   outOfScopeReply: "抱歉，我只協助處理與此服務相關的問題。",
   skillSlugs: [],
   useTools: false,
+  // 預設聊天助手是純聊天：平台工具一顆都不給（要工具就自己去助手設定勾）。
+  toolNames: [],
   allowedModalities: ["text"],
   maxInputBytes: 32768,
   maxMessages: 32,
