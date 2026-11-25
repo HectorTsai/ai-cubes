@@ -6,10 +6,10 @@ import type { PlatformStore, SqlParam } from "./platform-store";
 import { SerialQueue, SqlError } from "./platform-store";
 
 /**
- * SQLite driver（平台預設）。
+ * `bun:sqlite` driver：**系統庫**（`data/platform.db`）用它，測試也用它。
  *
- * `official.db.sqlite` db-cube 就是包在這一層外面 —— 差別只在它多了設定檢視
- * 與 `describe()`；實際的 SQL 執行兩邊是同一份，所以這裡刻意不做兩套語意。
+ * 工作區庫由 db-cube 提供 driver（可能是遠端 MariaDB），兩邊都只用
+ * `PlatformStore` 這個介面，所以呼叫端不必知道自己在跟哪一種資料庫說話。
  */
 
 function toParams(params: SqlParam[]): never[] {

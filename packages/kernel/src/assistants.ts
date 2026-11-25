@@ -12,8 +12,8 @@ import type { PageModel } from "@aicubes/shared";
  * 2. 決定這次執行要帶哪些 skill（`useTools = false` 時完全不帶）；
  * 3. 由平台在 `/v1/runs` 前置注入 system prompt，並在第 1 道檢查擋掉明顯的注入攻擊。
  *
- * Assistant 不是 Cube。它的資料跟其他平台資料一樣，存在 db 插槽綁定的資料庫裡
- * —— 預設是 `official.db.sqlite`，管理員可以改綁到別的 db-cube。
+ * Assistant 不是 Cube。它是**工作區**的資料：跟著那個工作區的庫走
+ * （`assistants` 表，一個工作區一份），所以不同工作區可以有同名助手。
  */
 /**
  * 對話歷史政策：**由助手自己宣告，平台不替它存**（`packages/shared/src/schemas.ts`

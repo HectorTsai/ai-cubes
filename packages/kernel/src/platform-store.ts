@@ -1,9 +1,13 @@
 /**
  * 平台資料庫的抽象層。
  *
- * 為什麼要有這一層：平台的資料（帳號、綁定、稽核、Skill、Assistant）不再綁死
- * 在 `bun:sqlite`，而是由 **db 插槽綁定的 db-cube** 決定實際落在哪裡。預設是
- * `official.db.sqlite`（本機檔案），管理員可以改綁到 MariaDB 之類的遠端資料庫。
+ * 為什麼要有這一層：**工作區庫**（帳號、綁定、資源庫、Skill、Assistant…）不綁死
+ * 在 `bun:sqlite`，而是由那個工作區 `db` 插槽綁的 db-cube 決定實際落在哪裡 ——
+ * 例如 `official.db.mariadb` 連到使用者自己的 MariaDB。
+ *
+ * **系統庫不走這裡**：它是 `data/platform.db`，用 `bun:sqlite` 直接開
+ * （`db.ts` 的 `openSystemStore()`），不是 cube、不能改綁
+ * （`docs/規格草案-工作區資料庫.md` §2）。
  *
  * ## 為什麼全部都是 async
  *

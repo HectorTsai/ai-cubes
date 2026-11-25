@@ -5,9 +5,9 @@ import { newId } from "@aicubes/shared";
 // 開發者業務資料採 BYO DB：平台不代建、不託管工作區資料庫，
 // 開發者自行準備資料庫並透過所選的 db-cube 接入。
 //
-// 這裡的 `shared.db` 只是「平台共用資料」的示範容器，不是平台的系統資料庫。
-// 系統資料（帳號、綁定、稽核…）在 db 插槽綁定的資料庫裡，預設是
-// `official.db.sqlite` → `data/system.db`。
+// 這裡的 `shared.db` 只是「平台共用資料」的示範容器，不是系統庫也不是任何
+// 工作區庫。系統庫是 `data/platform.db`（5 張表）；每個工作區的資料在它自己
+// `db` 插槽綁的 db-cube 裡（`docs/規格草案-工作區資料庫.md` §2）。
 export async function provisionSharedDb(paths: Paths): Promise<string> {
   const store = openRawStore(paths.sharedDb);
   try {

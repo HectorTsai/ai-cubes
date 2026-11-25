@@ -1320,11 +1320,10 @@ export function adminRoutes(deps: Deps) {
       );
     }
 
-    // db 插槽的「設定」決定的是**平台資料放在哪個資料庫**：改了設定就可能換到另一個
-    // 實體檔案。只寫 `cube_installations.config_json` 不夠 —— 開機讀的是
-    // `data/platform.json`，指標沒動就是「重啟後照樣開舊檔案」，畫面卻說存好了。
-    // 所以走跟改綁同一條路：先確認新庫可用 → 搬資料並驗列數 → 才寫指標；任何一步
-    // 失敗都維持原狀（舊檔案、舊資料、舊指標）。
+    // db 插槽的「設定」決定的是**這個工作區的資料放在哪個資料庫**：改了設定就可能
+    // 換到另一個實體資料庫。所以不能只寫 `cube_installations.config_json` ——
+    // 真相是系統庫的 `workspaces.db_pointer`（`bindings` 裡沒有 db 這一列）。
+    // 走跟改綁同一條路：先確認新庫可用、建好表，才寫指標；失敗就維持原狀。
     if (slot === "db") {
       const outcome = await rebindWorkspaceDatabase(deps, installation.version, config);
       await writeAudit(deps.store, {
