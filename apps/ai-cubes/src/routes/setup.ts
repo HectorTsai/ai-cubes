@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import {
   createSession,
   createUser,
+  ensureJwtKey,
   ensureWorkspaceSchema,
   isBootstrapComplete,
   markBootstrapComplete,
@@ -135,6 +136,10 @@ export function setupRoutes(deps: Deps) {
       });
       await markBootstrapComplete(deps.system);
       await setSetting(deps.system, PLATFORM_SETTING_KEYS.siteName, raw.siteName);
+      // 內部執行信封（gateway → worker）的簽章金鑰只存在系統庫裡，開機那次
+      // （`index.ts`）在「還沒 setup」時整段跳過 —— 第一次 setup 之後沒有人補，
+      // 於是第一次對話就 500 `JWT key not initialized`。這裡補上，不等重啟。
+      await ensureJwtKey(deps.system, deps.config.masterKey, deps.config.paths.jwtPublicPem);
 
       // 5. 站台設定重新載入（`layout()` 讀的是快取，不能等第一次請求）。
       await loadPlatformSettings(deps.system);

@@ -27,6 +27,27 @@
 - **API Key 認證**改為逐一問每個工作區的庫（`findApiKey()`，`apps/ai-cubes/src/services/api-key-auth.ts:23`）；跨工作區用量彙總移除（`usageSummaryAll()`／`usageByWorkspace()`），用量頁只講這一個工作區，全平台數字之後併進「總覽」。
 - 文件：平台規劃書 **v8.10**（§2／§3／§4.5／§7）、應用層規劃書 **v1.46**（§3／§6）。
 
+### 修正：真的接上 MariaDB 之後才現形的三件事
+
+上面那批重構先前只在 `official.db.sqlite`（測試逃生門）上驗過。這次拿真的 MariaDB 13.0.2
+（`dui-ai:3306`，獨立的 `aicubes_e2e` 庫）從零跑完整條路徑：`POST /setup` → 綁 8 個插槽 →
+設定 AI → 跑一次對話 → 建 API Key → 打 `/v1/runs` → 掃 19 個頁面。三個問題因此曝光：
+
+- **第一次 setup 之後沒有簽章金鑰**：`ensureJwtKey()` 只在開機時跑，而開機那段在「還沒 setup」
+  時整段跳過；setup 自己也不補，於是第一次對話必定 500 `JWT key not initialized`，撐到重啟才好。
+  修法是在 `POST /setup` 的初始化流程裡補一次（`apps/ai-cubes/src/routes/setup.ts:142`）。這個 bug
+  跟資料庫無關，sqlite 上也一樣，只是先前的煙霧測試沒跑到對話。
+- **`GET /admin/assistants/pages` 是 404**：頁面對應併進 `/assistants` 同頁後，這條舊書籤被
+  `/admin/assistants/:id` 當成 `id = "pages"`，導去一個只有 POST 的路徑。補一條 GET 302 到
+  `/assistants`，並確認它排在 `:id` 之前（`apps/ai-cubes/src/routes/admin.ts:2125`）。
+- **`official.db.sqlite` 的測試逃生門**維持原狀（`AICUBES_ALLOW_SQLITE_DB=1`）：它讓 `bun test`
+  不需要 MariaDB 也能驗整條 setup，本身就是這次「先驗 sqlite、再驗 MariaDB」的第二道防線。
+
+MariaDB 這邊確認可用的東西：13 張表以 `CREATE TABLE IF NOT EXISTS` 一次建完（多語句 `exec`）、
+`bindings.developer_access` 三態落庫、`secrets` 以 master key 加密後寫入、`runs`／`usage_records`
+記到 token 數、API Key 的跨工作區查找、`/v1/models` 與 `/v1/runs` 回應 `status: "completed"`。
+`platform.db` 仍然只有 5 張表，兩個庫沒有重疊。
+
 ### 變更：`/admin` 收斂成只剩系統設定與稽核（應用層 v1.45／平台 v8.9）
 
 `/admin` 底下原本還有資源庫、市集、骨架、Skill、Assistant —— 但它們都不是「平台自己的設定」，

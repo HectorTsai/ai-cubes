@@ -2120,6 +2120,9 @@ export function adminRoutes(deps: Deps) {
   router.post("/admin/skills/:id/restore", (c) => c.redirect(`/skills/${c.req.param("id")}`));
   router.post("/admin/skills/:id/toggle", (c) => c.redirect("/skills"));
   router.get("/admin/assistants", (c) => c.redirect("/assistants"));
+  // 頁面對應不再是獨立頁：它跟助手清單畫在同一頁（`views/admin.ts` 的 assistantListPage）。
+  // 一定要排在 `:id` 前面，否則會被當成 id = "pages"，導去一個不存在的 GET 頁（404）。
+  router.get("/admin/assistants/pages", (c) => c.redirect("/assistants"));
   router.get("/admin/assistants/:id", (c) => c.redirect(`/assistants/${c.req.param("id")}`));
   router.post("/admin/assistants", (c) => c.redirect("/assistants"));
   router.post("/admin/assistants/pages", (c) => c.redirect("/assistants"));

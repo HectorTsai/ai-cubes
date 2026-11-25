@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -7,6 +7,7 @@ import {
   createWorkspace,
   deriveSubkey,
   ensureDirs,
+  getActiveJwtKey,
   getMasterKey,
   markBootstrapComplete,
   openStore,
@@ -224,5 +225,11 @@ describe("POST /setup 直接簽發 session", () => {
       headers: { cookie: cookie.split(";")[0]! },
     });
     expect(authed.status).toBe(200);
+
+    // 內部執行信封的簽章金鑰只存在系統庫（`jwt_keys`），而開機那次建立金鑰的
+    // 程式在「還沒 setup」時整段跳過。setup 不自己補一次，第一次對話就會
+    // 500 `JWT key not initialized` —— 而且撐得到重啟才修好，中間每一步都失敗。
+    expect(await getActiveJwtKey(workspaces.system)).not.toBeNull();
+    expect(existsSync(join(root, "data", "jwt-public.pem"))).toBe(true);
   });
 });

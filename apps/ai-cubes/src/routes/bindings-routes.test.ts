@@ -129,5 +129,11 @@ describe("GET /bindings 依角色分流", () => {
     const oldDev = await get("/app/bindings", devCookie);
     expect(oldDev.status).toBe(302);
     expect(oldDev.headers.get("location")).toBe("/bindings");
+
+    // 頁面對應已經併進 `/assistants` 同一頁；這條舊書籤曾經被 `/admin/assistants/:id`
+    // 當成 id = "pages"，導去一個沒有 GET 的頁面（404）。
+    const oldPages = await get("/admin/assistants/pages", adminCookie);
+    expect(oldPages.status).toBe(302);
+    expect(oldPages.headers.get("location")).toBe("/assistants");
   });
 });
