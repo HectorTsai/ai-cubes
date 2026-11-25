@@ -551,7 +551,7 @@ export function adminMarketplacePage(input: {
   /** 工作區安裝的提醒：管理員按更新不會代為更新別人的工作區。 */
   const workspaceNote = (state: InstalledCubeState): string =>
     state.workspaceInstalls > 0
-      ? `<span class="text-[10px] text-base-content/40">另有 ${state.workspaceInstalls} 個工作區在用</span>`
+      ? `<span class="text-[10px] text-base-content/40">另有 ${state.workspaceInstalls} 個未綁定的安裝</span>`
       : "";
 
   const actionFor = (entry: MarketplaceCubeEntry): string => {

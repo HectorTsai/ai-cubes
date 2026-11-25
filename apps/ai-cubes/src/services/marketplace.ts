@@ -370,8 +370,9 @@ export interface InstalledCubeState {
  * 用它」——這些都不是 `listCubeVersions()` 回答得了的。用一次 join 查，避免每張
  * 卡片各查一次。
  *
- * 平台綁定取「installation 的 workspace_id 是 NULL 且有 bound 綁定」那一列；
- * 工作區安裝則是 installation 有 `workspace_id`（含未綁定的安裝）。
+ * **一個 store 就是一個工作區**，所以「平台安裝」與「工作區安裝」不再靠
+ * `workspace_id` 區分：這個庫裡的安裝全部屬於這一個工作區。綁定表也只認得
+ * 自己那一列（`bindings` 沒有 `workspace_id`）。
  */
 export async function cubeInstallStates(
   store: PlatformStore,
@@ -379,29 +380,30 @@ export async function cubeInstallStates(
   const rows = await store.all<{
     cube_id: string;
     version: string;
-    workspace_id: string | null;
+    installation_id: string;
     slot: string | null;
   }>(
-    `SELECT v.cube_id, v.version, i.workspace_id, b.slot
+    `SELECT v.cube_id, v.version, i.id AS installation_id, b.slot
        FROM cube_installations i
        JOIN cube_versions v ON v.id = i.cube_version_id
        LEFT JOIN bindings b ON b.installation_id = i.id AND b.binding_mode = 'bound'`,
   );
-  const out: Record<string, InstalledCubeState & { workspaces: Set<string> }> = {};
+  const out: Record<string, InstalledCubeState & { unbound: number }> = {};
   for (const row of rows) {
     const state = (out[row.cube_id] ??= {
       versions: [],
       boundSlot: null,
       boundVersion: null,
       workspaceInstalls: 0,
-      workspaces: new Set<string>(),
+      unbound: 0,
     });
     if (!state.versions.includes(row.version)) state.versions.push(row.version);
-    if (row.workspace_id === null && row.slot) {
+    if (row.slot) {
       state.boundSlot = row.slot;
       state.boundVersion = row.version;
+    } else {
+      state.unbound += 1;
     }
-    if (row.workspace_id !== null) state.workspaces.add(row.workspace_id);
   }
   const result: Record<string, InstalledCubeState> = {};
   for (const [cubeId, state] of Object.entries(out)) {
@@ -412,7 +414,7 @@ export async function cubeInstallStates(
       }),
       boundSlot: state.boundSlot,
       boundVersion: state.boundVersion,
-      workspaceInstalls: state.workspaces.size,
+      workspaceInstalls: state.unbound,
     };
   }
   return result;

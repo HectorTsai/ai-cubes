@@ -463,7 +463,7 @@ export function adminRoutes(deps: Deps) {
         user,
         stats: {
           users: await count(deps.store, "SELECT COUNT(*) AS n FROM users"),
-          workspaces: await count(deps.store, "SELECT COUNT(*) AS n FROM workspaces"),
+          workspaces: await count(deps.system, "SELECT COUNT(*) AS n FROM workspaces"),
           cubes: await count(
             deps.store,
             "SELECT COUNT(*) AS n FROM cube_versions WHERE status = 'published'",

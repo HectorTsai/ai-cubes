@@ -226,7 +226,7 @@ describe("市集卡片：Cube 的綁定狀態", () => {
     expect(html).not.toContain('/marketplace/official.ai.openai-compatible/download');
   });
 
-  test("綁定中但市集有新版：給更新，並提醒工作區不會跟著升", () => {
+  test("綁定中但市集有新版：給更新，並提醒同一個工作區還有未綁定的安裝", () => {
     const html = page(undefined, [cube("1.3.0")], {
       "official.ai.openai-compatible": {
         versions: ["1.2.0"],
@@ -237,7 +237,8 @@ describe("市集卡片：Cube 的綁定狀態", () => {
     });
     expect(html).toContain("綁定中 v1.2.0");
     expect(html).toContain(">更新<");
-    expect(html).toContain("另有 2 個工作區在用");
+    // 一個 store 就是一個工作區，所以這裡算的是「同一個工作區裡還沒綁定的安裝」。
+    expect(html).toContain("另有 2 個未綁定的安裝");
   });
 
   test("綁定中但市集較舊：不給 update，寫「市集較舊」", () => {
