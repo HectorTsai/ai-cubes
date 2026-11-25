@@ -1,9 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import type { CubeCapability, CubeManifest } from "@aicubes/shared";
+import type { BindingMode, CubeCapability, CubeManifest, DeveloperAccess } from "@aicubes/shared";
 import { openStore } from "./db";
 import type { PlatformStore } from "./platform-store";
 import type { InstallationView } from "./cubes";
-import { createInstallation, getInstallation, resolveSlot, setBinding } from "./cubes";
+import {
+  createInstallation,
+  getInstallation,
+  getSystemBinding,
+  getWorkspaceBinding,
+  resolveSlot,
+  setBinding,
+} from "./cubes";
 import {
   PLATFORM_API_VERSION,
   missingRequiredSlots,
@@ -13,8 +20,67 @@ import {
   verifyContract,
   verifySlotCapability,
 } from "./contract";
+import {
+  bootstrapSystemAdmin,
+  createUser,
+  createWorkspace,
+  getSystemWorkspace,
+  isSystemWorkspace,
+} from "./auth";
+import { adoptPlatformBindingsToSystemWorkspace } from "./migrations";
 import { getSlot, installSlot } from "./slots";
 import type { SlotDefinition } from "@aicubes/shared";
+
+/**
+ * 系統工作區＝平台（平台規劃書 §2）。
+ *
+ * migration 12 之後沒有 `platform` scope 了：平台綁定就是**系統工作區的綁定**，
+ * 平台安裝也就是系統工作區擁有的安裝。測試要比照正式資料，所以先建一個
+ * `system_admin` + 工作區（`sys_cube_installations.workspace_id` 有 FK）。
+ */
+async function systemWorkspaceId(store: PlatformStore): Promise<string> {
+  const existing = await getSystemWorkspace(store);
+  if (existing) return existing.id;
+  const { workspace } = await bootstrapSystemAdmin(store, {
+    email: "admin@test.local",
+    displayName: "系統管理員",
+    passwordHash: "not-a-real-hash",
+  });
+  return workspace.id;
+}
+
+/** 平台安裝＝系統工作區擁有的安裝實例。 */
+async function platformInstallation(
+  store: PlatformStore,
+  versionId: string,
+  config?: Record<string, unknown>,
+) {
+  return createInstallation(store, { workspaceId: await systemWorkspaceId(store), versionId, config });
+}
+
+/** 一個真的開發者工作區（安裝表的 workspace_id 有 FK，不能拿假 id 塞）。 */
+async function developerWorkspace(store: PlatformStore): Promise<string> {
+  const user = await createUser(store, {
+    email: "dev@test.local",
+    displayName: "開發者",
+    passwordHash: "not-a-real-hash",
+    role: "developer",
+  });
+  return (await createWorkspace(store, user.id, "開發者")).id;
+}
+
+/** 平台綁定＝系統工作區的綁定。 */
+async function bindSystem(
+  store: PlatformStore,
+  input: {
+    slot: string;
+    installationId?: string | null;
+    bindingMode?: BindingMode;
+    developerAccess?: DeveloperAccess;
+  },
+) {
+  return setBinding(store, { ...input, workspaceId: await systemWorkspaceId(store) });
+}
 
 /**
  * 測試用的插槽定義。
@@ -291,11 +357,8 @@ describe("插槽 API 契約（sys_slots.capabilities）", () => {
         provides: [capability("db.provider", "1.0"), capability("db.platform", "1.0")],
       }),
     );
-    const dbInstallation = await createInstallation(store, {
-      workspaceId: null,
-      versionId: dbVersion,
-    });
-    await setBinding(store, { scope: "platform", slot: "db", installationId: dbInstallation.id });
+    const dbInstallation = await platformInstallation(store, dbVersion);
+    await bindSystem(store, { slot: "db", installationId: dbInstallation.id });
 
     const fakeAudit = manifest({
       id: "official.audit.fake",
@@ -328,8 +391,8 @@ describe("requiresSlots（Cube 互相參照）", () => {
   async function boundPlatformDb(store: PlatformStore) {
     await installTestSlots(store);
     const versionId = await insertVersion(store, manifest({ id: "official.db", type: "db-cube" }));
-    const installation = await createInstallation(store, { workspaceId: null, versionId });
-    await setBinding(store, { scope: "platform", slot: "db", installationId: installation.id });
+    const installation = await platformInstallation(store, versionId);
+    await bindSystem(store, { slot: "db", installationId: installation.id });
     return installation;
   }
 
@@ -398,10 +461,10 @@ describe("verifyBoundInstallation", () => {
       manifest({ id: "official.agent", requires: [capability("ai.provider", "1.0")] }),
     );
 
-    const aiInst = await createInstallation(store, { workspaceId: null, versionId: aiVersion });
-    const agentInst = await createInstallation(store, { workspaceId: null, versionId: agentVersion });
-    await setBinding(store, { scope: "platform", slot: "ai", installationId: aiInst.id });
-    await setBinding(store, { scope: "platform", slot: "agent", installationId: agentInst.id });
+    const aiInst = await platformInstallation(store, aiVersion);
+    const agentInst = await platformInstallation(store, agentVersion);
+    await bindSystem(store, { slot: "ai", installationId: aiInst.id });
+    await bindSystem(store, { slot: "agent", installationId: agentInst.id });
 
     const result = await verifyBoundInstallation(store, agentInst.id);
     expect(result.ok).toBe(true);
@@ -415,8 +478,8 @@ describe("verifyBoundInstallation", () => {
       store,
       manifest({ id: "official.agent", requires: [capability("ai.provider", "1.0")] }),
     );
-    const agentInst = await createInstallation(store, { workspaceId: null, versionId: agentVersion });
-    await setBinding(store, { scope: "platform", slot: "agent", installationId: agentInst.id });
+    const agentInst = await platformInstallation(store, agentVersion);
+    await bindSystem(store, { slot: "agent", installationId: agentInst.id });
 
     const result = await verifyBoundInstallation(store, agentInst.id);
     expect(result.ok).toBe(false);
@@ -430,8 +493,8 @@ describe("verifyBoundInstallation", () => {
       store,
       manifest({ id: "official.agent", requires: [capability("ai.provider", "1.0")] }),
     );
-    const agentInst = await createInstallation(store, { workspaceId: null, versionId: agentVersion });
-    await setBinding(store, { scope: "platform", slot: "agent", installationId: agentInst.id });
+    const agentInst = await platformInstallation(store, agentVersion);
+    await bindSystem(store, { slot: "agent", installationId: agentInst.id });
 
     const probe: InstallationView = {
       id: "pending",
@@ -453,37 +516,40 @@ describe("verifyBoundInstallation", () => {
 describe("resolveSlot 綁定解析順序（§4.4）", () => {
   const WS = "ws_test";
 
-  async function boundPlatformAi(store: PlatformStore, allowInherit: boolean) {
+  async function boundPlatformAi(store: PlatformStore, developerAccess: DeveloperAccess) {
     // 能不能開放繼承由插槽定義決定，所以要先裝定義（ai 是 inheritable: true）。
     await installTestSlots(store);
     const versionId = await insertVersion(
       store,
       manifest({ id: "official.ai", type: "ai-cube", provides: [capability("ai.provider", "1.0")] }),
     );
-    const installation = await createInstallation(store, { workspaceId: null, versionId });
-    await setBinding(store, { scope: "platform", slot: "ai", installationId: installation.id, allowInherit });
+    const installation = await platformInstallation(store, versionId);
+    await bindSystem(store, {
+      slot: "ai",
+      installationId: installation.id,
+      developerAccess,
+    });
     return installation;
   }
 
-  test("workspace 未綁定時繼承平台（allow_inherit = true）", async () => {
+  test("workspace 未綁定時繼承系統綁定（developer_access = fallback）", async () => {
     const store = await openStore(":memory:");
-    const platform = await boundPlatformAi(store, true);
+    const platform = await boundPlatformAi(store, "fallback");
     expect((await resolveSlot(store, WS, "ai"))?.id).toBe(platform.id);
     await store.close();
   });
 
-  test("平台未開放繼承時 workspace 拿不到", async () => {
+  test("developer_access = off 時 workspace 拿不到", async () => {
     const store = await openStore(":memory:");
-    await boundPlatformAi(store, false);
+    await boundPlatformAi(store, "off");
     expect(await resolveSlot(store, WS, "ai")).toBeNull();
     await store.close();
   });
 
   test("workspace none 阻斷平台 fallback", async () => {
     const store = await openStore(":memory:");
-    await boundPlatformAi(store, true);
+    await boundPlatformAi(store, "fallback");
     await setBinding(store, {
-      scope: "workspace",
       workspaceId: WS,
       slot: "ai",
       installationId: null,
@@ -495,9 +561,8 @@ describe("resolveSlot 綁定解析順序（§4.4）", () => {
 
   test("workspace bound 指向他人 installation 時不 fallback 回平台", async () => {
     const store = await openStore(":memory:");
-    const platform = await boundPlatformAi(store, true);
+    const platform = await boundPlatformAi(store, "fallback");
     await setBinding(store, {
-      scope: "workspace",
       workspaceId: WS,
       slot: "ai",
       installationId: platform.id,
@@ -506,19 +571,156 @@ describe("resolveSlot 綁定解析順序（§4.4）", () => {
     await store.close();
   });
 
+  test("developer_access = only：開發者拿到系統安裝，且不能自己綁", async () => {
+    const store = await openStore(":memory:");
+    const systemInstallation = await boundPlatformAi(store, "only");
+    const dev = await developerWorkspace(store);
+
+    expect((await resolveSlot(store, dev, "ai"))?.id).toBe(systemInstallation.id);
+    await expect(
+      setBinding(store, { workspaceId: dev, slot: "ai", installationId: systemInstallation.id }),
+    ).rejects.toThrow();
+
+    await store.close();
+  });
+
+  test("only 之後，開發者原本自綁的那條列會被忽略", async () => {
+    const store = await openStore(":memory:");
+    const systemInstallation = await boundPlatformAi(store, "fallback");
+    const dev = await developerWorkspace(store);
+    const devVersion = await insertVersion(
+      store,
+      manifest({ id: "official.ai.dev", type: "ai-cube", provides: [capability("ai.provider", "1.0")] }),
+    );
+    const own = await createInstallation(store, { workspaceId: dev, versionId: devVersion });
+    await setBinding(store, { workspaceId: dev, slot: "ai", installationId: own.id });
+    expect((await resolveSlot(store, dev, "ai"))?.id).toBe(own.id);
+
+    // 管理員改成「只能用系統那一顆」：舊的開發者綁定列刻意不刪，解析時要忽略。
+    await bindSystem(store, {
+      slot: "ai",
+      installationId: systemInstallation.id,
+      developerAccess: "only",
+    });
+    expect((await resolveSlot(store, dev, "ai"))?.id).toBe(systemInstallation.id);
+
+    await store.close();
+  });
+
+  test("系統工作區自己看得到不可繼承的插槽（db）", async () => {
+    const store = await openStore(":memory:");
+    await installTestSlots(store);
+    const versionId = await insertVersion(store, manifest({ id: "official.db", type: "db-cube" }));
+    const installation = await platformInstallation(store, versionId);
+    await bindSystem(store, { slot: "db", installationId: installation.id });
+
+    const system = await systemWorkspaceId(store);
+    expect((await resolveSlot(store, system, "db"))?.id).toBe(installation.id);
+    // 開發者沒有自綁、db 又不可繼承 → 解析不到。
+    expect(await resolveSlot(store, await developerWorkspace(store), "db")).toBeNull();
+
+    await store.close();
+  });
+
   test("db 插槽不可開放繼承", async () => {
     const store = await openStore(":memory:");
     await installTestSlots(store);
     const versionId = await insertVersion(store, manifest({ id: "official.db", type: "db-cube" }));
-    const installation = await createInstallation(store, { workspaceId: null, versionId });
+    const installation = await platformInstallation(store, versionId);
     await expect(
-      setBinding(store, {
-        scope: "platform",
+      bindSystem(store, {
         slot: "db",
         installationId: installation.id,
-        allowInherit: true,
+        developerAccess: "fallback",
       }),
     ).rejects.toThrow();
+    await store.close();
+  });
+});
+
+/**
+ * 系統工作區（平台規劃書 §2）：平台不是另一層，它就是第一個工作區。
+ *
+ * 這幾條釘住「怎麼認出它」與「舊資料怎麼搬家」—— 沒有 `is_platform` 欄位，
+ * 判定一律走 `sys_users.role`。
+ */
+describe("系統工作區與 migration 13", () => {
+  test("getSystemWorkspace：尚未 setup 時回 null", async () => {
+    const store = await openStore(":memory:");
+    expect(await getSystemWorkspace(store)).toBeNull();
+    expect(await isSystemWorkspace(store, null)).toBe(false);
+    expect(await isSystemWorkspace(store, "ws_whatever")).toBe(false);
+    await store.close();
+  });
+
+  test("getSystemWorkspace：就是 system_admin 的工作區，開發者不是", async () => {
+    const store = await openStore(":memory:");
+    const system = await systemWorkspaceId(store);
+    const dev = await developerWorkspace(store);
+
+    expect((await getSystemWorkspace(store))?.id).toBe(system);
+    expect(await isSystemWorkspace(store, system)).toBe(true);
+    expect(await isSystemWorkspace(store, dev)).toBe(false);
+    await store.close();
+  });
+
+  test("migration 13：平台綁定與平台安裝歸給系統工作區", async () => {
+    const store = await openStore(":memory:");
+    const system = await systemWorkspaceId(store);
+    const versionId = await insertVersion(store, manifest({ id: "official.db", type: "db-cube" }));
+
+    // 鋪「搬遷前」的資料：platform scope、安裝的 workspace_id 是 NULL。
+    await store.run(
+      `INSERT INTO sys_cube_installations
+        (id, workspace_id, cube_version_id, config_json, status, isolation_level, created_at)
+       VALUES ('inst_legacy', NULL, ?, '{}', 'active', 'worker', ?)`,
+      versionId,
+      Date.now(),
+    );
+    await store.run(
+      `INSERT INTO sys_bindings
+        (id, scope, scope_key, workspace_id, slot, installation_id, binding_mode,
+         allow_inherit, developer_access, priority, created_at)
+       VALUES ('bnd_legacy', 'platform', 'platform', NULL, 'db', 'inst_legacy', 'bound', 0, 'off', 0, ?)`,
+      Date.now(),
+    );
+
+    await adoptPlatformBindingsToSystemWorkspace(store);
+
+    expect((await getWorkspaceBinding(store, system, "db"))?.installation_id).toBe("inst_legacy");
+    expect((await getSystemBinding(store, "db"))?.installation_id).toBe("inst_legacy");
+    expect((await getInstallation(store, "inst_legacy"))?.workspaceId).toBe(system);
+    await store.close();
+  });
+
+  test("migration 13：撞列時以系統綁定為準", async () => {
+    const store = await openStore(":memory:");
+    const system = await systemWorkspaceId(store);
+    const versionId = await insertVersion(store, manifest({ id: "official.db", type: "db-cube" }));
+    const systemInst = await platformInstallation(store, versionId);
+    const workspaceInst = await createInstallation(store, { workspaceId: system, versionId });
+
+    // 系統工作區先有一條自綁（會被丟棄），平台那邊是正式設定（要留）。
+    await setBinding(store, { workspaceId: system, slot: "db", installationId: workspaceInst.id });
+    await store.run(
+      `INSERT INTO sys_bindings
+        (id, scope, scope_key, workspace_id, slot, installation_id, binding_mode,
+         allow_inherit, developer_access, priority, created_at)
+       VALUES ('bnd_platform', 'platform', 'platform', NULL, 'db', ?, 'bound', 0, 'off', 0, ?)`,
+      systemInst.id,
+      Date.now(),
+    );
+
+    await adoptPlatformBindingsToSystemWorkspace(store);
+
+    expect((await getWorkspaceBinding(store, system, "db"))?.installation_id).toBe(systemInst.id);
+    await store.close();
+  });
+
+  test("migration 13：沒有 system_admin 時整段跳過", async () => {
+    const store = await openStore(":memory:");
+    await adoptPlatformBindingsToSystemWorkspace(store);
+    expect(await store.all("SELECT id FROM sys_bindings")).toEqual([]);
     await store.close();
   });
 });

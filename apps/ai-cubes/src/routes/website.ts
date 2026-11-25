@@ -11,9 +11,8 @@ import { loginSchema, registerSchema } from "@aicubes/shared";
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { clearSessionCookie, setSessionCookie, SESSION_COOKIE } from "../middleware/session";
-import { isAuthBound } from "../services/bootstrap";
 import { loadPlatformSettings } from "../services/platform-settings";
-import { authIssueToken, authLogin, authRegister } from "../services/platform-auth";
+import { authIssueToken, authRegister, loadAuthCube, platformLogin } from "../services/platform-auth";
 import { docsPage, landingPage, loginPage, registerPage } from "../views/public";
 
 function homeFor(role: string): string {
@@ -33,25 +32,34 @@ export function websiteRoutes(deps: Deps) {
 
   router.get("/login", async (c) => {
     if (!(await isBootstrapComplete(deps.store))) return c.redirect("/setup");
-    // auth 尚未綁定時還沒有登入機制，直接以系統管理員身分進入後台。
-    if (!(await isAuthBound(deps.store))) return c.redirect("/admin");
     const user = c.get("user");
     if (user) return c.redirect(homeFor(user.role));
+    // auth 插槽還沒就緒 → 本機管理員登入（`platformLogin()` 的 local 分支）。
+    // 不再像以前那樣直接 redirect 到 /admin：那等於「任何人打 /login 都登入成功」。
+    if (!(await loadAuthCube(deps))) {
+      return c.html(loginPage(undefined, { allowRegister: false, localAuth: true }));
+    }
     const settings = await loadPlatformSettings(deps.store);
     return c.html(loginPage(undefined, { allowRegister: settings.registration }));
   });
 
   router.post("/login", async (c) => {
     if (!(await isBootstrapComplete(deps.store))) return c.redirect("/setup");
-    if (!(await isAuthBound(deps.store))) return c.redirect("/admin");
+    const localAuth = !(await loadAuthCube(deps));
+    const retry = async (message: string, status: 400 | 401) => {
+      const allowRegister = localAuth
+        ? false
+        : (await loadPlatformSettings(deps.store)).registration;
+      return c.html(loginPage(message, { allowRegister, localAuth }), status);
+    };
     const body = await c.req.parseBody();
     const parsed = loginSchema.safeParse({
       email: String(body.email ?? ""),
       password: String(body.password ?? ""),
     });
-    if (!parsed.success) return c.html(loginPage("請輸入有效的 Email 與密碼"), 400);
+    if (!parsed.success) return retry("請輸入有效的 Email 與密碼", 400);
     try {
-      const { user, session } = await authLogin(deps, {
+      const { user, session, mode } = await platformLogin(deps, {
         email: parsed.data.email,
         password: parsed.data.password,
         ip: c.req.header("x-forwarded-for") ?? null,
@@ -61,20 +69,22 @@ export function websiteRoutes(deps: Deps) {
       await writeAudit(deps.store, {
         actorType: "user",
         actorId: user.id,
-        action: "auth.login",
+        action: mode === "local" ? "auth.login.local" : "auth.login",
         result: "ok",
       });
       return c.redirect(homeFor(user.role));
     } catch (error) {
       const appError = error as { status?: number };
-      if (appError.status === 401) return c.html(loginPage("Email 或密碼不正確"), 401);
+      if (appError.status === 401) return retry("Email 或密碼不正確", 401);
       throw error;
     }
   });
 
   router.get("/register", async (c) => {
     if (!(await isBootstrapComplete(deps.store))) return c.redirect("/setup");
-    if (!(await isAuthBound(deps.store))) return c.redirect("/admin");
+    if (!(await loadAuthCube(deps))) {
+      return errorPage(403, "尚未綁定 auth 插槽，目前不開放註冊。請先由系統管理員綁定 auth。");
+    }
     const user = c.get("user");
     if (user) return c.redirect(homeFor(user.role));
     const settings = await loadPlatformSettings(deps.store);
@@ -87,7 +97,9 @@ export function websiteRoutes(deps: Deps) {
 
   router.post("/register", async (c) => {
     if (!(await isBootstrapComplete(deps.store))) return c.redirect("/setup");
-    if (!(await isAuthBound(deps.store))) return c.redirect("/admin");
+    if (!(await loadAuthCube(deps))) {
+      return errorPage(403, "尚未綁定 auth 插槽，目前不開放註冊。請先由系統管理員綁定 auth。");
+    }
     const settings = await loadPlatformSettings(deps.store);
     if (!settings.registration) {
       return c.html(loginPage("這個站台目前不開放註冊，請聯絡管理員。"), 403);

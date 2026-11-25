@@ -33,17 +33,18 @@ import {
   CubePlatformStore,
   PLATFORM_TABLES,
   getCubeVersionByRef,
-  getPlatformBinding,
+  getSystemBinding,
   platformDatabaseProblem,
   runMigrations,
   setBinding,
+  setSystemBinding,
   stableStringify,
   verifyBoundInstallation,
 } from "@aicubes/kernel";
 import type { DbCubeContract, Paths, PlatformStore } from "@aicubes/kernel";
 import type { CubeManifest, CubeVersionRecord } from "@aicubes/shared";
 import type { Deps } from "../config";
-import { ensurePlatformInstallation } from "./bootstrap";
+import { ensureSystemInstallation } from "./bootstrap";
 
 export const DEFAULT_PLATFORM_CUBE = "official.db.sqlite";
 
@@ -355,7 +356,7 @@ export async function ensurePlatformDbBinding(
 ): Promise<string | null> {
   const version = await getCubeVersionByRef(deps.store, pointer.cubeId, pointer.version);
   if (!version) return null;
-  const installationId = await ensurePlatformInstallation(deps, version, pointer.config);
+  const installationId = await ensureSystemInstallation(deps, version, pointer.config);
   // 綁定即驗證：開機補上的這條綁定同樣要過契約。不驗的話，`unverified` 會一直
   // 留在「被 db 綁定指著」的那一列上（舊版改綁流程留下的就是這樣，之後每次開機
   // 都只是把 config 寫回去，狀態永遠翻不過來）。
@@ -365,14 +366,12 @@ export async function ensurePlatformDbBinding(
   if (!check.ok) {
     console.warn(`[ai-cubes] db 插槽契約驗證未通過：${check.reasons.join("；")}`);
   }
-  const existing = await getPlatformBinding(deps.store, "db");
+  const existing = await getSystemBinding(deps.store, "db");
   if (existing?.installation_id === installationId) return installationId;
-  await setBinding(deps.store, {
-    scope: "platform",
+  await setSystemBinding(deps.store, {
     slot: "db",
     installationId,
     bindingMode: "bound",
-    allowInherit: false,
   });
   return installationId;
 }
@@ -472,7 +471,7 @@ export async function rebindPlatformDatabase(
     }
 
     // 綁定列寫進新資料庫，重啟後它就是平台資料庫。
-    const installationId = await ensurePlatformInstallation(
+    const installationId = await ensureSystemInstallation(
       { store: next, config: deps.config } as Deps,
       version,
       pointer.config,
@@ -481,7 +480,7 @@ export async function rebindPlatformDatabase(
     // 綁定即驗證，db 也一樣（規劃書 §4.3）。上面那個 `db.platform` 檢查只回答
     // 「能不能當平台資料庫」，不等於契約通過：插槽要求的 API、`apiVersion`、
     // `requires`／`requiresSlots` 都還沒驗。少了這一步，
-    // `ensurePlatformInstallation()` 建出來的那筆 installation 會永遠停在
+    // `ensureSystemInstallation()` 建出來的那筆 installation 會永遠停在
     // `unverified` —— 而 `db` 綁定正指著它（1.4.0 那次就是這樣）。
     // 驗證通過時 `verifyBoundInstallation()` 會把它轉成 `active`。
     const check = await verifyBoundInstallation(next, installationId);
@@ -492,12 +491,10 @@ export async function rebindPlatformDatabase(
       };
     }
 
-    await setBinding(next, {
-      scope: "platform",
+    await setSystemBinding(next, {
       slot: "db",
       installationId,
       bindingMode: "bound",
-      allowInherit: false,
     });
 
     writePlatformPointer(deps.config.paths, pointer);

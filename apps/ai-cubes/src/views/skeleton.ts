@@ -1,7 +1,7 @@
 /**
  * 骨架檢視（`/admin/skeleton`）：**同一台機器人，只畫插槽定義**。
  *
- * 跟「平台綁定」（`/admin/bindings`）的差別只有兩件事：
+ * 跟「平台綁定」（`/bindings`）的差別只有兩件事：
  *
  * 1. **對象是定義，不是綁定。** 綁定頁回答「這個插槽現在能不能用」（綠／橘／紅／
  *    灰、眼睛），骨架頁回答「平台上有哪些插槽、各自的定義是哪一版、能不能更新或
@@ -15,7 +15,7 @@
  * 擴充晶片用的是同一組 `.rack-chip` 樣式，只是把「連結」換成「表單按鈕」，並在
  * 可刪除的插槽上多一顆刪除鈕、在整排最後多一顆加號（＝去市集安裝新插槽）。
  * 晶片裡**沒有插槽的資料頁連結**（`extraLinks`）：那是「這顆 Cube 現在提供什麼」
- * 的事，屬於機器人頁（`/admin/bindings`）的範圍，骨架頁只回答定義本身。
+ * 的事，屬於機器人頁（`/bindings`）的範圍，骨架頁只回答定義本身。
  */
 
 import type { PageModel, SessionUser, SlotPlace } from "@aicubes/shared";
@@ -56,7 +56,7 @@ export interface SkeletonSlot {
  * 重新整理、貼給別人都不會跑掉。
  */
 const BINDING_VIEWS = [
-  { id: "robot", label: "機器人", href: "/admin/bindings" },
+  { id: "robot", label: "機器人", href: "/bindings" },
   { id: "skeleton", label: "骨架", href: "/admin/skeleton" },
 ] as const;
 
@@ -121,14 +121,14 @@ export function adminSkeletonPage(input: {
       "點機器人的部位或下方的晶片＝把那個插槽的定義更新到市集上的最新版本；定義已經是最新時會跳一個「已經是最新」的視窗，不是壞掉。",
       "擴充插槽的晶片可以刪除；最右邊的加號晶片通往市集，用來安裝新的插槽。",
       "新定義會讓現有 Cube 的契約不合時，會先問要不要強制更新，不會默默換掉。",
-      "跟「機器人」頁籤（/admin/bindings）的差別：那邊看綁定狀態與能不能用，這邊只看定義與版本。",
+      "跟「機器人」頁籤（/bindings）的差別：那邊看綁定狀態與能不能用，這邊只看定義與版本。",
     ],
   };
 
   return layout({
     title: "平台綁定 · 骨架",
     user,
-    active: "/admin/bindings",
+    active: "/bindings",
     pageModel,
     content: `
       ${pageHeader(

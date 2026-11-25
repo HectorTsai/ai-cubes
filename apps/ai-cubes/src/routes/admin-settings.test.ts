@@ -33,8 +33,9 @@ import { seedOfficialCubes } from "@aicubes/cube-loader";
 import type { SessionUser, SlotDefinition } from "@aicubes/shared";
 import type { AppConfig, Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
-import { ensurePlatformInstallation } from "../services/bootstrap";
+import { ensureSystemInstallation } from "../services/bootstrap";
 import { adminRoutes } from "./admin";
+import { bindSystemSlot, seedSystemWorkspace } from "../services/test-support";
 
 /** 專案根目錄；官方 cubes 在 `cubes/official`。檔案位於 apps/ai-cubes/src/routes。 */
 const PROJECT_ROOT = join(import.meta.dir, "../../../..");
@@ -133,6 +134,7 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
       } as AppConfig,
     };
 
+    await seedSystemWorkspace(store);
     await seedOfficialCubes(store, paths, PROJECT_ROOT);
     await installSlot(store, { resourceId: "official.slot.ai", version: "1.1.0", definition: AI_SLOT });
 
@@ -142,15 +144,13 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
     const versions = await listCubeVersions(store, { status: "published" });
     const aiVersion = versions.find((version) => version.type === "ai-cube");
     if (!aiVersion) throw new Error("資源庫裡沒有 ai-cube");
-    installationId = await ensurePlatformInstallation(deps, aiVersion, {
+    installationId = await ensureSystemInstallation(deps, aiVersion, {
       baseUrl,
       model: "mock-1",
     });
-    await setBinding(store, {
-      scope: "platform",
+    await bindSystemSlot(store, {
       slot: "ai",
       installationId,
-      allowInherit: false,
     });
 
     // 只掛管理路由：session 中介層換成「已經登入的系統管理員」，其餘完全不變。
@@ -183,7 +183,7 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
   }
 
   test("按了「測試設定」之後，剛貼的金鑰還在表單裡（不然接著存檔會送出空白）", async () => {
-    const res = await app.request("/admin/bindings/ai/test", {
+    const res = await app.request("/bindings/ai/test", {
       method: "POST",
       body: new URLSearchParams({
         baseUrl,
@@ -206,7 +206,7 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
   });
 
   test("存檔會把表單上的金鑰寫進 sys_secrets（畫面說存好＝真的存好）", async () => {
-    const res = await app.request("/admin/bindings/ai/settings", {
+    const res = await app.request("/bindings/ai/settings", {
       method: "POST",
       body: new URLSearchParams({
         baseUrl,
@@ -231,7 +231,7 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
     await store.run("DELETE FROM sys_secrets WHERE owner_id = ?", installationId);
     expect(await storedApiKey()).toBeNull();
 
-    const res = await app.request("/admin/bindings/ai/settings", {
+    const res = await app.request("/bindings/ai/settings", {
       method: "POST",
       body: new URLSearchParams({
         baseUrl,
@@ -256,7 +256,7 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
   });
 
   test("存檔會把「額外請求參數」存成物件（不是一坨字串）", async () => {
-    const res = await app.request("/admin/bindings/ai/settings", {
+    const res = await app.request("/bindings/ai/settings", {
       method: "POST",
       body: new URLSearchParams({
         baseUrl,
@@ -277,7 +277,7 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
 
   test("額外請求參數打錯字：整份不寫，原文留在畫面上", async () => {
     const before = await storedConfig();
-    const res = await app.request("/admin/bindings/ai/settings", {
+    const res = await app.request("/bindings/ai/settings", {
       method: "POST",
       body: new URLSearchParams({
         baseUrl,
@@ -298,7 +298,7 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
   });
 
   test("把平台自己帶的欄位寫進額外參數會被擋（寫了也不會生效）", async () => {
-    const res = await app.request("/admin/bindings/ai/settings", {
+    const res = await app.request("/bindings/ai/settings", {
       method: "POST",
       body: new URLSearchParams({
         baseUrl,
@@ -316,7 +316,7 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
   });
 
   test("「測試設定」會把額外請求參數一起送出去（不然測的跟跑的是兩件事）", async () => {
-    const res = await app.request("/admin/bindings/ai/test", {
+    const res = await app.request("/bindings/ai/test", {
       method: "POST",
       body: new URLSearchParams({
         baseUrl,

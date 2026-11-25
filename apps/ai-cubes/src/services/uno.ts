@@ -426,6 +426,9 @@ const config: UserConfig = {
     ["checkbox", "h-4 w-4 rounded border-base-300 accent-blue-600"],
     ["checkbox-sm", "h-3.5 w-3.5"],
     ["checkbox-primary", "accent-blue-600"],
+    // 三選一的單選鈕（開發者政策）。跟 checkbox 同一組尺寸。
+    ["radio", "h-4 w-4 rounded-full border-base-300 accent-blue-600"],
+    ["radio-sm", "h-3.5 w-3.5"],
     ["file-input", "block w-full text-xs"],
     ["file-input-bordered", "rounded-lg border border-base-300 bg-base-100"],
     ["file-input-sm", "text-xs"],

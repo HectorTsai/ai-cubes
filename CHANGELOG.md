@@ -8,6 +8,67 @@
 
 ## [Unreleased]
 
+### 修正：移除「虛擬管理員」—— 身分只來自 session，登入改成 auth-cube 會員（v1.43／平台 v8.8）
+
+**背景**：`VIRTUAL_ADMIN` 在 `auth` 插槽沒有系統綁定時，把**任何未帶 cookie 的請求**當成
+`system_admin`。它原本是「防鎖死」手段（登入要 auth cube，沒綁就沒人能登入），但代價是 setup
+完成到綁好 `auth` 之間整個後台對外開放，而且只有 `GET /admin` 有 `/setup` 檢查（`/admin/settings`、
+`/admin/cubes` 都能直接寫）。
+
+| 項目 | 之前 | 之後 |
+| --- | --- | --- |
+| 未登入 | `auth` 未綁定 → `system_admin` | 一律 `null` → `/admin/*` 401 |
+| setup 完成 | 302 `/bindings`，靠虛擬管理員才進得去 | 同一個請求簽發 `cf_session` |
+| `/login` | `auth` 未綁定 → 302 `/admin`（等於人人登入成功） | 本機管理員模式：只接受 `system_admin` 的 `sys_users` 憑證 |
+| 開發者 | — | 一律走 auth cube；本機分支不認 |
+
+- `platformLogin()`（`services/platform-auth.ts`）是唯一登入入口：`loadAuthCube()` 可用就走 cube，
+  否則比對 `sys_users.password_hash`（argon2id，與 official auth-local cube 同格式）。auth 綁了但
+  cube 載入失敗時仍可本機救援，不會鎖死。
+- `/register` 在 auth 未就緒時回 403 並說明原因，不再 302 進後台。
+- 測試：新增 `apps/ai-cubes/src/routes/login-local.test.ts`（7 條，打真 HTTP）；`bindings-routes.test.ts`
+  移除「先綁 auth」的前置。
+
+**風險**：沒有 migration，純程式改動；舊 cookie 不受影響（session 表沒動）。回滾只要換回舊映像。
+
+### 變更：平台沒有自己的工作區 —— 綁定只剩一種、`/bindings` 單一入口（v1.42／平台 v8.7）
+
+**背景**：使用者一句話定調 ——「平台只是一個架構，他沒有工作區」。所以系統管理員的工作區**就是**
+系統工作區，與開發者工作區同型；差別只有「它是第一個機器人、也是預設機器人」。舊模型把管理員的
+綁定放在 `scope = 'platform'`，於是管理員問助手「綁定狀況」時 `resolveSlot(管理員的工作區, 'db')`
+走的是開發者那條路（`db` 永不繼承）→ 回「還缺 4 個插槽」，但 `/admin/bindings` 明明八個都綁好了。
+
+| 項目 | 之前 | 之後 |
+| --- | --- | --- |
+| 綁定儲存 | `scope='platform'`、`scope_key='platform'` | 一律 `scope_key='workspace:<工作區 id>'` |
+| 平台安裝 | `sys_cube_installations.workspace_id IS NULL` | 掛在系統工作區底下 |
+| 繼承旗標 | `allow_inherit` 布林 | `developer_access`：`off`／`fallback`／`only`（三選一 radio） |
+| 綁定頁 | `/admin/bindings` ＋ `/app/bindings` 兩頁 | **`/bindings` 一頁**，依角色分流（舊路徑 302） |
+| 選單 | 管理員多「平台綁定」 | 兩邊同一個「綁定」 |
+
+- **解析規則**（`resolveSlot`）：**系統工作區不需要特例** —— 它自己的綁定就是「系統綁定」，第 1 步
+  就命中；它的「上層」就是它自己，第 4 步不會多給東西。新增的只有第 0 步：`developer_access='only'`
+  時開發者只能用系統那一顆，且**不可自綁**（`setBinding()` 直接擋）。
+- **migration 12** 加 `developer_access` 並由 `allow_inherit` 回填（1→`fallback`、0→`off`）；
+  **migration 13** 搬資料（平台安裝→系統工作區、`scope_key='platform'`→`workspace:<sys>`）。
+  13 要「先查再寫」，所以 migration 的型別從 `string[]` 變成 `MigrationStep[]`（SQL 或函式）——
+  硬寫成 SQL 得用 `||`（只有 SQLite 認得），不值得為它長方言分支。
+- **撞列**（系統工作區已有同插槽的自綁列）以系統綁定為準，丟棄的列印在啟動 log：migration 沒有
+  `Deps`、也沒有稽核 sink，寫不了 `sys_audit_logs`。
+- **換版沿用政策**（`applySlotUpdates`）：順手帶上 `developerAccess`。少了這一行，「更新一次 `ai`
+  插槽」就會把政策打回 `off`，開發者工作區下一次解析就落空（跟金鑰沒搬過去是同一類事故）。
+- **`workspace_status`**：系統工作區只講一層（「這是系統工作區（＝平台本身）」），開發者版把
+  「繼承系統工作區」標出來；一律寫出「綁定頁：/bindings」，模型才不會自己編舊路由。
+- **選單**：`/bindings` 開前綴比對（`/bindings/ai` 也點亮），其他項目維持精確比對（`/admin` 用前綴會一次亮兩項）。
+- **`VIRTUAL_ADMIN`**：v1.42 原本只做機械替換（平台 §1.3 決策 C）；**v1.43 已移除**，見上一節。
+
+**風險**：migration 13 **不可回退**（舊版程式看不到任何綁定）。部署前先備份 DB，見 `docs/部署.md`。
+
+**驗證**：`bun test` 519 pass / 0 fail；`bunx tsc --noEmit` 乾淨；新增
+`apps/ai-cubes/src/routes/bindings-routes.test.ts` 打真路由（`createApp` ＋ session cookie）驗
+角色分流、`401`、開發者進子頁的 302、三條舊路徑的 302。
+
+
 ### 新增：工具授權回到助手設定——`toolNames` 白名單、編輯頁勾選框（v1.41）
 
 **背景**：v1.40 讓 agent 真的會用工具，但「誰能用哪顆」寫在錯的地方 —— `execute.ts` 無條件把

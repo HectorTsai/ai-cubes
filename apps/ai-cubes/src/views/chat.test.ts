@@ -71,7 +71,7 @@ describe("右側對話面板", () => {
       title: "平台綁定",
       user: USER,
       pageModel: {
-        path: "/admin/bindings",
+        path: "/bindings",
         title: "平台綁定",
         summary: "看插槽綁定狀態。",
         facts: ["機器人是插槽狀態圖。"],
@@ -79,7 +79,7 @@ describe("右側對話面板", () => {
       content: "",
     });
     expect(html).toContain('type="application/json" id="page-model"');
-    expect(html).toContain("/admin/bindings");
+    expect(html).toContain("/bindings");
     expect(html).toContain("機器人是插槽狀態圖。");
     // 對話框要把同一份資料送出去，不然後端只看得到路徑。
     expect(html).toContain("pageModel: this.pageModel || undefined");
@@ -106,7 +106,7 @@ describe("右側對話面板", () => {
     expect(html).not.toContain('id="page-model"');
   });
 
-  test("虛擬管理員（system）帳號不畫對話面板", () => {
+  test("id 為 system 的帳號不畫對話面板（保留舊虛擬管理員的防禦）", () => {
     const html = layout({
       title: "測試",
       user: { ...USER, id: "system" },

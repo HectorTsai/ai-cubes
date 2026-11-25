@@ -2,21 +2,10 @@ import type { Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { Errors } from "@aicubes/shared";
 import type { SessionUser } from "@aicubes/shared";
-import { getPlatformBinding, getSessionUser } from "@aicubes/kernel";
+import { getSessionUser } from "@aicubes/kernel";
 import type { Deps } from "../config";
 
 export const SESSION_COOKIE = "cf_session";
-
-/** auth 插槽綁定前，任何存取者都視為系統管理員（規劃書 §1.3）。 */
-const VIRTUAL_ADMIN: SessionUser = {
-  id: "system",
-  email: "",
-  displayName: "系統管理員",
-  role: "system_admin",
-  status: "active",
-  workspaceId: null,
-  workspaceSlug: null,
-};
 
 export function setSessionCookie(
   c: Context,
@@ -43,11 +32,19 @@ export interface AppEnv {
   };
 }
 
+/**
+ * 身分**只**來自 `sys_sessions`（cookie → token hash → user）。
+ *
+ * 這裡刻意沒有任何「沒有身分就當管理員」的逃生門：那種設計等於讓任何未帶
+ * cookie 的請求（無痕、`curl`、掃描器）都變成 `system_admin`。尚未 setup 時
+ * 不需要它 —— 除了 `/setup` 以外每一頁都會先 302 過去；setup 完成後由
+ * `routes/setup.ts` 直接簽發 cookie，auth 插槽尚未綁定時則由
+ * `services/platform-auth.ts` 的 `platformLogin()` 用本機憑證驗證。
+ */
 export function sessionMiddleware(deps: Deps) {
   return async (c: Context<AppEnv>, next: () => Promise<void>) => {
     const token = getCookie(c, SESSION_COOKIE);
-    let user = token ? await getSessionUser(deps.store, token) : null;
-    if (!user && !(await getPlatformBinding(deps.store, "auth"))) user = VIRTUAL_ADMIN;
+    const user = token ? await getSessionUser(deps.store, token) : null;
     c.set("user", user);
     await next();
   };

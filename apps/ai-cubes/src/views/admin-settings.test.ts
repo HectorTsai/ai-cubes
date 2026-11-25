@@ -66,7 +66,7 @@ describe("系統設定：自動清理的排程說明", () => {
   test("schedule 插槽沒綁定時明說不會執行", () => {
     const html = page({ scheduleEnabled: false });
     expect(html).toContain("沒有綁定 schedule 插槽，所以自動清理不會執行");
-    expect(html).toContain('href="/admin/bindings/schedule"');
+    expect(html).toContain('href="/bindings/schedule"');
     // 不能留下「每日凌晨刪除…」那種讀起來像已經在跑的字。
     expect(html).not.toContain("每日凌晨");
   });

@@ -25,7 +25,7 @@ import {
   activeScheduleSource,
   configureScheduleSource,
   getInstallation,
-  getPlatformBinding,
+  getSystemBinding,
   getSlot,
   listCubeVersions,
   verifySlotCapability,
@@ -120,7 +120,7 @@ function normalizeJobs(result: unknown): ScheduleJob[] {
  * 一次 `activeScheduleSource()`。
  */
 export async function openScheduleSource(deps: Deps): Promise<ScheduleSource | null> {
-  const binding = await getPlatformBinding(deps.store, SCHEDULE_SLOT);
+  const binding = await getSystemBinding(deps.store, SCHEDULE_SLOT);
   if (!binding?.installation_id) {
     await closePrevious();
     return null;
@@ -243,7 +243,7 @@ function normalizeJobInfo(value: unknown): ScheduleJobInfo[] {
 export async function scheduleStatus(store: PlatformStore): Promise<ScheduleStatus> {
   const source = activeScheduleSource();
   if (!source) return { enabled: false, driver: null, cube: null, jobs: [] };
-  const binding = await getPlatformBinding(store, SCHEDULE_SLOT);
+  const binding = await getSystemBinding(store, SCHEDULE_SLOT);
   const installation = binding?.installation_id
     ? await getInstallation(store, binding.installation_id)
     : null;

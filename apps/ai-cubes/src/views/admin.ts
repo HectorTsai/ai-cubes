@@ -9,6 +9,7 @@ import type {
 } from "@aicubes/kernel";
 import type {
   CubeVersionRecord,
+  DeveloperAccess,
   MarketplaceCubeEntry,
   PageModel,
   PlatformSettings,
@@ -154,7 +155,7 @@ export function adminDashboard(input: {
                     <span class="flex items-center gap-1.5">
                       ${
                         slot.update
-                          ? `<a class="badge badge-info" href="/admin/bindings" title="${esc(
+                          ? `<a class="badge badge-info" href="/bindings" title="${esc(
                               `目前 ${slot.update.fromVersion}，可更新到 ${slot.update.toVersion}`,
                             )}">有新版 ${esc(slot.update.toVersion)}</a>`
                           : ""
@@ -169,7 +170,7 @@ export function adminDashboard(input: {
             ${
               ready
                 ? ""
-                : `<a class="btn btn-primary btn-sm mt-3" href="/admin/bindings">前往綁定</a>`
+                : `<a class="btn btn-primary btn-sm mt-3" href="/bindings">前往綁定</a>`
             }
           </div>
         </div>
@@ -685,7 +686,7 @@ export function adminMarketplacePage(input: {
       return `<div class="flex flex-wrap items-center justify-end gap-2">${badge(
         `已下載 v${esc(newest)}（未綁定）`,
         "neutral",
-      )}${action}<a class="link text-primary text-[11px]" href="/admin/bindings">去綁定</a></div>${picker}`;
+      )}${action}<a class="link text-primary text-[11px]" href="/bindings">去綁定</a></div>${picker}`;
     }
 
     if (kind === "slot") {
@@ -927,7 +928,7 @@ export function adminMarketplacePage(input: {
  * 平台綁定頁：摘要 + 機器人 + 擴充排 + 圖例（規劃書 §5.1／§5.3）。
  *
  * **這一頁只負責「看」，不放任何表單。** 點機器人的部位、或擴充排的卡片 → 該插槽
- * 自己的綁定與設定頁（`/admin/bindings/<slot>`，見 `adminSlotPage`）。
+ * 自己的綁定與設定頁（`/bindings/<slot>`，見 `adminSlotPage`）。
  *
  * 摘要只講身上的基本插槽；擴充排（`place: "rack"`）另外算，不稀釋「x / 6」也不
  * 影響「全部就緒」—— 擴充插槽壞掉不影響基本 aicubes，只是自己那張卡轉紅。
@@ -990,7 +991,7 @@ function robotBlock(statuses: SlotStatus[]): string {
  *
  * 上一版把七張「插槽 → 版本下拉 ＋ JSON textarea ＋ 套用」的卡片直接鋪在機器人
  * 下面，再加一張曬安裝 id 的表；那是給工程師看的，系統管理員用不到。現在每個插槽
- * 各有一頁（`adminSlotPage`，`/admin/bindings/<slot>`），這一頁只負責看狀態與走過去。
+ * 各有一頁（`adminSlotPage`，`/bindings/<slot>`），這一頁只負責看狀態與走過去。
  */
 export function adminBindingsPage(input: {
   user: SessionUser;
@@ -1006,7 +1007,7 @@ export function adminBindingsPage(input: {
   /*
    * 這一頁的資料，一份給畫面、一份給右側助手（`PageModel`）。
    *
-   * 助手原本只知道「你在 /admin/bindings」，問「機器人是做什麼用的」時它看不到
+   * 助手原本只知道「你在 /bindings」，問「機器人是做什麼用的」時它看不到
    * 頁面，只能判定超範圍而婉拒（實測 29 字固定回覆）。這裡把機器人＝插槽狀態圖、
    * 顏色與眼睛的意義、左右手是捷徑、兩個頁籤的差別寫成事實，問什麼都有依據。
    */
@@ -1035,7 +1036,7 @@ export function adminBindingsPage(input: {
     ),
   ];
   const pageModel: PageModel = {
-    path: "/admin/bindings",
+    path: "/bindings",
     title: "平台綁定",
     summary:
       "看八大核心插槽的綁定狀態（機器人圖），並走進每個插槽自己的綁定與設定頁。",
@@ -1045,7 +1046,7 @@ export function adminBindingsPage(input: {
   return layout({
     title: "平台綁定",
     user,
-    active: "/admin/bindings",
+    active: "/bindings",
     pageModel,
     content: `
       ${pageHeader(
@@ -1067,7 +1068,7 @@ export function adminBindingsPage(input: {
  *
  * 為什麼要在綁定頁最上面：插槽數量多起來之後，管理員不會逐頁點進去看版本，
  * 新版就這樣一直躺在資源庫裡。這裡把「哪些插槽有新版本、幾跳到幾」一次列完，
- * 按鈕送 `POST /admin/bindings/update`（全部）或只帶 `slot`（單一插槽）。
+ * 按鈕送 `POST /bindings/update`（全部）或只帶 `slot`（單一插槽）。
  *
  * `blockedReason` 不為 null 的（目前只有 `db`）照樣列出來，但不給按鈕 ——
  * 它要搬資料並重啟，按了也不會成功，不如直接寫為什麼。
@@ -1086,9 +1087,9 @@ function updateBanner(updates: SlotUpdate[]): string {
         </li>`;
       }
       return `<li class="flex flex-wrap items-center justify-between gap-2">
-        <a class="font-medium link text-primary" href="/admin/bindings/${esc(item.slot)}?tab=bind">${esc(item.name)}</a>
+        <a class="font-medium link text-primary" href="/bindings/${esc(item.slot)}?tab=bind">${esc(item.name)}</a>
         ${jump}
-        <form method="post" action="/admin/bindings/update" class="inline">
+        <form method="post" action="/bindings/update" class="inline">
           <input type="hidden" name="slot" value="${esc(item.slot)}" />
           <button class="btn btn-outline btn-xs" type="submit">更新這個插槽</button>
         </form>
@@ -1108,7 +1109,7 @@ function updateBanner(updates: SlotUpdate[]): string {
         </div>
         ${
           updatable.length > 0
-            ? `<form method="post" action="/admin/bindings/update">
+            ? `<form method="post" action="/bindings/update">
                  <button class="btn btn-primary btn-sm" type="submit">全部更新（${updatable.length}）</button>
                </form>`
             : ""
@@ -1138,7 +1139,7 @@ function slotStateText(status: SlotStatus | null | undefined): string {
 /**
  * 插槽頁的頁籤：**綁定哪個版本** 與 **那顆 Cube 要什麼設定** 是兩件事，分兩頁。
  *
- * 這個切法沿用上一版（`/admin/bindings/<slot>?tab=bind|config`）：綁定是「選一顆
+ * 這個切法沿用上一版（`/bindings/<slot>?tab=bind|config`）：綁定是「選一顆
  * Cube」，設定是「把它的參數填完」，兩件事的失敗原因與處置完全不同，混在一頁會讓
  * 系統管理員不知道該先做哪一件。
  */
@@ -1153,7 +1154,7 @@ function slotTabs(current: SlotTab, slot: string): string {
   return `<div class="mb-5 flex gap-1 border-b border-base-300" role="tablist">
     ${SLOT_TABS.map((item) => {
       const isActive = item.id === current;
-      return `<a role="tab" aria-selected="${isActive}" href="/admin/bindings/${esc(slot)}?tab=${item.id}"
+      return `<a role="tab" aria-selected="${isActive}" href="/bindings/${esc(slot)}?tab=${item.id}"
         class="-mb-px border-b-2 px-3 py-2 text-sm transition-colors ${
           isActive
             ? "border-primary font-medium"
@@ -1193,7 +1194,7 @@ function aiSettingsCard(input: {
   const secretValue = input.secretValue ?? "";
   // 存過的物件畫成縮排 JSON；重畫時還停在「使用者剛打的原文」就原樣放回去。
   const extraText = formatExtraBody(values.extraBody);
-  return `<form method="post" action="/admin/bindings/ai/settings" x-data="aiModelPicker()" class="card max-w-2xl border border-base-300 bg-base-100">
+  return `<form method="post" action="/bindings/ai/settings" x-data="aiModelPicker()" class="card max-w-2xl border border-base-300 bg-base-100">
     <div class="card-body gap-4">
       <div class="flex flex-wrap items-start justify-between gap-2">
         <div>
@@ -1257,7 +1258,7 @@ function aiSettingsCard(input: {
       </label>
       <div class="flex flex-wrap items-center gap-2 border-t border-base-300 pt-4">
         <button class="btn btn-primary btn-sm" type="submit">儲存設定</button>
-        <button class="btn btn-ghost btn-sm" type="submit" formaction="/admin/bindings/ai/test">測試設定</button>
+        <button class="btn btn-ghost btn-sm" type="submit" formaction="/bindings/ai/test">測試設定</button>
         <span class="text-xs text-base-content/50">測試會用表單上的值真的打一次請求（1 個 token），不會儲存。</span>
       </div>
     </div>
@@ -1310,7 +1311,7 @@ const AI_MODEL_PICKER_BOOT = `
             this.failed = false;
             this.status = '';
             try {
-              var res = await fetch('/admin/bindings/ai/models', {
+              var res = await fetch('/bindings/ai/models', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json', accept: 'application/json' },
                 body: JSON.stringify({ baseUrl: baseUrl, apiKey: this.field('apiKey') })
@@ -1378,7 +1379,7 @@ const AI_MODEL_PICKER_BOOT = `
  * 驗一次。
  */
 function jsonConfigCard(input: { slot: string; config: Record<string, unknown> }): string {
-  return `<form method="post" action="/admin/bindings/${esc(input.slot)}/settings" class="card max-w-2xl border border-base-300 bg-base-100">
+  return `<form method="post" action="/bindings/${esc(input.slot)}/settings" class="card max-w-2xl border border-base-300 bg-base-100">
     <div class="card-body gap-3">
       <div>
         <h2 class="font-semibold">Cube 設定</h2>
@@ -1452,11 +1453,11 @@ function schemaConfigCard(input: {
   // 「測試連線」是同一個 <form> 的第二顆送出鈕（`formaction`），沒有 JavaScript
   // 也能用；它送出的欄位跟存檔完全一樣 —— 測到的就是等一下會存的那一組值。
   const testButton = input.canTest
-    ? `<button class="btn btn-ghost btn-sm" type="submit" formaction="/admin/bindings/${esc(input.slot)}/test">測試連線</button>
+    ? `<button class="btn btn-ghost btn-sm" type="submit" formaction="/bindings/${esc(input.slot)}/test">測試連線</button>
         <span class="text-xs text-base-content/50">測試用表單上的值真的連一次，不會儲存。</span>`
     : `<span class="text-xs text-base-content/50">這顆 Cube 沒有提供連線測試；存檔後會自動做一次契約驗證。</span>`;
 
-  return `<form method="post" action="/admin/bindings/${esc(input.slot)}/settings" class="card max-w-2xl border border-base-300 bg-base-100">
+  return `<form method="post" action="/bindings/${esc(input.slot)}/settings" class="card max-w-2xl border border-base-300 bg-base-100">
     <div class="card-body gap-5">
       <div>
         <h2 class="font-semibold">${esc(input.doc.title || "Cube 設定")}</h2>
@@ -1473,7 +1474,7 @@ function schemaConfigCard(input: {
         doc: input.doc,
         values: input.values,
         presentSecrets: input.presentSecrets,
-        optionsEndpoint: `/admin/bindings/${input.slot}/config/options`,
+        optionsEndpoint: `/bindings/${input.slot}/config/options`,
         locks: input.locks,
       })}
       <div class="flex flex-wrap items-center gap-3 border-t border-base-300 pt-4">
@@ -1514,7 +1515,7 @@ function probeBlock(slot: string, probe: SlotProbeView | null): string {
         ${probe.followUp.question ? `<p class="text-xs">${esc(probe.followUp.question)}</p>` : ""}
         <input type="hidden" name="confirmPayload" value="${esc(JSON.stringify(probe.followUp.payload))}" />
         <button class="btn btn-outline btn-sm mt-2" type="submit" name="confirm" value="${esc(probe.followUp.name)}"
-          formaction="/admin/bindings/${esc(slot)}/test">${esc(probe.followUp.label)}</button>
+          formaction="/bindings/${esc(slot)}/test">${esc(probe.followUp.label)}</button>
       </div>`
     : "";
   return `<div class="alert ${probe.ok ? "alert-success" : "alert-error"} items-start text-sm" role="status">
@@ -1527,8 +1528,23 @@ function probeBlock(slot: string, probe: SlotProbeView | null): string {
   </div>`;
 }
 
+/** 開發者政策的一個選項（三選一，不要兩個 checkbox：會出現「兩個都勾」）。 */
+function policyOption(
+  value: DeveloperAccess,
+  label: string,
+  hint: string,
+  current: DeveloperAccess,
+): string {
+  return `<label class="label cursor-pointer justify-start gap-2 py-1">
+          <input class="radio radio-sm" type="radio" name="developerAccess" value="${value}" ${
+            current === value ? "checked" : ""
+          } />
+          <span class="label-text text-xs"><span class="font-medium">${esc(label)}</span> — ${esc(hint)}</span>
+        </label>`;
+}
+
 /**
- * 單一插槽的頁面（`/admin/bindings/<slot>`）。兩個頁籤：
+ * 單一插槽的頁面（`/bindings/<slot>`）。兩個頁籤：
  *
  * - `bind`：目前綁定哪個版本、要不要讓工作區繼承（上一版就是把這兩件事分開放）。
  * - `config`：那顆 Cube 的參數。`ai` 是有名字的欄位 ＋ 測試鈕；其餘插槽是 JSON。
@@ -1562,7 +1578,8 @@ export function adminSlotPage(input: {
    */
   missingCapabilities?: Record<string, string[]>;
   installation: InstallationView | null;
-  allowInherit: boolean;
+  /** 開發者政策（只有系統工作區的綁定有）。 */
+  developerAccess: DeveloperAccess;
   /** AI 插槽的 `OPENAI_API_KEY` 是否已存在。 */
   hasSecret?: boolean;
   /** 表單要顯示的值；沒給就顯示已存的設定（測試失敗時是使用者剛送出的值）。 */
@@ -1594,7 +1611,7 @@ export function adminSlotPage(input: {
   /** 這一輪剛貼上、還沒存進去的 AI 金鑰（測試後重畫時回填，別讓它消失）。 */
   secretValue?: string | null;
 }): string {
-  const { user, slot, versions, installation, allowInherit, status, ok, error, warn } = input;
+  const { user, slot, versions, installation, developerAccess, status, ok, error, warn } = input;
   const tab: SlotTab = input.tab === "config" ? "config" : "bind";
   const def = input.def;
   // 插槽名字：優先用呼叫端給的對照表，沒有就退回 key（自訂插槽不會有名字）。
@@ -1649,7 +1666,7 @@ export function adminSlotPage(input: {
                   const reasons = [
                     ...missingFor(version).map((item) =>
                       item.installed
-                        ? `需要 <a class="link" href="/admin/bindings/${esc(item.slot)}?tab=bind">${esc(slotLabel(item.slot))}</a> 先有綁定`
+                        ? `需要 <a class="link" href="/bindings/${esc(item.slot)}?tab=bind">${esc(slotLabel(item.slot))}</a> 先有綁定`
                         : `需要先從市集下載 <span class="font-mono">${esc(item.slot)}</span> 插槽（平台還沒有這個插槽定義）`,
                     ),
                     ...missingApisFor(version).map(
@@ -1686,7 +1703,7 @@ export function adminSlotPage(input: {
                 <div class="font-semibold">有新版本 ${esc(update.toVersion)}（目前 ${esc(update.fromVersion)}）</div>
                 <p class="mt-1 text-xs">更新會沿用現在的設定與金鑰，不需要重新填；更新前仍會驗證契約。</p>
               </div>
-              <form method="post" action="/admin/bindings/update">
+              <form method="post" action="/bindings/update">
                 <input type="hidden" name="slot" value="${esc(update.slot)}" />
                 <button class="btn btn-outline btn-sm" type="submit">更新到 ${esc(update.toVersion)}</button>
               </form>
@@ -1721,7 +1738,7 @@ export function adminSlotPage(input: {
 
       ${blockedAlert}
 
-      <form method="post" action="/admin/bindings/${esc(def.key)}" class="flex flex-col gap-3">
+      <form method="post" action="/bindings/${esc(def.key)}" class="flex flex-col gap-3">
         <label class="form-control">
           <span class="label-text">要使用哪個 Cube？</span>
           <select class="select select-bordered" name="versionId">
@@ -1739,16 +1756,18 @@ export function adminSlotPage(input: {
 
         ${
           inheritable
-            ? `<label class="label cursor-pointer justify-start gap-2">
-          <input class="checkbox checkbox-sm" type="checkbox" name="allowInherit" value="1" ${allowInherit ? "checked" : ""} />
-          <span class="label-text text-xs">允許工作區繼承此插槽（不勾選＝只有平台自己用）</span>
-        </label>`
-            : `<p class="text-xs text-base-content/50">這個插槽不開放工作區繼承。</p>`
+            ? `<fieldset class="form-control gap-1">
+          <legend class="label-text mb-1">開發者工作區可以用這個插槽嗎？</legend>
+          ${policyOption("off", "不可使用", "只有系統自己用；開發者沒自綁就是缺", developerAccess)}
+          ${policyOption("fallback", "可繼承", "開發者自己綁優先，沒綁才用這一個", developerAccess)}
+          ${policyOption("only", "只能用這一個", "開發者不可自綁，一律用這一個", developerAccess)}
+        </fieldset>`
+            : `<p class="text-xs text-base-content/50">這個插槽不開放給開發者工作區（db／store／auth／schedule 是租戶必須自備的）。</p>`
         }
 
         <div class="flex flex-wrap gap-2">
           <button class="btn btn-primary btn-sm" type="submit">儲存並驗證契約</button>
-          <a class="btn btn-ghost btn-sm" href="/admin/bindings">取消</a>
+          <a class="btn btn-ghost btn-sm" href="/bindings">取消</a>
         </div>
       </form>
 
@@ -1783,7 +1802,7 @@ export function adminSlotPage(input: {
         <div class="card-body gap-3">
           <p class="text-sm">先在「綁定與版本」頁籤選一個版本，設定畫面才會出現。</p>
           <p class="text-xs text-base-content/50">設定屬於某一個已綁定的安裝；沒有安裝就沒有東西可以存。</p>
-          <a class="btn btn-ghost btn-sm self-start" href="/admin/bindings/${esc(def.key)}?tab=bind">前往綁定與版本</a>
+          <a class="btn btn-ghost btn-sm self-start" href="/bindings/${esc(def.key)}?tab=bind">前往綁定與版本</a>
         </div>
       </div>`
     : def.key === "ai"
@@ -1824,7 +1843,7 @@ export function adminSlotPage(input: {
     .join("");
 
   const pageModel: PageModel = {
-    path: `/admin/bindings/${def.key}${tab === "config" ? "?tab=config" : ""}`,
+    path: `/bindings/${def.key}${tab === "config" ? "?tab=config" : ""}`,
     title: def.name,
     summary: `${def.name} 插槽（${def.key}）自己的頁面：一個分頁選綁哪個 Cube 版本，另一個分頁改那顆 Cube 的設定與金鑰。`,
     facts: [
@@ -1839,12 +1858,12 @@ export function adminSlotPage(input: {
   return layout({
     title: def.name,
     user,
-    active: "/admin/bindings",
+    active: "/bindings",
     pageModel,
     content: `
       ${pageHeader(def.name, def.hint, extraActions || undefined, def.nameEn ?? def.key)}
       <div class="mb-4">
-        <a class="link text-primary text-xs" href="/admin/bindings">← 平台綁定</a>
+        <a class="link text-primary text-xs" href="/bindings">← 平台綁定</a>
       </div>
       ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined, warn: warn ?? undefined })}
       ${slotTabs(tab, def.key)}
@@ -1911,7 +1930,7 @@ export function adminAuditPage(input: AuditPageInput & { user: SessionUser }): s
     user,
     // 稽核不在左側選單：它是 audit 插槽的資料頁，入口在平台綁定，
     // 所以選單標的是「平台綁定」而不是自己。
-    active: "/admin/bindings",
+    active: "/bindings",
     pageModel,
     content: `
       ${pageHeader("稽核日誌", "登入、API Key、綁定、Cube 與每次執行的決策；以 hash chain 串接。")}
@@ -2059,7 +2078,7 @@ export function adminSkillsPage(input: {
   return layout({
     title: "Skills",
     user,
-    active: "/admin/bindings",
+    active: "/bindings",
     pageModel,
     content: `
       ${pageHeader("Skills", "Skill 是存在系統資料庫的紀錄，不是 Cube；平台會把啟用中的 skill 內容放入執行計畫。")}
@@ -2136,7 +2155,7 @@ export function adminSkillEditPage(input: {
   return layout({
     title: `編輯 ${skill.name}`,
     user,
-    active: "/admin/bindings",
+    active: "/bindings",
     pageModel,
     content: `
       ${pageHeader("編輯 Skill", "修改後會立即影響下一次執行。")}
@@ -2215,7 +2234,7 @@ function cleanupScheduleNote(input: {
   scheduleJobs: { id: string; target: string; at: string; enabled: boolean }[];
 }): string {
   if (!input.scheduleEnabled) {
-    return `<strong>目前沒有綁定 schedule 插槽，所以自動清理不會執行</strong>；到 <a class="link" href="/admin/bindings/schedule">平台綁定</a> 綁一顆排程 Cube 之後才會每天跑。下面的按鈕不受影響，隨時可以手動清一次。`;
+    return `<strong>目前沒有綁定 schedule 插槽，所以自動清理不會執行</strong>；到 <a class="link" href="/bindings/schedule">平台綁定</a> 綁一顆排程 Cube 之後才會每天跑。下面的按鈕不受影響，隨時可以手動清一次。`;
   }
   const cube = `<span class="font-mono">${esc(input.scheduleCube ?? "schedule-cube")}</span>`;
   const driver = esc(input.scheduleDriver ?? "—");
@@ -2439,7 +2458,7 @@ export function adminSettingsPage(input: {
           ${
             auditDriver
               ? `目前綁定 <span class="font-mono">${esc(auditCube ?? "—")}</span>（${esc(auditDriver)}），累積 ${esc(auditTotal)} 筆。`
-              : '<strong>目前沒有可用的 audit-cube，平台不記錄任何稽核</strong>；到 <a class="link" href="/admin/bindings">平台綁定</a> 綁一顆就會開始記錄。'
+              : '<strong>目前沒有可用的 audit-cube，平台不記錄任何稽核</strong>；到 <a class="link" href="/bindings">平台綁定</a> 綁一顆就會開始記錄。'
           }
         </p>
         <p class="mt-1 text-xs text-base-content/60">
@@ -2450,7 +2469,7 @@ export function adminSettingsPage(input: {
                  （<code class="font-mono">config.schema.json</code>），不是平台的。`
               : "保留天數與每頁筆數由 audit-cube 決定；目前沒有綁定，所以也沒有這兩個值。"
           }
-          <a class="link" href="/admin/bindings/audit">到稽核插槽的設定頁</a>改。
+          <a class="link" href="/bindings/audit">到稽核插槽的設定頁</a>改。
         </p>
         <p class="mt-1 text-xs text-base-content/60">
           門檻也由 cube 自己算（「現在往回推 N 天」）：purge 只刪比門檻早的紀錄
@@ -2650,7 +2669,7 @@ export function adminAssistantsPage(input: {
   return layout({
     title: "Assistant",
     user,
-    active: "/admin/bindings",
+    active: "/bindings",
     pageModel,
     content: `
       ${pageHeader("Assistant", "每個頁面可以指定一個助手；沒指定的頁面依路徑往上一層找，最後退回到「/」預設。")}
@@ -2819,7 +2838,7 @@ export function adminAssistantEditPage(input: {
   return layout({
     title: `編輯 ${assistant.name}`,
     user,
-    active: "/admin/bindings",
+    active: "/bindings",
     pageModel,
     content: `
       ${pageHeader("編輯助手", "修改後會立即影響下一次執行。", `<a class="btn btn-ghost btn-sm" href="/admin/assistants">返回</a>`)}

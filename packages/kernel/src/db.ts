@@ -173,7 +173,10 @@ export async function runMigrations(store: PlatformStore): Promise<void> {
     return;
   }
   for (let i = current; i < MIGRATIONS.length; i += 1) {
-    await store.exec(MIGRATIONS[i]);
+    const step = MIGRATIONS[i];
+    // 字串＝一段 SQL；函式＝需要讀資料才能決定的回填（見 `MigrationStep`）。
+    if (typeof step === "string") await store.exec(step);
+    else await step(store);
     await writeVersion(store, i + 1);
   }
 }

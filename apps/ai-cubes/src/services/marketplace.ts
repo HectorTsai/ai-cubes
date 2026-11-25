@@ -8,7 +8,7 @@ import {
   getAssistantBySlug,
   getCubeVersionByRef,
   getInstallation,
-  getPlatformBinding,
+  getSystemBinding,
   getSkill,
   getSkillBySlug,
   hashAssistantContent,
@@ -155,7 +155,7 @@ async function createCube(
 
 /** 載入平台 marketplace 插槽綁定的 Cube（契約：listCubes / fetchCube，fetchIcon 選填）。 */
 async function loadBoundMarketplace(deps: Deps): Promise<LoadedMarketplace | null> {
-  const binding = await getPlatformBinding(deps.store, "marketplace");
+  const binding = await getSystemBinding(deps.store, "marketplace");
   if (!binding?.installation_id) return null;
   const installation = await getInstallation(deps.store, binding.installation_id);
   if (!installation || installation.status !== "active") return null;

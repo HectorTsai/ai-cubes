@@ -13,7 +13,7 @@ import {
   ensureDirs,
   ensureJwtKey,
   getMasterKey,
-  getPlatformBinding,
+  getSystemBinding,
   listAudit,
   listCubeVersions,
   openStore,
@@ -34,8 +34,9 @@ import {
 } from "@aicubes/kernel";
 import type { AppConfig, Deps } from "../config";
 import { executeRun } from "../gateway/execute";
-import { ensurePlatformInstallation, ensureOfficialSlots, isPlatformReady } from "../services/bootstrap";
+import { ensureSystemInstallation, ensureOfficialSlots, isPlatformReady } from "../services/bootstrap";
 import { listSlots } from "@aicubes/kernel";
+import { bindSystemSlot } from "../services/test-support";
 
 /** 專案根目錄；`cubes/official` 於此。檔案位於 apps/ai-cubes/src/gateway。 */
 const PROJECT_ROOT = join(import.meta.dir, "../../../..");
@@ -311,34 +312,35 @@ describe("executeRun 執行路徑 e2e", () => {
     const coreSlots = (await listSlots(store, { core: true })).map((slot) => slot.definition);
     expect(coreSlots.length).toBe(SLOT_TYPE_KEYS.length);
 
-    const versions = await listCubeVersions(store, { status: "published" });
-
-    for (const slot of coreSlots) {
-      const version = versions.find((candidate) => candidate.type === slot.cubeType);
-      if (!version) throw new Error(`缺少官方 ${slot.key} cube`);
-      const installationId = await ensurePlatformInstallation(
-        deps,
-        version,
-        slot.key === "ai" ? { baseUrl, model: "mock-1" } : {},
-      );
-      await setBinding(store, {
-        scope: "platform",
-        slot: slot.key,
-        installationId,
-        bindingMode: "bound",
-        allowInherit: slot.inheritable === true,
-      });
-    }
-    await verifyBoundScope(store, null);
-    expect(await isPlatformReady(store)).toBe(true);
-
+    // 系統管理員＋工作區要先建：平台安裝與平台綁定都掛在「系統工作區」底下
+    // （平台就是第一個工作區，migration 12 之後沒有 platform scope）。
     const { user, workspace } = await bootstrapSystemAdmin(store, {
       email: "admin@example.com",
       displayName: "Admin",
       passwordHash: "not-used",
     });
 
-    const aiInstallationId = (await getPlatformBinding(store, "ai"))!.installation_id!;
+    const versions = await listCubeVersions(store, { status: "published" });
+
+    for (const slot of coreSlots) {
+      const version = versions.find((candidate) => candidate.type === slot.cubeType);
+      if (!version) throw new Error(`缺少官方 ${slot.key} cube`);
+      const installationId = await ensureSystemInstallation(
+        deps,
+        version,
+        slot.key === "ai" ? { baseUrl, model: "mock-1" } : {},
+      );
+      await bindSystemSlot(store, {
+        slot: slot.key,
+        installationId,
+        bindingMode: "bound",
+        developerAccess: slot.inheritable ? "fallback" : "off",
+      });
+    }
+    await verifyBoundScope(store, null);
+    expect(await isPlatformReady(store)).toBe(true);
+
+    const aiInstallationId = (await getSystemBinding(store, "ai"))!.installation_id!;
     await upsertInstallationSecret(
       store,
       aiInstallationId,

@@ -47,7 +47,7 @@ describe("管理員主選單", () => {
   test("六個入口的順序固定", () => {
     expect(adminMenu().labels).toEqual([
       "總覽",
-      "平台綁定",
+      "綁定",
       "Cube 資源庫",
       "市集",
       "使用者",
@@ -63,8 +63,11 @@ describe("管理員主選單", () => {
   });
 
   test("目前頁面會在選單裡標成選中", () => {
-    const html = layout({ title: "測試", user: ADMIN, active: "/admin/bindings", content: "" });
-    expect(html).toContain('class="nav-link-active">平台綁定<');
+    const html = layout({ title: "測試", user: ADMIN, active: "/bindings", content: "" });
+    expect(html).toContain('class="nav-link-active">綁定<');
+    // 插槽子頁（`/bindings/ai`）也要點亮同一項，否則點進去左邊看起來像「不在任何一頁」。
+    const sub = layout({ title: "測試", user: ADMIN, active: "/bindings/ai", content: "" });
+    expect(sub).toContain('class="nav-link-active">綁定<');
   });
 });
 
@@ -120,8 +123,8 @@ describe("平台綁定頁是 Skills／Assistant 的入口", () => {
 
   test("兩隻手是「捷徑」，不是插槽，所以沒有任何綁定路由", () => {
     const html = adminBindingsPage({ user: ADMIN, slots });
-    expect(html).not.toContain('href="/admin/bindings/skills"');
-    expect(html).not.toContain('href="/admin/bindings/assistants"');
+    expect(html).not.toContain('href="/bindings/skills"');
+    expect(html).not.toContain('href="/bindings/assistants"');
   });
 });
 
@@ -136,6 +139,6 @@ describe("平台綁定頁是稽核紀錄的入口", () => {
 
   test("稽核卡片本身仍然是插槽的綁定與設定頁", () => {
     const html = adminBindingsPage({ user: ADMIN, slots });
-    expect(html).toContain('href="/admin/bindings/audit"');
+    expect(html).toContain('href="/bindings/audit"');
   });
 });

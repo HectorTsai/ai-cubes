@@ -16,6 +16,7 @@ import {
   safeDeleteCandidates,
   usedBytes,
 } from "./storage";
+import { bindSystemSlot, systemInstallation } from "./test-support";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -134,7 +135,7 @@ describe("storage 配額與清理", () => {
     expect(await isVersionBound(store, versionId)).toBe(false);
 
     const installation = await createInstallation(store, { workspaceId: null, versionId });
-    await setBinding(store, { scope: "platform", slot: "ai", installationId: installation.id });
+    await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
     expect(await isVersionBound(store, versionId)).toBe(true);
   });
 
@@ -148,7 +149,7 @@ describe("storage 配額與清理", () => {
     writeFileSync(zipPath, "zip");
 
     const installation = await createInstallation(store, { workspaceId: null, versionId });
-    await setBinding(store, { scope: "platform", slot: "ai", installationId: installation.id });
+    await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
 
     try {
       await deleteVersion(deps, versionId);
@@ -157,8 +158,7 @@ describe("storage 配額與清理", () => {
       expect((error as { code?: string }).code).toBe("storage.version_in_use");
     }
 
-    await setBinding(store, {
-      scope: "platform",
+    await bindSystemSlot(store, {
       slot: "ai",
       installationId: null,
       bindingMode: "inherit",
@@ -203,7 +203,7 @@ describe("storage 配額與清理", () => {
     });
     await insertVersion(store, { id: "cv_old_110", cubeId: "old", version: "1.1.0" });
     const installation = await createInstallation(store, { workspaceId: null, versionId });
-    await setBinding(store, { scope: "platform", slot: "ai", installationId: installation.id });
+    await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
 
     const result = await cleanupUnusedVersions(deps);
     expect(result.deleted).toEqual([]);
@@ -274,13 +274,12 @@ describe("安全刪除舊版", () => {
       workspaceId: null,
       versionId: "cv_ai_100",
     });
-    await setBinding(store, { scope: "platform", slot: "ai", installationId: installation.id });
+    await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
 
     expect(await safeDeleteCandidates(deps)).toEqual([]);
     expect(await deleteUnusedOldVersions(deps)).toEqual({ deleted: [], skipped: [], freedBytes: 0 });
 
-    await setBinding(store, {
-      scope: "platform",
+    await bindSystemSlot(store, {
       slot: "ai",
       installationId: null,
       bindingMode: "inherit",

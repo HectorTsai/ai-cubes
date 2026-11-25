@@ -48,7 +48,11 @@ export function flashBlock(
 }
 
 function navLink(href: string, label: string, active: string): string {
-  return `<a href="${href}" class="${active === href ? "nav-link-active" : "nav-link"}">${esc(label)}</a>`;
+  // 子頁面（`/bindings/ai`）也要點亮父項，否則點進插槽之後左邊看起來像
+  // 「不在任何一頁」。只對 `/bindings` 開前綴比對：`/admin` 這種項目用前綴會
+  // 一次亮兩項（`/admin/users` 時「總覽」與「使用者」同時亮）。
+  const isActive = active === href || (href === "/bindings" && active.startsWith(`${href}/`));
+  return `<a href="${href}" class="${isActive ? "nav-link-active" : "nav-link"}">${esc(label)}</a>`;
 }
 
 function navGroup(title: string, links: string): string {
@@ -76,7 +80,7 @@ function navigation(user: SessionUser | null, active: string): string {
         "平台管理",
         [
           navLink("/admin", "總覽", active),
-          navLink("/admin/bindings", "平台綁定", active),
+          navLink("/bindings", "綁定", active),
           navLink("/admin/cubes", "Cube 資源庫", active),
           navLink("/admin/marketplace", "市集", active),
           navLink("/admin/users", "使用者", active),
@@ -91,7 +95,7 @@ function navigation(user: SessionUser | null, active: string): string {
       navLink("/app", "總覽", active),
       navLink("/app/keys", "API Keys", active),
       navLink("/app/catalog", "Cube 目錄", active),
-      navLink("/app/bindings", "我的綁定", active),
+      navLink("/bindings", "綁定", active),
       navLink("/app/playground", "Playground", active),
       navLink("/app/usage", "用量", active),
       navLink("/app/audit", "稽核", active),

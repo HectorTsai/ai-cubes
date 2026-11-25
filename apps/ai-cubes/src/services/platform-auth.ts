@@ -7,7 +7,7 @@ import {
   createUser,
   findUserByEmail,
   getInstallation,
-  getPlatformBinding,
+  getSystemBinding,
   type InstallationView,
   type UserRow,
 } from "@aicubes/kernel";
@@ -149,9 +149,9 @@ function isAuthProvider(cube: unknown): cube is AuthProviderCube {
   );
 }
 
-/** 載入平台槽位（platform scope）綁定的 auth cube；未綁定或非法時回傳 null。 */
+/** 載入系統工作區的 `auth` 綁定；未綁定或非法時回傳 null。 */
 export async function loadAuthCube(deps: Deps): Promise<AuthProviderCube | null> {
-  const binding = await getPlatformBinding(deps.store, "auth");
+  const binding = await getSystemBinding(deps.store, "auth");
   if (!binding?.installation_id) return null;
   const installation = await getInstallation(deps.store, binding.installation_id);
   if (!installation || installation.status !== "active") return null;
@@ -207,6 +207,72 @@ export async function authLogin(
   const user = assertUser(result.user);
   const session = assertSession({ token: result.token, expiresAt: result.expiresAt });
   return { user, session };
+}
+
+export interface PlatformLoginResult {
+  user: AuthUserResult;
+  session: AuthSessionResult;
+  /** `cube`：由 auth 插槽驗證；`local`：auth 尚未綁定，用 setup 建立的本機憑證。 */
+  mode: "cube" | "local";
+}
+
+/**
+ * 平台登入：優先交給 `auth` 插槽（＝系統工作區那個機器人的 auth-cube 會員）。
+ *
+ * `loadAuthCube()` 回 `null` 代表「auth 插槽還沒有可用的實作」——可能是尚未
+ * 綁定，也可能綁了但版本檔案不存在。這時**只**接受 `system_admin` 的本機
+ * 憑證（`sys_users.password_hash`，setup 以 argon2id 寫入，格式與 official
+ * auth-local cube 相同）：
+ *
+ * - 不鎖死：換瀏覽器、清 cookie、auth cube 壞掉都還能進去修。
+ * - 不開洞：要正確的密碼；且只認 `system_admin`，開發者一律走 auth cube
+ *   （他們在本機沒有任何可用憑證）。
+ *
+ * 這不是第二套會員系統：帳號還是 `sys_users` 那幾列，只是「誰來驗密碼」在
+ * auth 插槽就緒前後不同。
+ */
+export async function platformLogin(
+  deps: Deps,
+  input: { email: string; password: string; ip?: string | null; userAgent?: string | null },
+): Promise<PlatformLoginResult> {
+  const cube = await loadAuthCube(deps);
+  if (cube) {
+    const { user, session } = await authLogin(deps, input);
+    return { user, session, mode: "cube" };
+  }
+
+  const row = await findUserByEmail(deps.store, input.email);
+  if (!row || row.role !== "system_admin" || row.status !== "active") {
+    throw Errors.unauthorized("Email 或密碼不正確");
+  }
+  if (!(await verifyLocalPassword(input.password, row.password_hash))) {
+    throw Errors.unauthorized("Email 或密碼不正確");
+  }
+  const session = await createSession(deps.store, row.id, {
+    ip: input.ip ?? null,
+    userAgent: input.userAgent ?? null,
+  });
+  return {
+    user: {
+      id: row.id,
+      email: row.email,
+      displayName: row.display_name,
+      role: row.role,
+      status: row.status,
+    },
+    session,
+    mode: "local",
+  };
+}
+
+/** 壞掉或空的雜湊一律當「不正確」，不要讓登入路徑 500。 */
+async function verifyLocalPassword(password: string, hash: string): Promise<boolean> {
+  if (!hash) return false;
+  try {
+    return await Bun.password.verify(password, hash);
+  } catch {
+    return false;
+  }
 }
 
 /** 僅建立帳號（憑證雜湊由 cube 決定），不簽發憑證。 */

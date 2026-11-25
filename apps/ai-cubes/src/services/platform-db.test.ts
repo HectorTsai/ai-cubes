@@ -15,6 +15,7 @@ import {
   rebindPlatformDatabase,
   writePlatformPointer,
 } from "./platform-db";
+import { SYSTEM_WORKSPACE_ID, bindSystemSlot, seedSystemWorkspace, systemInstallation } from "./test-support";
 
 /** 測試用 Paths：`root` 指向真實 repo（才找得到內建的 db-cube），資料寫在暫存目錄。 */
 function scratchPaths(real: Paths, dir: string): Paths {
@@ -250,14 +251,14 @@ describe("改綁 db 插槽", () => {
       id: "ses_1",
     });
     expect(
-      await reopened.store.get("SELECT slot FROM sys_bindings WHERE scope_key = 'platform' AND slot = ?", "db"),
+      await reopened.store.get("SELECT slot FROM sys_bindings WHERE workspace_id = 'ws_1' AND slot = ?", "db"),
     ).toEqual({ slot: "db" });
     // 綁定即驗證：改綁成功之後，綁定指著的那筆 installation 必須是 active。
     // 少了這一步它會停在 unverified —— 綁定成立但狀態說「沒驗過」。
     const bound = await reopened.store.get<{ status: string; verified_at: number | null }>(
       `SELECT i.status, i.verified_at FROM sys_cube_installations i
          JOIN sys_bindings b ON b.installation_id = i.id
-        WHERE b.scope_key = 'platform' AND b.slot = 'db'`,
+        WHERE b.workspace_id = 'ws_1' AND b.slot = 'db'`,
     );
     expect(bound?.status).toBe("active");
     expect(Number(bound?.verified_at ?? 0)).toBeGreaterThan(0);
@@ -306,6 +307,7 @@ describe("改綁 db 插槽", () => {
       },
     });
     const store = opened.store;
+    await seedSystemWorkspace(store);
     await store.run(
       "INSERT INTO sys_settings (key, value, updated_at) VALUES (?, ?, ?)",
       "keep-me",
@@ -356,7 +358,8 @@ describe("改綁 db 插槽", () => {
     const bound = await store.get<{ status: string }>(
       `SELECT i.status FROM sys_cube_installations i
          JOIN sys_bindings b ON b.installation_id = i.id
-        WHERE b.scope_key = 'platform' AND b.slot = 'db'`,
+        WHERE b.workspace_id = ? AND b.slot = 'db'`,
+      SYSTEM_WORKSPACE_ID,
     );
     expect(bound?.status).toBe("active");
     await store.close();
@@ -367,6 +370,7 @@ describe("改綁 db 插槽", () => {
     const version = await cubeVersionRecord();
     const opened = await openPlatformDatabase(paths);
     const store = opened.store;
+    await seedSystemWorkspace(store);
     // 版本列要先存在：新庫的 installation 有外鍵指到它（真實環境是「已安裝過」）。
     await store.run(
       `INSERT INTO sys_cube_versions
@@ -452,18 +456,15 @@ describe("改綁 db 插槽", () => {
       JSON.stringify(version.manifest),
     );
     // 舊版改綁流程留下的形狀：installation 是 unverified，`db` 綁定卻已經指著它。
-    const installation = await createInstallation(store, {
-      workspaceId: null,
-      versionId: version.id,
-      config: { engine: "sqlite", path: paths.systemDb },
+    const installation = await systemInstallation(store, version.id, {
+      engine: "sqlite",
+      path: paths.systemDb,
     });
     expect(installation.status).toBe("unverified");
-    await setBinding(store, {
-      scope: "platform",
+    await bindSystemSlot(store, {
       slot: "db",
       installationId: installation.id,
       bindingMode: "bound",
-      allowInherit: false,
     });
 
     const installationId = await ensurePlatformDbBinding(

@@ -225,7 +225,7 @@ export function configFormFields(input: {
   doc: ConfigSchemaDoc;
   values: Record<string, unknown>;
   presentSecrets: string[];
-  /** 動態選項要 POST 去哪（`/admin/bindings/<slot>/config/options`）。 */
+  /** 動態選項要 POST 去哪（`/bindings/<slot>/config/options`）。 */
   optionsEndpoint: string;
   /** 已鎖住的欄位（`x-immutable` 第一次存檔之後）。沒有就是空的。 */
   locks?: Map<string, { value: unknown; lockedAt: number }>;
@@ -324,7 +324,7 @@ export function immutableLocksCard(input: {
     })
     .filter(Boolean);
   if (rows.length === 0) return "";
-  return `<form method="post" action="/admin/bindings/${esc(slot)}/config/unlock" class="card max-w-2xl p-5">
+  return `<form method="post" action="/bindings/${esc(slot)}/config/unlock" class="card max-w-2xl p-5">
     <h2 class="text-sm font-semibold">已鎖定的設定</h2>
     <p class="mt-1.5 text-xs leading-relaxed text-base-content/60">
       這些值存過一次就鎖住：改掉它不會有任何錯誤，但用舊值產生的資料會全部對不上。
@@ -342,7 +342,7 @@ export function immutableLocksCard(input: {
  * 全域函式：Alpine 的 `x-data` 會把參數當成 factory 的參數傳進來，不必自己在
  * DOM 上找 JSON。
  *
- * 打的是 `POST /admin/bindings/<slot>/config/options?source=<來源>`，body 就是
+ * 打的是 `POST /bindings/<slot>/config/options?source=<來源>`，body 就是
  * 整張表單 —— 用**還沒存檔的值**去問（第一次設定時資料庫還沒存過，已存的值是空的）。
  */
 export const OPTION_PICKER_BOOT = `

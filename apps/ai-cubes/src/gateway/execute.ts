@@ -4,7 +4,7 @@ import {
   authenticateApiKey,
   finishRun,
   getInstallationSecret,
-  getPlatformBinding,
+  getSystemBinding,
   recordUsage,
   resolveAssistantForRun,
   resolveExecutionPlan,
@@ -301,7 +301,7 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
   if (!aiInstallation) throw Errors.platformNotReady("工作區尚未綁定人工智慧插槽");
   let aiSecret = await getInstallationSecret(deps.store, aiInstallation.id, "OPENAI_API_KEY");
   if (!aiSecret && aiInstallation.workspaceId) {
-    const platformAi = await getPlatformBinding(deps.store, "ai");
+    const platformAi = await getSystemBinding(deps.store, "ai");
     if (platformAi?.installation_id) {
       aiSecret = await getInstallationSecret(
         deps.store,

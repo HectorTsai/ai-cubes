@@ -85,11 +85,11 @@ export function linkDef(key: string): RobotLinkDef | null {
 }
 
 /**
- * 插槽的「點下去會去哪」—— **每個插槽一頁**（`/admin/bindings/<key>`）。
+ * 插槽的「點下去會去哪」—— **每個插槽一頁**（`/bindings/<key>`）。
  *
  * 機器人身上的部位、下方擴充排的卡片都走這一個函式，所以身體與擴充插槽的行為
  * 一致：點下去就是那一插槽自己的綁定與設定頁（`views/admin.ts:adminSlotPage`）。
- * 綁定頁（`/admin/bindings`）本身只剩機器人與擴充排，不放任何表單。
+ * 綁定頁（`/bindings`）本身只剩機器人與擴充排，不放任何表單。
  *
  * `ai` 的端點、模型與金鑰在它自己的「設定」頁籤（`?tab=config`）—— 綁定（用哪個
  * 人工智慧插槽）與設定（那顆 Cube 的參數）分開，但都在同一頁。舊網址 `/admin/ai`
@@ -98,5 +98,5 @@ export function linkDef(key: string): RobotLinkDef | null {
  * 回傳值一律是能開的頁面；未知插槽退回綁定頁頂端，不做 404（路由端仍會自己擋）。
  */
 export function slotHref(key: string): string {
-  return `/admin/bindings/${key}`;
+  return `/bindings/${key}`;
 }

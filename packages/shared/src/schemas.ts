@@ -229,7 +229,7 @@ export const platformBindingSchema = z
     slot: slotSchema,
     versionId: z.string().min(1).max(80).optional(),
     bindingMode: z.enum(["bound", "inherit", "none"]).default("bound"),
-    allowInherit: z.boolean().default(false),
+    developerAccess: z.enum(["off", "fallback", "only"]).default("off"),
     config: z.string().max(4000).optional().default("{}"),
   })
   .strict()
@@ -241,8 +241,8 @@ export const platformBindingSchema = z
         message: "bindingMode = bound 時必須指定 versionId",
       });
     }
-    // allowInherit 的合法性看插槽定義（`sys_slots.inheritable`），在 kernel
-    // `setBinding()` 檢查；這裡不重複一份寫死的插槽清單。
+    // developerAccess 的合法性（只有系統工作區能設、插槽必須 inheritable）
+    // 要看資料庫，在 kernel `setBinding()` 檢查；這裡不重複一份清單。
   });
 
 /**

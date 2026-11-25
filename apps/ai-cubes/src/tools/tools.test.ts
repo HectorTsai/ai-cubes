@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { ensureDirs, openStore, resolvePaths } from "@aicubes/kernel";
 import type { PlatformStore } from "@aicubes/kernel";
 import { getTool, listToolSpecs, runToolCall } from ".";
+import { bindSystemSlot, seedSystemWorkspace } from "../services/test-support";
 import { capToolContent, TOOL_RESULT_MAX_BYTES } from "./types";
 import { validateToolArgs } from "./validate";
 
@@ -115,6 +116,20 @@ describe("runToolCall（宿主端唯一執行入口）", () => {
     expect(outcome.ok).toBe(false);
     expect(outcome.errorCode).toBe("tool.bad_args");
     expect(outcome.content).toContain("參數不正確");
+  });
+
+  test("系統工作區：講「這就是平台本身」＋綁定頁是 /bindings", async () => {
+    const systemId = await seedSystemWorkspace(store);
+    const outcome = await runToolCall({ store, workspaceId: systemId, runId: "run_sys" }, {
+      name: "workspace_status",
+      args: { include: "slots" },
+      allowed: ["workspace_status"],
+    });
+    expect(outcome.ok).toBe(true);
+    expect(outcome.content).toContain("這是系統工作區（＝平台本身）");
+    expect(outcome.content).toContain("綁定頁：/bindings");
+    // 舊路徑已經搬走，工具不可以再把它講出來。
+    expect(outcome.content).not.toContain("/admin/bindings");
   });
 
   test("正常執行：回真的插槽狀態與用量（暫存 DB 沒插槽時的實話）", async () => {

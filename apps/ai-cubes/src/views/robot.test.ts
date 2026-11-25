@@ -179,7 +179,7 @@ describe("擴充排", () => {
 
   test("有擴充插槽時渲染 chip 與狀態，且異常只在 chip 上", () => {
     const html = extensionRack([status("schedule-test", { error: "排程服務連不上" })]);
-    expect(html).toContain('href="/admin/bindings/schedule-test"');
+    expect(html).toContain('href="/bindings/schedule-test"');
     expect(html).toContain("排程服務連不上");
     expect(html).toContain('data-state="error"');
   });
@@ -189,7 +189,7 @@ describe("擴充排", () => {
     expect(html).toContain('href="/admin/audit"');
     expect(html).toContain("稽核紀錄");
     // 只是多一條連結，插槽本身的綁定頁還是在。
-    expect(html).toContain('href="/admin/bindings/audit"');
+    expect(html).toContain('href="/bindings/audit"');
     // 只有 audit 有附屬頁面，marketplace 不會跟著多一條。
     expect(html.match(/class="rack-chip-link"/g)).toHaveLength(1);
     // 連結在 chip **裡面**（狀態下方、版本頁腳上方），不是掛在晶片外面：
@@ -260,8 +260,8 @@ describe("擴充排", () => {
 
   test("核心插槽在身上的位子（購物袋、鬧鐘），不佔擴充排", () => {
     const html = extensionRack(ALL_SLOTS);
-    expect(html).not.toContain('href="/admin/bindings/marketplace"');
-    expect(html).not.toContain('href="/admin/bindings/schedule"');
+    expect(html).not.toContain('href="/bindings/marketplace"');
+    expect(html).not.toContain('href="/bindings/schedule"');
     const svg = robotSVG(ALL_SLOTS);
     expect(svg).toContain('class="part part-bagLeft" data-slot="marketplace"');
     expect(svg).toContain('class="part part-clockRight" data-slot="schedule"');
@@ -397,14 +397,14 @@ describe("平台綁定摘要", () => {
 describe("插槽連結：一插槽一頁", () => {
   test("每個插槽（含 ai）都有自己的頁面", () => {
     for (const slot of ALL_SLOTS) {
-      expect(slotHref(slot.slot)).toBe(`/admin/bindings/${slot.slot}`);
+      expect(slotHref(slot.slot)).toBe(`/bindings/${slot.slot}`);
     }
   });
 
   test("機器人身上每個部位都連到自己的插槽頁", () => {
     const svg = robotSVG(ALL_SLOTS);
     for (const slot of BODY_ONLY) {
-      expect(svg).toContain(`href="/admin/bindings/${slot.slot}"`);
+      expect(svg).toContain(`href="/bindings/${slot.slot}"`);
     }
     // 左右手仍是原有的管理頁，不會被當成插槽。
     expect(svg).toContain('href="/admin/skills"');
@@ -420,17 +420,17 @@ describe("插槽連結：一插槽一頁", () => {
     expect(svg).not.toContain('href="/admin/skills"');
     expect(svg).not.toContain('href="/admin/assistants"');
     // 插槽部位照舊有連結。
-    expect(svg).toContain('href="/admin/bindings/ai"');
+    expect(svg).toContain('href="/bindings/ai"');
   });
 
   test("綁定頁只負責看：沒有表單，也沒有舊的錨點", () => {
     const html = page(ALL_SLOTS);
     expect(html).toContain('class="robot"');
-    expect(html).toContain('href="/admin/bindings/marketplace"');
+    expect(html).toContain('href="/bindings/marketplace"');
     // 舊版把表單鋪在同一頁、靠 `#slot-<key>` 滾過去；現在一插槽一頁。
-    expect(html).not.toContain('href="/admin/bindings#slot-');
+    expect(html).not.toContain('href="/bindings#slot-');
     expect(html).not.toContain('id="slot-');
-    expect(html).not.toContain('action="/admin/bindings/');
+    expect(html).not.toContain('action="/bindings/');
   });
 });
 
@@ -444,7 +444,7 @@ describe("插槽設定頁", () => {
       slotLabels: SLOT_LABELS,
       versions: [],
       installation: null,
-      allowInherit: false,
+      developerAccess: "off",
       status: { ...slot, bound: false, installationId: null, configured: null },
       ...patch,
     });
@@ -479,22 +479,22 @@ describe("插槽設定頁", () => {
   test("兩個頁籤都連回同一個插槽頁", () => {
     for (const slot of ALL_SLOTS) {
       const html = slotPage(slot.slot);
-      expect(html).toContain(`href="/admin/bindings/${slot.slot}?tab=bind"`);
-      expect(html).toContain(`href="/admin/bindings/${slot.slot}?tab=config"`);
+      expect(html).toContain(`href="/bindings/${slot.slot}?tab=bind"`);
+      expect(html).toContain(`href="/bindings/${slot.slot}?tab=config"`);
     }
   });
 
   test("綁定頁籤的版本表單送回同一個插槽的 POST", () => {
     for (const slot of ALL_SLOTS) {
       const html = slotPage(slot.slot, { tab: "bind" });
-      expect(html).toContain(`action="/admin/bindings/${slot.slot}"`);
+      expect(html).toContain(`action="/bindings/${slot.slot}"`);
     }
   });
 
-  test("只開放可繼承的插槽顯示繼承勾選框（由插槽定義決定）", () => {
+  test("只有可繼承的插槽顯示開發者政策（三選一，由插槽定義決定）", () => {
     for (const slot of ALL_SLOTS) {
       const html = slotPage(slot.slot, { tab: "bind" });
-      expect(html.includes('name="allowInherit"')).toBe(INHERITABLE.has(slot.slot));
+      expect(html.includes('name="developerAccess"')).toBe(INHERITABLE.has(slot.slot));
     }
   });
 
@@ -513,7 +513,7 @@ describe("插槽設定頁", () => {
 
   test("非 AI 插槽的設定頁籤是 Cube 的 JSON，送到 /settings", () => {
     const html = slotPage("agent", { tab: "config", installation: installed("agent", { foo: "bar" }) });
-    expect(html).toContain('action="/admin/bindings/agent/settings"');
+    expect(html).toContain('action="/bindings/agent/settings"');
     expect(html).toContain('name="config"');
     expect(html).toContain("foo");
   });
@@ -524,7 +524,7 @@ describe("插槽設定頁", () => {
       installation: installed("ai", { baseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini" }),
       hasSecret: true,
     });
-    expect(html).toContain('action="/admin/bindings/ai/settings"');
+    expect(html).toContain('action="/bindings/ai/settings"');
     for (const name of ["baseUrl", "model", "temperature", "maxTokens", "apiKey", "extraBody"]) {
       expect(html).toContain(`name="${name}"`);
     }
@@ -537,7 +537,7 @@ describe("插槽設定頁", () => {
 
   test("AI 設定頁有「測試設定」鈕，送到 /test", () => {
     const html = slotPage("ai", { tab: "config", installation: installed("ai", {}), hasSecret: false });
-    expect(html).toContain('formaction="/admin/bindings/ai/test"');
+    expect(html).toContain('formaction="/bindings/ai/test"');
     expect(html).toContain("測試設定");
     expect(html).toContain("金鑰未設定");
   });
@@ -546,7 +546,7 @@ describe("插槽設定頁", () => {
     const html = slotPage("ai", { tab: "config", installation: installed("ai", {}), hasSecret: false });
     // 一顆按鈕，打的是同一條 JSON 路由（不是重畫整頁）。
     expect(html).toContain("抓取模型");
-    expect(html).toContain("/admin/bindings/ai/models");
+    expect(html).toContain("/bindings/ai/models");
     // 文字框與下拉選單共用 name=model，靠 disabled 互斥；沒有 JS 時看得到文字框。
     expect(html).toContain('x-ref="modelInput"');
     expect(html).toContain('x-ref="modelSelect"');
@@ -817,7 +817,7 @@ describe("英文副名（nameEn）", () => {
       slotLabels: SLOT_LABELS,
       versions: [],
       installation: null,
-      allowInherit: false,
+      developerAccess: "off",
       status: { ...slot, bound: false, installationId: null, configured: null },
     });
     expect(html).toContain("資料庫插槽");

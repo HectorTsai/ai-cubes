@@ -6,7 +6,7 @@
  *
  * 1. 眼睛的判定跟平台那顆同一套 —— 八個核心插槽都解析得到安裝才綠。
  * 2. 缺的插槽要指名道姓（連到頁內那張卡片），不是只丟一個數字。
- * 3. 部位的連結必須是**頁內錨點**。開發者沒有 `/admin/bindings/<slot>` 那一頁，
+ * 3. 部位的連結必須是**頁內錨點**。開發者沒有 `/bindings/<slot>` 那一頁，
  *    照抄平台的 `slotHref()` 會全部 404。
  */
 
@@ -114,7 +114,8 @@ describe("工作區綁定：機器人與卡片", () => {
     const html = page(statuses());
     expect(html).toContain('href="#slot-ai"');
     expect(html).toContain('href="#slot-db"');
-    expect(html).not.toContain("/admin/bindings");
+    // 部位是頁內錨點；`/bindings/<slot>` 只出現在表單的 action（那是同一個頁面的 POST）。
+    expect(html).not.toContain('href="/bindings/');
   });
 
   test("每一張插槽卡片都有錨點，眼睛才跳得到", () => {

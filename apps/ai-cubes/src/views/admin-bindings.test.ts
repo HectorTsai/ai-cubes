@@ -52,7 +52,7 @@ describe("平台綁定：有新版橫幅", () => {
     const html = page([AGENT]);
     expect(html).toContain("有 1 個插槽可以更新版本");
     expect(html).toContain("1.1.0 → 1.2.0");
-    expect(html).toContain('action="/admin/bindings/update"');
+    expect(html).toContain('action="/bindings/update"');
     expect(html).toContain('name="slot" value="agent"');
     expect(html).toContain("全部更新（1）");
   });
@@ -63,7 +63,7 @@ describe("平台綁定：有新版橫幅", () => {
     expect(html).toContain("搬移平台資料");
     expect(html).toContain("全部更新（1）");
     // 兩個表單：整批一次 ＋ agent 一次。db 不該有自己的 `name="slot"`。
-    expect(html.match(/action="\/admin\/bindings\/update"/g)).toHaveLength(2);
+    expect(html.match(/action="\/bindings\/update"/g)).toHaveLength(2);
     expect(html).not.toContain('name="slot" value="db"');
   });
 

@@ -97,6 +97,42 @@ export async function bootstrapSystemAdmin(
   });
 }
 
+/**
+ * 系統工作區：擁有者是唯一 `system_admin` 的那一個工作區。
+ *
+ * 平台不是一層實體、也沒有自己的工作區 —— 平台就是**第一個工作區的機器人**
+ * （平台規劃書 §2）。所以「系統綁定」＝「這個工作區的綁定」，不需要額外的
+ * 旗標欄位：1:1 由 `sys_workspaces.owner_id` 保證（`bootstrapSystemAdmin()`
+ * 在同一個交易裡建 user + workspace）。
+ *
+ * 尚未 setup（或 `sys_users` 裡沒有 `system_admin`）時回 `null`，呼叫端一律
+ * 當成「沒有系統工作區」處理 —— 不要丟錯，開機的路徑會先跑到這裡。
+ */
+export function getSystemWorkspace(store: PlatformStore): Promise<WorkspaceRow | null> {
+  return store.get<WorkspaceRow>(
+    `SELECT w.* FROM sys_workspaces w
+       JOIN sys_users u ON u.id = w.owner_id
+      WHERE u.role = 'system_admin'
+      ORDER BY w.created_at
+      LIMIT 1`,
+  );
+}
+
+/** 這個工作區是不是系統工作區（＝平台本身）。`null` 一律 false。 */
+export async function isSystemWorkspace(
+  store: PlatformStore,
+  workspaceId: string | null,
+): Promise<boolean> {
+  if (!workspaceId) return false;
+  const row = await store.get<{ id: string }>(
+    `SELECT w.id FROM sys_workspaces w
+       JOIN sys_users u ON u.id = w.owner_id
+      WHERE w.id = ? AND u.role = 'system_admin'`,
+    workspaceId,
+  );
+  return Boolean(row);
+}
+
 export function findUserByEmail(store: PlatformStore, email: string): Promise<UserRow | null> {
   return store.get<UserRow>("SELECT * FROM sys_users WHERE email = ?", email.trim().toLowerCase());
 }

@@ -3,7 +3,7 @@
  *
  * 純 GET 表單：篩選條件留在網址上，重新整理、分享連結、上一頁都不會掉。
  * 每頁筆數**不在這裡改** —— 那是 audit 插槽那顆 cube 的設定
- * （`/admin/bindings/audit` 的 `pageSize`），平台只讀 `describe()` 的回報。
+ * （`/bindings/audit` 的 `pageSize`），平台只讀 `describe()` 的回報。
  */
 import type { AuditResult } from "@aicubes/kernel";
 import type { AuditFilterForm } from "../services/audit-query";

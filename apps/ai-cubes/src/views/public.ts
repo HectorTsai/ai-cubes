@@ -93,8 +93,16 @@ Accept: text/event-stream</pre>
 </html>`;
 }
 
-export function loginPage(error?: string, options: { allowRegister?: boolean } = {}): string {
+export function loginPage(
+  error?: string,
+  options: { allowRegister?: boolean; localAuth?: boolean } = {},
+): string {
   const allowRegister = options.allowRegister !== false;
+  // auth 插槽就緒前，登入走的是 setup 建立的本機憑證（platformLogin 的 local 分支）。
+  // 這件事必須寫在畫面上，否則開發者會以為自己「帳號打錯」。
+  const localNote = options.localAuth
+    ? '<p class="text-sm text-base-content/60">尚未綁定 <code>auth</code> 插槽：目前只接受初始化時建立的系統管理員帳號；綁定後改由 auth cube 驗證會員。</p>'
+    : "";
   return layout({
     title: "登入",
     user: null,
@@ -110,10 +118,13 @@ export function loginPage(error?: string, options: { allowRegister?: boolean } =
               <input class="input input-bordered" type="password" name="password" required />
             </label>
             <button class="btn btn-primary" type="submit">登入</button>
+            ${localNote}
             ${
               allowRegister
                 ? '<p class="text-sm text-base-content/60">還沒有帳號？<a class="link text-primary" href="/register">免費註冊</a></p>'
-                : '<p class="text-sm text-base-content/60">這個站台目前不開放註冊；需要帳號請聯絡管理員。</p>'
+                : options.localAuth
+                  ? '<p class="text-sm text-base-content/60">尚未綁定 auth 插槽，暫時無法註冊。</p>'
+                  : '<p class="text-sm text-base-content/60">這個站台目前不開放註冊；需要帳號請聯絡管理員。</p>'
             }
           </div>
         </form>

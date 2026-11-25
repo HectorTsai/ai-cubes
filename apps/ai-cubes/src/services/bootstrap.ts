@@ -4,7 +4,8 @@ import {
   getCubeVersion,
   getInstallation,
   getInstallationSecret,
-  getPlatformBinding,
+  getSystemBinding,
+  getSystemWorkspace,
   hashAssistantContent,
   hashSkillContent,
   listAssistants,
@@ -15,6 +16,7 @@ import {
   missingRequiredSlots,
   resolveSlot,
   setBinding,
+  setSystemBinding,
   stampAssistantSource,
   stampSkillSource,
   upsertInstallationSecret,
@@ -28,7 +30,7 @@ import {
   parseAssistantPayload,
   parseSkillPayload,
 } from "./marketplace";
-import { compareVersions } from "@aicubes/shared";
+import { Errors, compareVersions } from "@aicubes/shared";
 import type { CubeVersionRecord, SlotExtraLink, SlotPlace } from "@aicubes/shared";
 import type { Deps } from "../config";
 
@@ -40,14 +42,23 @@ export async function findPublishedVersion(
   return versions.find((version) => version.cubeId === cubeId) ?? null;
 }
 
-/** 為平台插槽建立（或更新）一個 workspace 為 null 的安裝實例。 */
-export async function ensurePlatformInstallation(
+/**
+ * 為平台插槽建立（或更新）安裝實例。
+ *
+ * 平台＝系統工作區（規劃書 §2），所以安裝掛在系統工作區底下，不再有
+ * `workspace_id IS NULL` 的「平台安裝」。沒有系統工作區就丟錯 —— 正式流程
+ * 一定是 `/setup` 先建好管理員與工作區，才輪到綁定插槽。
+ */
+export async function ensureSystemInstallation(
   deps: Deps,
   version: CubeVersionRecord,
   config: Record<string, unknown>,
 ): Promise<string> {
+  const system = await getSystemWorkspace(deps.store);
+  if (!system) throw Errors.badRequest("尚未建立系統工作區");
   const existing = await deps.store.get<{ id: string }>(
-    "SELECT id FROM sys_cube_installations WHERE workspace_id IS NULL AND cube_version_id = ? ORDER BY created_at DESC LIMIT 1",
+    "SELECT id FROM sys_cube_installations WHERE workspace_id = ? AND cube_version_id = ? ORDER BY created_at DESC LIMIT 1",
+    system.id,
     version.id,
   );
   if (existing) {
@@ -60,7 +71,7 @@ export async function ensurePlatformInstallation(
     return existing.id;
   }
   const installation = await createInstallation(deps.store, {
-    workspaceId: null,
+    workspaceId: system.id,
     versionId: version.id,
     config,
   });
@@ -207,7 +218,7 @@ export async function slotStatuses(
       const def = installedSlot.definition;
       const slot = def.key;
       // 平台範圍看綁定列本身；工作區範圍看「解析後生效的安裝」，繼承才有顏色。
-      const binding = workspaceId ? null : await getPlatformBinding(store, slot);
+      const binding = workspaceId ? null : await getSystemBinding(store, slot);
       const resolved = workspaceId ? await resolveSlot(store, workspaceId, slot) : null;
       const installationId = binding?.installation_id ?? resolved?.id ?? null;
       let configured: boolean | null = null;
@@ -360,7 +371,7 @@ export async function applySlotUpdates(
       fail("目標版本已不在資源庫");
       continue;
     }
-    const binding = await getPlatformBinding(deps.store, status.slot);
+    const binding = await getSystemBinding(deps.store, status.slot);
     const current = binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
       : null;
@@ -386,15 +397,16 @@ export async function applySlotUpdates(
       fail(check.reasons.join("；"));
       continue;
     }
-    const installationId = await ensurePlatformInstallation(deps, version, config);
+    const installationId = await ensureSystemInstallation(deps, version, config);
     for (const secret of await listInstallationSecrets(deps.store, current.id)) {
       await upsertInstallationSecret(deps.store, installationId, secret.key, secret.valueEnc);
     }
-    await setBinding(deps.store, {
-      scope: "platform",
+    // 政策要沿用，否則「更新一次插槽」就會把開發者政策打回 `off`，開發者
+    // 工作區下一次解析就落到「插槽不存在」（跟金鑰沒搬過去是同一類事故）。
+    await setSystemBinding(deps.store, {
       slot: status.slot,
       installationId,
-      allowInherit: binding?.allow_inherit === 1,
+      developerAccess: binding?.developer_access ?? "off",
     });
     results.push({
       slot: status.slot,
@@ -408,11 +420,6 @@ export async function applySlotUpdates(
   return results;
 }
 
-/** auth 插槽是否已綁定：綁定前任何存取者都視為系統管理員（規劃書 §1.3）。 */
-export async function isAuthBound(store: PlatformStore): Promise<boolean> {
-  return Boolean(await getPlatformBinding(store, "auth"));
-}
-
 /**
  * 核心插槽全部綁定完成，平台才算正式就緒（規劃書 §6）。
  *
@@ -424,7 +431,7 @@ export async function isPlatformReady(store: PlatformStore): Promise<boolean> {
   const core = await listSlots(store, { core: true });
   if (core.length === 0) return false;
   const bindings = await Promise.all(
-    core.map((slot) => getPlatformBinding(store, slot.definition.key)),
+    core.map((slot) => getSystemBinding(store, slot.definition.key)),
   );
   return bindings.every((binding) => Boolean(binding));
 }

@@ -1,3 +1,5 @@
+import type { PlatformStore } from "./platform-store";
+
 /**
  * 平台資料表。這份 DDL 必須同時跑得動 SQLite 與 MariaDB —— 平台可以改綁別的
  * db-cube，所以「schema 長什麼樣」不能只有 SQLite 認得。
@@ -18,7 +20,76 @@
  * 行內 `REFERENCES` 兩邊都有效：MariaDB 會真的建出 FK（與 MySQL 不同），
  * 沒有 CASCADE 的照樣會被擋下來。
  */
-export const MIGRATIONS: string[] = [
+/**
+ * 一條 migration：一段 SQL，或一段需要讀資料才能決定的 TypeScript。
+ *
+ * 大部分是 SQL（同一份 DDL 跑得動 SQLite 與 MariaDB 是硬規則）。少數回填要
+ * 「先查再寫」，硬寫成 SQL 就得用 `||`（只有 SQLite 認得，MariaDB 要 `CONCAT`），
+ * 所以留一個函式型別給那種步驟 —— 回填的邏輯用 SQL 表達會方言分支，用程式寫
+ * 只有一份。
+ */
+export type MigrationStep = string | ((store: PlatformStore) => Promise<void>);
+
+/**
+ * 把「平台 scope」的綁定與「平台安裝」歸到系統工作區（第 13 條）。
+ *
+ * migration 12 之後綁定只有一種（`workspace:<id>`），系統工作區就是平台，
+ * 所以舊的 `scope_key = 'platform'` 與 `workspace_id IS NULL` 的安裝都要搬家。
+ *
+ * 撞列處理：系統工作區在 `workspace:<sys>` 已經有同插槽的綁定列時，**以系統
+ * 綁定為準**（那是管理員在 `/bindings` 的正式設定），舊列先刪掉並印在啟動 log。
+ * 這裡沒有稽核 sink（migration 沒有 Deps），所以不寫 `sys_audit_logs`。
+ *
+ * 抽成 exported 函式是為了可測：測試可以自己鋪「搬遷前」的資料再呼叫它，
+ * 不必真的做一份 v11 資料庫。
+ */
+export async function adoptPlatformBindingsToSystemWorkspace(
+  store: PlatformStore,
+): Promise<void> {
+  const system = await store.get<{ id: string }>(
+    `SELECT w.id FROM sys_workspaces w
+       JOIN sys_users u ON u.id = w.owner_id
+      WHERE u.role = 'system_admin'
+      ORDER BY w.created_at
+      LIMIT 1`,
+  );
+  // 尚未 setup 的機器：整個搬遷跳過（沒有平台資料可搬）。
+  if (!system) return;
+
+  await store.run(
+    "UPDATE sys_cube_installations SET workspace_id = ? WHERE workspace_id IS NULL",
+    system.id,
+  );
+
+  const discarded = await store.all<{ slot: string; installation_id: string | null }>(
+    `SELECT slot, installation_id FROM sys_bindings
+      WHERE scope = 'workspace' AND workspace_id = ?
+        AND slot IN (SELECT slot FROM sys_bindings WHERE scope_key = 'platform')`,
+    system.id,
+  );
+  if (discarded.length > 0) {
+    console.warn(
+      `[migration] 系統工作區已有同插槽綁定，以系統綁定為準，丟棄 ${discarded.length} 列：` +
+        discarded.map((row) => `${row.slot}(${row.installation_id ?? "none"})`).join(", "),
+    );
+    await store.run(
+      `DELETE FROM sys_bindings
+        WHERE scope = 'workspace' AND workspace_id = ?
+          AND slot IN (SELECT slot FROM sys_bindings WHERE scope_key = 'platform')`,
+      system.id,
+    );
+  }
+
+  await store.run(
+    `UPDATE sys_bindings
+        SET scope = 'workspace', scope_key = ?, workspace_id = ?
+      WHERE scope_key = 'platform'`,
+    `workspace:${system.id}`,
+    system.id,
+  );
+}
+
+export const MIGRATIONS: MigrationStep[] = [
   `
   CREATE TABLE IF NOT EXISTS sys_settings (
     \`key\` VARCHAR(128) PRIMARY KEY,
@@ -399,4 +470,24 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE sys_assistants ADD COLUMN tool_names TEXT;
   `,
+  // 系統工作區（第 12 條）：開發者政策欄位＋既有資料回填。
+  //
+  // 平台沒有自己的工作區 —— 系統管理員的工作區就是平台（規劃書 §2）。所以
+  // 「平台綁定」只是**系統工作區的綁定**，儲存上與一般工作區的綁定同型：
+  // `scope = 'workspace'`、`scope_key = 'workspace:<系統工作區 id>'`。
+  //
+  // `developer_access` 是系統綁定才有的政策（off／fallback／only），由舊的
+  // `allow_inherit` 回填：1 → `fallback`（自己綁優先、沒綁才繼承）、0 → `off`。
+  // `allow_inherit` 留在表上當相容鏡像，不再讀它。
+  `
+  ALTER TABLE sys_bindings ADD COLUMN developer_access VARCHAR(16) NOT NULL DEFAULT 'off';
+  UPDATE sys_bindings
+     SET developer_access = CASE WHEN allow_inherit = 1 THEN 'fallback' ELSE 'off' END;
+  `,
+  // 搬資料（第 13 條）：平台安裝與平台綁定歸給系統工作區。
+  //
+  // 分開成兩條（12 改 schema、13 搬資料）的理由：13 會用程式讀寫，失敗時
+  // schema 版本停在 12，重跑 13 是安全的（兩步 SQL 都是冪等的）；反過來把
+  // ALTER 與搬遷塞成一條，失敗後重跑會撞「duplicate column」。
+  adoptPlatformBindingsToSystemWorkspace,
 ];

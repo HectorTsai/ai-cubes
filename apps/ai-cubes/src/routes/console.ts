@@ -1,9 +1,10 @@
 import { Hono } from "hono";
+import type { Context } from "hono";
 import {
   createApiKey,
   createInstallation,
   getCubeVersion,
-  getPlatformBinding,
+  getSystemBinding,
   getSlot,
   getWorkspaceBinding,
   listApiKeys,
@@ -222,150 +223,13 @@ export function consoleRoutes(deps: Deps) {
       resource: `${version.cubeId}@${version.version}`,
       result: "ok",
     });
-    return c.redirect("/app/bindings");
+    return c.redirect("/bindings");
   });
 
-  router.get("/app/bindings", async (c) => {
-    const user = requireWorkspaceUser(c);
-    // 插槽清單來自 `sys_slots`（市集安裝的定義），不是寫死在這裡的型別對照表。
-    // `db`／`store`／`auth` 這些開發者必須自備的插槽 `inheritable: false`，
-    // 所以工作區頁不會出現「拒絕繼承」的選項（規劃書 §4.1）。
-    const installed = await listSlots(deps.store);
-    const slots = await Promise.all(
-      installed.map(async ({ definition }) => ({
-        slot: definition.key,
-        name: definition.name,
-        nameEn: definition.nameEn ?? definition.key,
-        hint: definition.hint,
-        ...(await currentWorkspaceBinding(deps, user.workspaceId, definition.key)),
-        // `cubeType` 在插槽定義裡是 `string`（市集可定義任何 `<slot>-cube`），
-        // 這裡只拿來篩選版本清單，型別上當成 `CubeType` 是安全的。
-        versions: await listCubeVersions(deps.store, {
-          type: definition.cubeType as CubeType,
-          status: "published",
-        }),
-        inheritable: definition.inheritable === true,
-      })),
-    );
-    return c.html(
-      bindingsPage({
-        user,
-        statuses: await slotStatuses(deps.store, { workspaceId: user.workspaceId }),
-        slots,
-        ok: c.req.query("ok") ?? null,
-        error: c.req.query("error") ?? null,
-      }),
-    );
-  });
-
-  router.post("/app/bindings/:slot", async (c) => {
-    const user = requireWorkspaceUser(c);
-    const slot = c.req.param("slot");
-    const installedSlot = await getSlot(deps.store, slot);
-    if (!installedSlot) throw Errors.notFound(`插槽 ${slot} 尚未安裝（請洽管理員從市集下載）`);
-    const type = installedSlot.definition.cubeType;
-    const body = await c.req.parseBody();
-    const versionId = String(body.versionId ?? "").trim();
-
-    // 拒絕繼承：寫入 binding_mode = none，阻斷平台 fallback（規劃書 §4.4）。
-    if (versionId === "__none__") {
-      if (installedSlot.definition.inheritable !== true) {
-        return c.redirect(
-          `/app/bindings?error=${encodeURIComponent("此插槽本來就不會繼承平台預設")}`,
-        );
-      }
-      await setBinding(deps.store, {
-        scope: "workspace",
-        workspaceId: user.workspaceId,
-        slot,
-        installationId: null,
-        bindingMode: "none",
-      });
-      await writeAudit(deps.store, {
-        actorType: "user",
-        actorId: user.id,
-        workspaceId: user.workspaceId,
-        action: "binding.workspace.update",
-        resource: slot,
-        result: "ok",
-        detail: { slot, bindingMode: "none" },
-      });
-      return c.redirect("/app/bindings?ok=已設定為拒絕繼承，此插槽不會使用平台預設");
-    }
-
-    if (!versionId) {
-      await deps.store.run(
-        "DELETE FROM sys_bindings WHERE scope_key = ? AND slot = ?",
-        `workspace:${user.workspaceId}`,
-        slot,
-      );
-      return c.redirect("/app/bindings?ok=已改為繼承平台預設");
-    }
-    const version = await getCubeVersion(deps.store, versionId);
-    if (!version || version.status !== "published" || version.type !== type) {
-      throw Errors.badRequest("選擇的 Cube 版本不適用於此插槽");
-    }
-    const config = parseConfig(body.config);
-    // 綁定即驗證：先以候選 installation 驗證契約，失敗不動既有綁定（規劃書 §1.2 / §4.3）。
-    const candidate: InstallationView = {
-      id: "pending",
-      workspaceId: user.workspaceId,
-      cubeVersionId: version.id,
-      config,
-      status: "unverified",
-      isolationLevel: "worker",
-      version,
-    };
-    const check = await verifyAgainstScope(deps.store, candidate, user.workspaceId);
-    if (!check.ok) {
-      await writeAudit(deps.store, {
-        actorType: "user",
-        actorId: user.id,
-        workspaceId: user.workspaceId,
-        action: "binding.workspace.update",
-        resource: slot,
-        result: "error",
-        detail: { slot, cubeId: version.cubeId, cubeVersion: version.version },
-      });
-      return c.redirect(
-        `/app/bindings?error=${encodeURIComponent(
-          `契約驗證未通過，已保留原有綁定：${check.reasons.join("；")}`,
-        )}`,
-      );
-    }
-    const installationId = await workspaceInstallationId(deps, user.workspaceId, version.id);
-    await deps.store.run(
-      "UPDATE sys_cube_installations SET config_json = ? WHERE id = ?",
-      JSON.stringify(config),
-      installationId,
-    );
-    await setBinding(deps.store, {
-      scope: "workspace",
-      workspaceId: user.workspaceId,
-      slot,
-      installationId,
-    });
-    // 新綁定的 provider 可能讓先前 unverified 的插槽通過，重新驗證整個 scope。
-    const results = await verifyBoundScope(deps.store, user.workspaceId);
-    const failed = results.filter((result) => !result.ok);
-    await writeAudit(deps.store, {
-      actorType: "user",
-      actorId: user.id,
-      workspaceId: user.workspaceId,
-      action: "binding.workspace.update",
-      resource: slot,
-      result: failed.length === 0 ? "ok" : "error",
-      detail: { slot, cubeId: version.cubeId, cubeVersion: version.version },
-    });
-    if (failed.length > 0) {
-      return c.redirect(
-        `/app/bindings?error=${encodeURIComponent(
-          `已綁定但契約驗證未通過：${failed.flatMap((item) => item.reasons).join("；")}`,
-        )}`,
-      );
-    }
-    return c.redirect("/app/bindings?ok=綁定完成，契約驗證通過");
-  });
+  // 綁定頁已經搬到 `/bindings`（應用層規劃書 §3）：系統工作區與開發者共用同一個
+  // 入口，由那一頁依角色分流。舊路徑留 302，書籤與助手講過的舊連結都還能用。
+  router.get("/app/bindings", (c) => c.redirect("/bindings"));
+  router.post("/app/bindings/:slot", (c) => c.redirect("/bindings"));
 
   router.get("/app/playground", async (c) => {
     const user = requireWorkspaceUser(c);
@@ -476,3 +340,163 @@ export function consoleRoutes(deps: Deps) {
 
   return router;
 }
+
+/**
+ * 開發者工作區的綁定頁（`GET /bindings` 的非管理員分支）。
+ *
+ * 從 `/app/bindings` 搬過來時只改了 URL：這一頁回答的是「我這個工作區實際會用到
+ * 哪一顆」，所以一律走 `resolveSlot()`（自己綁的優先、可繼承才落到系統工作區、
+ * `only` 只能用它、`off` 拿不到）。
+ */
+export async function renderWorkspaceBindings(
+  c: Context<AppEnv>,
+  deps: Deps,
+): Promise<Response> {
+    const user = requireWorkspaceUser(c);
+    // 插槽清單來自 `sys_slots`（市集安裝的定義），不是寫死在這裡的型別對照表。
+    // `db`／`store`／`auth` 這些開發者必須自備的插槽 `inheritable: false`，
+    // 所以工作區頁不會出現「拒絕繼承」的選項（規劃書 §4.1）。
+    const installed = await listSlots(deps.store);
+    const slots = await Promise.all(
+      installed.map(async ({ definition }) => ({
+        slot: definition.key,
+        name: definition.name,
+        nameEn: definition.nameEn ?? definition.key,
+        hint: definition.hint,
+        ...(await currentWorkspaceBinding(deps, user.workspaceId, definition.key)),
+        // `cubeType` 在插槽定義裡是 `string`（市集可定義任何 `<slot>-cube`），
+        // 這裡只拿來篩選版本清單，型別上當成 `CubeType` 是安全的。
+        versions: await listCubeVersions(deps.store, {
+          type: definition.cubeType as CubeType,
+          status: "published",
+        }),
+        inheritable: definition.inheritable === true,
+      })),
+    );
+    return c.html(
+      bindingsPage({
+        user,
+        statuses: await slotStatuses(deps.store, { workspaceId: user.workspaceId }),
+        slots,
+        ok: c.req.query("ok") ?? null,
+        error: c.req.query("error") ?? null,
+      }),
+    );
+  }
+
+/**
+ * 開發者工作區改綁（`POST /bindings/:slot` 的非管理員分支）。
+ *
+ * `only` 的插槽由 `setBinding()` 在宿主端擋下（開發者不可自綁），所以這裡不必
+ * 再判斷一次政策 —— 錯誤會是 400，訊息寫得出來。
+ */
+export async function saveWorkspaceBinding(
+  c: Context<AppEnv>,
+  deps: Deps,
+): Promise<Response> {
+    const user = requireWorkspaceUser(c);
+    // 這個函式不是直接掛在 router 上，Hono 推不出 `:slot` 的型別。
+    const slot = c.req.param("slot") ?? "";
+    const installedSlot = await getSlot(deps.store, slot);
+    if (!installedSlot) throw Errors.notFound(`插槽 ${slot} 尚未安裝（請洽管理員從市集下載）`);
+    const type = installedSlot.definition.cubeType;
+    const body = await c.req.parseBody();
+    const versionId = String(body.versionId ?? "").trim();
+
+    // 拒絕繼承：寫入 binding_mode = none，阻斷平台 fallback（規劃書 §4.4）。
+    if (versionId === "__none__") {
+      if (installedSlot.definition.inheritable !== true) {
+        return c.redirect(
+          `/bindings?error=${encodeURIComponent("此插槽本來就不會繼承平台預設")}`,
+        );
+      }
+      await setBinding(deps.store, {
+        workspaceId: user.workspaceId,
+        slot,
+        installationId: null,
+        bindingMode: "none",
+      });
+      await writeAudit(deps.store, {
+        actorType: "user",
+        actorId: user.id,
+        workspaceId: user.workspaceId,
+        action: "binding.workspace.update",
+        resource: slot,
+        result: "ok",
+        detail: { slot, bindingMode: "none" },
+      });
+      return c.redirect("/bindings?ok=已設定為拒絕繼承，此插槽不會使用平台預設");
+    }
+
+    if (!versionId) {
+      await deps.store.run(
+        "DELETE FROM sys_bindings WHERE scope_key = ? AND slot = ?",
+        `workspace:${user.workspaceId}`,
+        slot,
+      );
+      return c.redirect("/bindings?ok=已改為繼承平台預設");
+    }
+    const version = await getCubeVersion(deps.store, versionId);
+    if (!version || version.status !== "published" || version.type !== type) {
+      throw Errors.badRequest("選擇的 Cube 版本不適用於此插槽");
+    }
+    const config = parseConfig(body.config);
+    // 綁定即驗證：先以候選 installation 驗證契約，失敗不動既有綁定（規劃書 §1.2 / §4.3）。
+    const candidate: InstallationView = {
+      id: "pending",
+      workspaceId: user.workspaceId,
+      cubeVersionId: version.id,
+      config,
+      status: "unverified",
+      isolationLevel: "worker",
+      version,
+    };
+    const check = await verifyAgainstScope(deps.store, candidate, user.workspaceId);
+    if (!check.ok) {
+      await writeAudit(deps.store, {
+        actorType: "user",
+        actorId: user.id,
+        workspaceId: user.workspaceId,
+        action: "binding.workspace.update",
+        resource: slot,
+        result: "error",
+        detail: { slot, cubeId: version.cubeId, cubeVersion: version.version },
+      });
+      return c.redirect(
+        `/bindings?error=${encodeURIComponent(
+          `契約驗證未通過，已保留原有綁定：${check.reasons.join("；")}`,
+        )}`,
+      );
+    }
+    const installationId = await workspaceInstallationId(deps, user.workspaceId, version.id);
+    await deps.store.run(
+      "UPDATE sys_cube_installations SET config_json = ? WHERE id = ?",
+      JSON.stringify(config),
+      installationId,
+    );
+    await setBinding(deps.store, {
+      workspaceId: user.workspaceId,
+      slot,
+      installationId,
+    });
+    // 新綁定的 provider 可能讓先前 unverified 的插槽通過，重新驗證整個 scope。
+    const results = await verifyBoundScope(deps.store, user.workspaceId);
+    const failed = results.filter((result) => !result.ok);
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      workspaceId: user.workspaceId,
+      action: "binding.workspace.update",
+      resource: slot,
+      result: failed.length === 0 ? "ok" : "error",
+      detail: { slot, cubeId: version.cubeId, cubeVersion: version.version },
+    });
+    if (failed.length > 0) {
+      return c.redirect(
+        `/bindings?error=${encodeURIComponent(
+          `已綁定但契約驗證未通過：${failed.flatMap((item) => item.reasons).join("；")}`,
+        )}`,
+      );
+    }
+    return c.redirect("/bindings?ok=綁定完成，契約驗證通過");
+  }

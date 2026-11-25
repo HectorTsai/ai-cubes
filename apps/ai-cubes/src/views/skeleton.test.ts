@@ -107,7 +107,7 @@ describe("骨架檢視：顏色不是狀態", () => {
   });
 
   test("不再連到插槽頁（骨架不吃綁定頁）", () => {
-    expect(page()).not.toContain('href="/admin/bindings/ai"');
+    expect(page()).not.toContain('href="/bindings/ai"');
   });
 
   test("左右手照畫但不包連結：點手不會有任何反應", () => {
@@ -309,7 +309,7 @@ describe("兩個檢視的頁籤", () => {
   test("機器人與骨架互為頁籤，骨架頁選中骨架", () => {
     expect(bindingViewTabs("skeleton")).toContain('aria-selected="true"');
     expect(bindingViewTabs("skeleton")).toContain('href="/admin/skeleton"');
-    expect(bindingViewTabs("robot")).toContain('href="/admin/bindings"');
+    expect(bindingViewTabs("robot")).toContain('href="/bindings"');
     expect(page()).toContain('role="tablist"');
   });
 });

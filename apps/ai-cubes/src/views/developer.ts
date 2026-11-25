@@ -63,7 +63,7 @@ export function developerDashboard(input: {
       `四張數字卡是近 30 天統計：請求 ${summary.total_runs} 次、Prompt ${summary.total_prompt_tokens} tokens、Completion ${summary.total_completion_tokens} tokens、平均延遲 ${avgLatency}（沒有任何請求時平均延遲顯示「—」）。`,
       `「目前生效的 Cube」三格：Agent 與 AI 顯示綁定的 Cube 名稱與 cubeId@version（這一輪 Agent＝${plan.agent ? `${plan.agent.version.name} ${plan.agent.version.cubeId}@${plan.agent.version.version}` : "未綁定"}、AI＝${plan.ai ? `${plan.ai.version.name} ${plan.ai.version.cubeId}@${plan.ai.version.version}` : "未綁定"}）；未綁定時寫「未綁定」與下面一行「請設定綁定」。`,
       `第三格是 Skills：目前 ${skills.length} 個啟用，下面列出技能名稱；0 個時寫「未啟用」、下面一行「由平台管理」。`,
-      `「調整綁定」連到 /app/bindings，換 Agent／AI 要從那裡改；這一頁只顯示、沒有任何儲存或切換的按鈕。`,
+      `「調整綁定」連到 /bindings，換 Agent／AI 要從那裡改；這一頁只顯示、沒有任何儲存或切換的按鈕。`,
       `「快速開始」卡片是一段 curl 範例（POST /v1/runs、Authorization: Bearer sk_live_…、JSON body 帶 input.messages），下面一顆「打開 Playground」連到 /app/playground。`,
       `「最近執行」表格只列最近 6 筆：Run（id）、Model、狀態、延遲（ms）、時間；狀態 completed 是綠色、failed 紅色、其餘橘色；目前有 ${Math.min(runs.length, 6)} 列。`,
       `沒有任何執行紀錄時，表格位置顯示「還沒有執行紀錄，先到 Playground 試一次。」；逐筆明細、篩選與全平台彙總在 /app/usage。`,
@@ -88,7 +88,7 @@ export function developerDashboard(input: {
           <div class="card-body">
             <div class="flex items-center justify-between">
               <h2 class="font-semibold">目前生效的 Cube</h2>
-              <a class="link text-primary text-sm" href="/app/bindings">調整綁定</a>
+              <a class="link text-primary text-sm" href="/bindings">調整綁定</a>
             </div>
             <div class="mt-3 grid gap-3 sm:grid-cols-3">
               ${[
@@ -278,11 +278,11 @@ export function catalogPage(input: {
     facts: [
       "標題說明「平台已發布的第一方 Cube；安裝後可在綁定頁啟用」——這裡只列狀態為 published 的版本。",
       "每個 Cube 一張卡片：類型（AI／Agent／Database／Store／Auth…）、名稱、狀態徽章（published 是綠色「已發布」、其他橘色）、manifest 的描述、cubeId@version，以及檔案大小（KB）。",
-      "還沒裝到這個工作區的 Cube，卡片右下角是「安裝到工作區」按鈕（POST /app/catalog/<versionId>/install）；按下去會建立這個工作區的 installation，然後把頁面導到 /app/bindings。",
+      "還沒裝到這個工作區的 Cube，卡片右下角是「安裝到工作區」按鈕（POST /app/catalog/<versionId>/install）；按下去會建立這個工作區的 installation，然後把頁面導到 /bindings。",
       "裝過的卡片右下角換成綠色徽章「已安裝到工作區」，沒有按鈕；判定看的是這個工作區自己的 installation，不是平台綁定 —— 繼承平台預設不算已安裝。",
       "下方「已安裝 Cube」表格：已安裝 Cube、類型、版本、狀態（active 綠色、其他橘色）。",
       "平台一個都沒發布時顯示「平台尚未發布任何 Cube。請管理員先到 Cube 資源庫匯入。」；工作區還沒安裝任何 Cube 時顯示「尚未安裝任何 Cube。」",
-      `目前目錄有 ${versions.length} 個已發布版本、這個工作區已安裝 ${installed.length} 個；安裝只是把 Cube 放進工作區，還要到 /app/bindings 綁到插槽才會生效。`,
+      `目前目錄有 ${versions.length} 個已發布版本、這個工作區已安裝 ${installed.length} 個；安裝只是把 Cube 放進工作區，還要到 /bindings 綁到插槽才會生效。`,
     ],
   };
   return layout({
@@ -316,14 +316,14 @@ export function catalogPage(input: {
 }
 
 /**
- * 工作區的機器人：跟 `/admin/bindings` 是**同一顆**（同一支 `robotSVG`／`extensionRack`），
+ * 工作區的機器人：跟 `/bindings` 是**同一顆**（同一支 `robotSVG`／`extensionRack`），
  * 只是狀態來源換成工作區範圍（`slotStatuses(store, { workspaceId })`）。
  *
  * 眼睛回答的是「**這個工作區現在能不能執行**」，跟平台上那顆眼睛同一個語意：
  * 灰＝還沒開始綁、橘＝綁了但有插槽沒完成、紅＝綁的東西壞了、綠＝可以執行。
  * 插槽只要在這個工作區解析不到安裝（自己沒綁、又不可繼承），就是「還缺」。
  *
- * 部位的連結是頁內錨點，不是 `/admin/bindings/<slot>` —— 開發者沒有那一頁，
+ * 部位的連結是頁內錨點，不是 `/bindings/<slot>` —— 開發者沒有那一頁，
  * 每個插槽的綁定表單就在下方同一頁。
  */
 function workspaceRobotBlock(statuses: SlotStatus[]): string {
@@ -361,7 +361,7 @@ export function bindingsPage(input: {
   /**
    * 插槽狀態（工作區範圍）：給機器人用。
    *
-   * 跟 `/admin/bindings` 是**同一支** `slotStatuses()`，只是帶了 `workspaceId`
+   * 跟 `/bindings` 是**同一支** `slotStatuses()`，只是帶了 `workspaceId`
    * —— 所以眼睛講的是「這個工作區現在能不能執行」，不是平台的狀態。
    */
   statuses: SlotStatus[];
@@ -409,7 +409,7 @@ export function bindingsPage(input: {
               ? `${installation.version.name} ${installation.version.version}`
               : "綁定資料異常"
             : "未綁定，使用平台預設";
-      return `<form id="slot-${esc(slot)}" method="post" action="/app/bindings/${esc(slot)}" class="card scroll-mt-24 border border-base-300 bg-base-100">
+      return `<form id="slot-${esc(slot)}" method="post" action="/bindings/${esc(slot)}" class="card scroll-mt-24 border border-base-300 bg-base-100">
         <div class="card-body gap-3">
           <div class="flex items-center justify-between">
             <div>
@@ -454,7 +454,7 @@ export function bindingsPage(input: {
    * 儲存後會發生什麼，以及這一輪的插槽數與眼睛狀態。
    */
   const pageModel: PageModel = {
-    path: "/app/bindings",
+    path: "/bindings",
     title: "我的綁定",
     summary:
       "設定這個工作區自己的插槽綁定：沒有設定的插槽會繼承平台預設，也可以對可繼承的插槽明確拒絕繼承。",
@@ -464,14 +464,14 @@ export function bindingsPage(input: {
       `機器人上方的眼睛是八個核心插槽的總狀態：灰＝都還沒綁、橘＝有插槽未完成（會寫出有幾個並列出那幾張卡片的連結）、紅＝綁了但異常、綠＝全部就緒。這一輪眼睛是${eyeText}。`,
       "每張插槽卡片：中文名與英文副名、狀態徽章（灰「繼承平台」、綠「已驗證」、橘「未驗證」、紅「綁定異常」、橘「拒絕繼承」）、「目前：」一行寫出現在生效的是誰（未綁定時寫「未綁定，使用平台預設」），以及插槽自己的說明。",
       "卡片的下拉：第一項「— 繼承平台預設 —」＝把這條綁定刪掉、回到繼承；可繼承的插槽才有「— 拒絕繼承（不使用）—」（選它就等於擋掉平台預設）；再往下是這個插槽可選的 Cube 版本（名稱 · 版本）。",
-      "下拉下面的 JSON 文字框是那個安裝目前的設定（沒有綁定時是 {}），可以直接改；按「儲存綁定」送出 POST /app/bindings/<slot>，存檔結果會顯示在機器人上方（綠色成功、紅色錯誤，錯誤時保留原本的綁定）。",
+      "下拉下面的 JSON 文字框是那個安裝目前的設定（沒有綁定時是 {}），可以直接改；按「儲存綁定」送出 POST /bindings/<slot>，存檔結果會顯示在機器人上方（綠色成功、紅色錯誤，錯誤時保留原本的綁定）。",
       `目前有 ${slots.length} 個插槽可以設定：已綁定 ${boundCount}、繼承平台 ${inheritCount}、拒絕繼承 ${noneCount}；擴充插槽也列在機器人下方的擴充排，點它一樣會跳到那張卡片。`,
     ],
   };
   return layout({
     title: "我的綁定",
     user,
-    active: "/app/bindings",
+    active: "/bindings",
     pageModel,
     content: `
       ${pageHeader("工作區綁定", "未設定的插槽會繼承平台預設；哪些插槽可以拒絕繼承，由插槽定義決定（開發者必須自備的 db／store／auth 永遠不行）。")}

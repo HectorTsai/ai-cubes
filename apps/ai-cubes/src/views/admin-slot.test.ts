@@ -127,7 +127,7 @@ function page(extra: Partial<Parameters<typeof adminSlotPage>[0]>): string {
     tab: "config",
     versions: [],
     installation: INSTALLATION,
-    allowInherit: false,
+    developerAccess: "off",
     ...extra,
   });
 }
@@ -135,7 +135,7 @@ function page(extra: Partial<Parameters<typeof adminSlotPage>[0]>): string {
 describe("插槽設定頁：schema 欄位表單", () => {
   test("有 schema 就要有 <form> 與「儲存設定」鈕，而且 POST 回同一個插槽", () => {
     const html = page({ doc: DOC, values: { host: "db.local", port: 3306 } });
-    expect(html).toContain('action="/admin/bindings/db/settings"');
+    expect(html).toContain('action="/bindings/db/settings"');
     expect(html).toContain('method="post"');
     expect(html).toContain(">儲存設定</button>");
     // 欄位本身（含金鑰欄位）也要在表單裡，否則存檔時會被當成「使用者清空它」。
@@ -183,9 +183,9 @@ describe("插槽設定頁：schema 欄位表單", () => {
       tab: "config",
       versions: [],
       installation: null,
-      allowInherit: false,
+      developerAccess: "off",
     });
-    expect(html).not.toContain('action="/admin/bindings/db/settings"');
+    expect(html).not.toContain('action="/bindings/db/settings"');
     expect(html).toContain("先在「綁定與版本」頁籤選一個版本");
   });
 });
@@ -251,7 +251,7 @@ describe("插槽頁：綁定中的 Cube 有新版", () => {
       },
     });
     expect(html).toContain("有新版本 1.4.0（目前 1.3.0）");
-    expect(html).toContain('action="/admin/bindings/update"');
+    expect(html).toContain('action="/bindings/update"');
     expect(html).toContain('name="slot" value="db"');
     // 更新會沿用設定與金鑰，這句話要在畫面上（不然管理員不敢按）。
     expect(html).toContain("沿用現在的設定與金鑰");
@@ -275,7 +275,7 @@ describe("插槽頁：綁定中的 Cube 有新版", () => {
     });
     expect(html).toContain("有新版本 1.4.0（目前 1.3.0）");
     expect(html).toContain("搬移平台資料");
-    expect(html).not.toContain('action="/admin/bindings/update"');
+    expect(html).not.toContain('action="/bindings/update"');
   });
 
   test("沒有新版時不畫更新提示", () => {
@@ -287,7 +287,7 @@ describe("插槽頁：綁定中的 Cube 有新版", () => {
 describe("插槽設定頁：測試連線", () => {
   test("cube 有 probe() 時，測試鈕用 formaction 送同一個表單（不必另存一次）", () => {
     const html = page({ doc: DOC, canTest: true });
-    expect(html).toContain('formaction="/admin/bindings/db/test"');
+    expect(html).toContain('formaction="/bindings/db/test"');
     expect(html).toContain(">測試連線</button>");
     // 測試是第二顆送出鈕，不是另一張表單：表單值才送得到。
     expect(html).toContain(">儲存設定</button>");
@@ -391,7 +391,7 @@ describe("插槽綁定頁：缺必要插槽的版本", () => {
       tab: "bind",
       versions: [AUDIT_DB, AUDIT_JSONL],
       installation: null,
-      allowInherit: false,
+      developerAccess: "off",
       ...extra,
     });
   }
@@ -402,7 +402,7 @@ describe("插槽綁定頁：缺必要插槽的版本", () => {
     // 不缺的版本不受影響。
     expect(html).toContain(">JSONL 稽核日誌 · 1.0.0</option>");
     expect(html).toContain("有些版本現在不能選用");
-    expect(html).toContain('href="/admin/bindings/db?tab=bind">資料庫插槽');
+    expect(html).toContain('href="/bindings/db?tab=bind">資料庫插槽');
   });
 
   test("沒有提供插槽要求的 API 的版本也被停用，並寫出缺哪個 API", () => {
@@ -457,7 +457,7 @@ describe("插槽設定頁：金鑰欄的回填與「存了但沒完成」的提�
       tab: "config",
       versions: [],
       installation: INSTALLATION,
-      allowInherit: false,
+      developerAccess: "off",
       hasSecret: false,
       values: { baseUrl: "http://127.0.0.1:11434/v1", model: "qwen" },
       secretValue: "sk-typed-once",
@@ -473,7 +473,7 @@ describe("插槽設定頁：金鑰欄的回填與「存了但沒完成」的提�
       tab: "config",
       versions: [],
       installation: INSTALLATION,
-      allowInherit: false,
+      developerAccess: "off",
       hasSecret: true,
       values: { baseUrl: "http://127.0.0.1:11434/v1", model: "qwen" },
     });

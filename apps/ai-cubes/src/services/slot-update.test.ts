@@ -15,7 +15,7 @@ import {
   ensureDirs,
   getInstallation,
   getInstallationSecret,
-  getPlatformBinding,
+  getSystemBinding,
   installSlot,
   openStore,
   resolvePaths,
@@ -26,6 +26,7 @@ import type { PlatformStore } from "@aicubes/kernel";
 import type { AppConfig, Deps } from "../config";
 import type { SlotDefinition } from "@aicubes/shared";
 import { applySlotUpdates, slotStatuses } from "./bootstrap";
+import { bindSystemSlot, systemInstallation } from "./test-support";
 
 const AI_SLOT: SlotDefinition = {
   key: "ai",
@@ -131,7 +132,7 @@ describe("綁定版本更新", () => {
       versionId,
       config,
     });
-    await setBinding(store, { scope: "platform", slot: "ai", installationId: installation.id });
+    await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
     return installation.id;
   }
 
@@ -206,7 +207,7 @@ describe("綁定版本更新", () => {
       },
     ]);
 
-    const binding = await getPlatformBinding(store, "ai");
+    const binding = await getSystemBinding(store, "ai");
     const installation = await getInstallation(store, binding!.installation_id!);
     expect(installation!.version.version).toBe("1.1.0");
     // 舊設定蓋在預設值上：使用者填的不丟、新版本新增的欄位有預設。
@@ -240,7 +241,7 @@ describe("綁定版本更新", () => {
       workspaceId: null,
       versionId: "cv_db_100",
     });
-    await setBinding(store, { scope: "platform", slot: "db", installationId: installation.id });
+    await bindSystemSlot(store, { slot: "db", installationId: installation.id });
 
     const db = (await slotStatuses(store)).find((status) => status.slot === "db")!;
     expect(db.update?.toVersion).toBe("1.1.0");
@@ -250,7 +251,7 @@ describe("綁定版本更新", () => {
     expect(results).toHaveLength(1);
     expect(results[0].ok).toBe(false);
     expect(results[0].reason).toContain("資料庫插槽");
-    const binding = await getPlatformBinding(store, "db");
+    const binding = await getSystemBinding(store, "db");
     expect(binding?.installation_id).toBe(installation.id);
   });
 
@@ -260,7 +261,7 @@ describe("綁定版本更新", () => {
     await bindAi("cv_ai_100");
 
     expect(await applySlotUpdates(deps, { slots: ["db"] })).toEqual([]);
-    const binding = await getPlatformBinding(store, "ai");
+    const binding = await getSystemBinding(store, "ai");
     const before = await getInstallation(store, binding!.installation_id!);
     expect(before!.version.version).toBe("1.0.0");
 

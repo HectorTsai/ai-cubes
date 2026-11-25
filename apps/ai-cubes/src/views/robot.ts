@@ -364,7 +364,7 @@ export function eyeState(states: RobotState[]): RobotState {
 /**
  * 整隻機器人：**只負責「看」與「走過去」**。
  *
- * 點插槽部位 → `slotHref(slot)`：每個插槽都有自己的頁面 `/admin/bindings/<key>`
+ * 點插槽部位 → `slotHref(slot)`：每個插槽都有自己的頁面 `/bindings/<key>`
  * （`views/admin.ts:adminSlotPage`）。`ai` 另有一頁 `/admin/ai` 調端點與金鑰，
  * 但在這裡跟其他插槽一樣：先點進插槽頁，再從那裡連過去。
  * 左右手連到 Skill／Assistant 管理頁（捷徑，不是插槽；兩頁都不在主選單裡）。
@@ -384,7 +384,7 @@ export function eyeState(states: RobotState[]): RobotState {
 export interface RobotViewOptions {
   /** 最外層 `<svg>` 多掛的 class。骨架頁用 `robot-skeleton` 讓整台（含眼睛）轉藍。 */
   svgClass?: string;
-  /** 部位連到哪；預設是那一插槽自己的頁面（`/admin/bindings/<key>`）。 */
+  /** 部位連到哪；預設是那一插槽自己的頁面（`/bindings/<key>`）。 */
   hrefOf?: (status: SlotStatus) => string;
   /** 部位 `<a>` 上的額外屬性（骨架頁用 `x-on:click` 送出「更新定義」）。 */
   anchorAttrs?: (status: SlotStatus) => string;
@@ -510,7 +510,7 @@ const UPDATE_PIN = `<svg class="rack-chip-pin" viewBox="0 0 20 20" aria-hidden="
 
 /**
  * 機器人下方的擴充排：一排**直立 chip**，**點下去跟身上的部位一樣**，進那一插槽
- * 自己的頁面（`/admin/bindings/<key>`）。
+ * 自己的頁面（`/bindings/<key>`）。
  *
  * chip 的形狀（平台規劃書 §5.1）：上下長、左右短，右上與左下斜角切邊（`clip-path`），
  * 外框一圈狀態色、面板是同一狀態色的淡底 —— **底色就是狀態**，所以不再畫狀態圓點：

@@ -3,11 +3,11 @@ import type { CubeManifest } from "@aicubes/shared";
 import type { PlatformStore } from "./platform-store";
 import {
   getInstallation,
-  getPlatformBinding,
   markInstallationVerified,
   resolveSlot,
 } from "./cubes";
 import type { InstallationView } from "./cubes";
+import { getSystemWorkspace } from "./auth";
 import { getSlot, getSlotByCubeType } from "./slots";
 import type { InstalledSlot } from "./slots";
 
@@ -25,28 +25,18 @@ export function slotOfType(type: string): string {
 }
 
 /**
- * 平台 scope 中，其他已綁定插槽的 installation。
+ * `verifyAgainstScope()` 的 scope：`null` 代表平台 —— 也就是**系統工作區**
+ * （平台不是另一層，它就是第一個工作區，平台規劃書 §2）。其餘就是那個工作區。
  *
- * 列舉的是**綁定**（`sys_bindings`），不是插槽定義（`sys_slots`）：能力有沒有
- * 被滿足，看的是「現在真的綁了哪幾顆」，插槽定義只是「該要求什麼 API」。
- * 插槽定義被移除時，綁定列還在，能力也還在 —— 這一點不能漏算。
+ * 系統工作區還沒建立（尚未 setup）時回 `null`，呼叫端當成「什麼都解析不到」。
  */
-async function platformProviders(
+async function resolveScopeId(
   store: PlatformStore,
-  excludeSlot: string,
-): Promise<InstallationView[]> {
-  const rows = await store.all<{ installation_id: string }>(
-    `SELECT installation_id FROM sys_bindings
-      WHERE scope_key = 'platform' AND binding_mode = 'bound'
-        AND installation_id IS NOT NULL AND slot <> ?`,
-    excludeSlot,
-  );
-  const out: InstallationView[] = [];
-  for (const row of rows) {
-    const installation = await getInstallation(store, row.installation_id);
-    if (installation) out.push(installation);
-  }
-  return out;
+  workspaceId: string | null,
+): Promise<string | null> {
+  if (workspaceId) return workspaceId;
+  const system = await getSystemWorkspace(store);
+  return system?.id ?? null;
 }
 
 /**
@@ -61,11 +51,15 @@ async function workspaceProviders(
   workspaceId: string,
   excludeSlot: string,
 ): Promise<InstallationView[]> {
+  // 起點是「自己綁的」＋「系統工作區綁的」。要不要真的繼承由 `resolveSlot()`
+  // 依 `developer_access`（off／fallback／only）決定，這裡不重複判斷，
+  // 否則兩邊的規則會漂開。
+  const system = await getSystemWorkspace(store);
   const rows = await store.all<{ slot: string }>(
     `SELECT slot FROM sys_bindings
-      WHERE binding_mode = 'bound'
-        AND (scope_key = ? OR (scope_key = 'platform' AND allow_inherit = 1))`,
+      WHERE binding_mode = 'bound' AND (scope_key = ? OR scope_key = ?)`,
     `workspace:${workspaceId}`,
+    system ? `workspace:${system.id}` : "",
   );
   const out: InstallationView[] = [];
   for (const slot of new Set(rows.map((row) => row.slot))) {
@@ -155,9 +149,8 @@ export async function verifyAgainstScope(
 ): Promise<ContractCheckResult> {
   const slot = await getSlotByCubeType(store, installation.version.type);
   const excludeSlot = slot?.definition.key ?? slotOfType(installation.version.type);
-  const providers = workspaceId
-    ? await workspaceProviders(store, workspaceId, excludeSlot)
-    : await platformProviders(store, excludeSlot);
+  const scopeId = await resolveScopeId(store, workspaceId);
+  const providers = scopeId ? await workspaceProviders(store, scopeId, excludeSlot) : [];
   const result = verifyContract(installation, providers, slot);
   const missing = await missingRequiredSlots(
     store,
@@ -174,16 +167,6 @@ export async function verifyAgainstScope(
     );
   }
   return { ok: result.ok && missing.length === 0, reasons: result.reasons };
-}
-
-/** 平台 scope 某個插槽實際會用到的 installation（沒綁就是 `null`）。 */
-async function platformInstallation(
-  store: PlatformStore,
-  slot: string,
-): Promise<InstallationView | null> {
-  const binding = await getPlatformBinding(store, slot);
-  if (!binding || binding.binding_mode !== "bound" || !binding.installation_id) return null;
-  return getInstallation(store, binding.installation_id);
 }
 
 /**
@@ -222,9 +205,9 @@ export async function missingRequiredSlots(
       missing.push({ slot, installed: false });
       continue;
     }
-    const installation = workspaceId
-      ? await resolveSlot(store, workspaceId, slot)
-      : await platformInstallation(store, slot);
+    // 平台（null）就是系統工作區，走同一條 `resolveSlot()`，不再有第二套解析。
+    const scopeId = workspaceId ?? (await getSystemWorkspace(store))?.id ?? null;
+    const installation = scopeId ? await resolveSlot(store, scopeId, slot) : null;
     if (!installation) missing.push({ slot, installed: true });
   }
   return missing;
@@ -260,17 +243,14 @@ export async function verifyBoundScope(
   workspaceId: string | null,
 ): Promise<ContractCheckResult[]> {
   const results: ContractCheckResult[] = [];
+  const scopeId = await resolveScopeId(store, workspaceId);
+  if (!scopeId) return results;
   // 以綁定列為起點（不是插槽定義）：重驗的目的就是「現在綁著的東西還合不合法」。
-  const rows = workspaceId
-    ? await store.all<{ installation_id: string }>(
-        `SELECT installation_id FROM sys_bindings
-          WHERE scope_key = ? AND binding_mode = 'bound' AND installation_id IS NOT NULL`,
-        `workspace:${workspaceId}`,
-      )
-    : await store.all<{ installation_id: string }>(
-        `SELECT installation_id FROM sys_bindings
-          WHERE scope_key = 'platform' AND binding_mode = 'bound' AND installation_id IS NOT NULL`,
-      );
+  const rows = await store.all<{ installation_id: string }>(
+    `SELECT installation_id FROM sys_bindings
+      WHERE scope_key = ? AND binding_mode = 'bound' AND installation_id IS NOT NULL`,
+    `workspace:${scopeId}`,
+  );
   for (const row of rows) {
     const installation = await getInstallation(store, row.installation_id);
     if (!installation) continue;

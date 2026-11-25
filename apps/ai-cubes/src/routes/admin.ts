@@ -14,7 +14,7 @@ import {
   getCubeVersion,
   getInstallation,
   getInstallationSecret,
-  getPlatformBinding,
+  getSystemBinding,
   getSkill,
   getSlot,
   isBootstrapComplete,
@@ -22,7 +22,7 @@ import {
   listAudit,
   listAuditActions,
   listCubeVersions,
-  listInstallations,
+  listSystemInstallations,
   listPageAssistants,
   listSkills,
   listSlots,
@@ -33,7 +33,8 @@ import {
   resolveAssistantForPage,
   skillIsLocallyModified,
   setAssistantEnabled,
-  setBinding,
+  setSystemBinding,
+  deleteSystemBinding,
   setPageAssistant,
   setSkillEnabled,
   updateAssistant,
@@ -48,7 +49,12 @@ import { installCubeFromZip, loadConfigSchema, parseConfigValues } from "@aicube
 import type { ConfigSchemaDoc } from "@aicubes/cube-loader";
 import type { InstallationView, InstalledSlot, SqlParam } from "@aicubes/kernel";
 import type { SessionUser } from "@aicubes/shared";
-import type { CubeVersionRecord, MarketplaceCubeEntry, SlotDefinition } from "@aicubes/shared";
+import type {
+  CubeVersionRecord,
+  DeveloperAccess,
+  MarketplaceCubeEntry,
+  SlotDefinition,
+} from "@aicubes/shared";
 import {
   AppError,
   Errors,
@@ -62,11 +68,12 @@ import {
 } from "@aicubes/shared";
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
-import { requireAdmin } from "../middleware/session";
+import { requireAdmin, requireUser } from "../middleware/session";
+import { renderWorkspaceBindings, saveWorkspaceBinding } from "./console";
 import { executeRun } from "../gateway/execute";
 import {
   applySlotUpdates,
-  ensurePlatformInstallation,
+  ensureSystemInstallation,
   isPlatformReady,
   slotStatuses,
 } from "../services/bootstrap";
@@ -303,7 +310,7 @@ async function inspectDefinitionUpdate(
 
   // 現在綁著的那顆 Cube 還滿足新定義嗎？只看能力（provides），不看設定值：
   // 「設定要重填」是插槽頁的事，不該擋住定義更新。
-  const binding = await getPlatformBinding(deps.store, slotKey);
+  const binding = await getSystemBinding(deps.store, slotKey);
   const installation = binding?.installation_id
     ? await getInstallation(deps.store, binding.installation_id)
     : null;
@@ -434,6 +441,18 @@ async function publishedVersionOrThrow(deps: Deps, versionId: string): Promise<C
   return version;
 }
 
+/**
+ * 表單送來的開發者政策。認不得的值**沿用舊的**，不要靜默降級成 `off` ——
+ * 那會讓「我只改版本」變成「順手關掉開發者的繼承」。
+ */
+function parseDeveloperAccess(
+  raw: unknown,
+  fallback: DeveloperAccess = "off",
+): DeveloperAccess {
+  const value = String(raw ?? "");
+  return value === "off" || value === "fallback" || value === "only" ? value : fallback;
+}
+
 export function adminRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
@@ -521,7 +540,7 @@ export function adminRoutes(deps: Deps) {
       adminCubesPage({
         user,
         versions,
-        installed: await listInstallations(deps.store, null),
+        installed: await listSystemInstallations(deps.store),
         boundVersionIds,
         safeDelete: {
           refs: safeDeleteVersions.map((version) => `${version.cubeId}@${version.version}`),
@@ -660,7 +679,11 @@ export function adminRoutes(deps: Deps) {
     return c.redirect(`/admin/cubes?ok=${encodeURIComponent(`已刪除 ${ref}`)}`);
   });
 
-  router.get("/admin/bindings", async (c) => {
+  router.get("/bindings", async (c) => {
+    // 同一個 URL、兩種人：系統管理員看系統工作區（＝平台）的八個插槽，
+    // 開發者看自己工作區的綁定。寫入點仍然只有一個。
+    const actor = requireUser(c);
+    if (actor.role !== "system_admin") return renderWorkspaceBindings(c, deps);
     const user = requireAdmin(c);
     const statuses = await slotStatuses(deps.store);
     return c.html(
@@ -704,7 +727,7 @@ export function adminRoutes(deps: Deps) {
       canTest?: boolean;
     } = {},
   ): Promise<string> {
-    const binding = await getPlatformBinding(deps.store, slot);
+    const binding = await getSystemBinding(deps.store, slot);
     const installation = binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
       : null;
@@ -773,7 +796,7 @@ export function adminRoutes(deps: Deps) {
       missingSlots,
       missingCapabilities,
       installation,
-      allowInherit: Boolean(binding?.allow_inherit),
+      developerAccess: binding?.developer_access ?? "off",
       hasSecret: installation
         ? Boolean(await getInstallationSecret(deps.store, installation.id, AI_SECRET_KEY))
         : false,
@@ -807,7 +830,7 @@ export function adminRoutes(deps: Deps) {
 
   /** 平台插槽目前綁定的安裝（沒有就是 null）。 */
   async function bindingInstallation(slot: string): Promise<InstallationView | null> {
-    const binding = await getPlatformBinding(deps.store, slot);
+    const binding = await getSystemBinding(deps.store, slot);
     return binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
       : null;
@@ -953,7 +976,9 @@ export function adminRoutes(deps: Deps) {
   }
 
   // 每個插槽一頁：機器人身上的部位與下方擴充排都連到這裡（`services/slots.ts:slotHref`）。
-  router.get("/admin/bindings/:slot", async (c) => {
+  router.get("/bindings/:slot", async (c) => {
+    // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
+    if (requireUser(c).role !== "system_admin") return c.redirect("/bindings");
     const user = requireAdmin(c);
     const slot = c.req.param("slot");
     return c.html(
@@ -967,8 +992,10 @@ export function adminRoutes(deps: Deps) {
   });
 
   // 一鍵更新：把「有新版可用」的平台綁定換到新版本（設定與金鑰沿用）。
-  // 必須註冊在 `/admin/bindings/:slot` 之前，否則 `slot` 會吃到 `update`。
-  router.post("/admin/bindings/update", async (c) => {
+  // 必須註冊在 `/bindings/:slot` 之前，否則 `slot` 會吃到 `update`。
+  router.post("/bindings/update", async (c) => {
+    // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
+    if (requireUser(c).role !== "system_admin") return c.redirect("/bindings");
     const user = requireAdmin(c);
     const body = await c.req.parseBody();
     const only = String(body.slot ?? "").trim();
@@ -999,7 +1026,7 @@ export function adminRoutes(deps: Deps) {
       const broken = checks.filter((check) => !check.ok);
       if (broken.length > 0) {
         return c.redirect(
-          `/admin/bindings?error=${encodeURIComponent(
+          `/bindings?error=${encodeURIComponent(
             `已更新 ${updated.length} 個插槽，但契約驗證未通過：${broken
               .flatMap((check) => check.reasons)
               .join("；")}`,
@@ -1008,7 +1035,7 @@ export function adminRoutes(deps: Deps) {
       }
     }
     if (results.length === 0) {
-      return c.redirect(`/admin/bindings?ok=${encodeURIComponent("目前沒有可更新的插槽。")}`);
+      return c.redirect(`/bindings?ok=${encodeURIComponent("目前沒有可更新的插槽。")}`);
     }
     const summary = [
       updated.length > 0
@@ -1024,7 +1051,7 @@ export function adminRoutes(deps: Deps) {
     ]
       .filter(Boolean)
       .join("；");
-    const target = only ? `/admin/bindings/${encodeURIComponent(only)}?tab=bind` : "/admin/bindings";
+    const target = only ? `/bindings/${encodeURIComponent(only)}?tab=bind` : "/bindings";
     // 單一插槽的目標網址已經帶 `?tab=bind`，第二個參數要用 `&` 接。
     const separator = target.includes("?") ? "&" : "?";
     return c.redirect(
@@ -1033,7 +1060,9 @@ export function adminRoutes(deps: Deps) {
   });
 
   // 綁定只決定「用哪個版本」；設定在 `/settings`。兩件事分開 POST，畫面才分得開。
-  router.post("/admin/bindings/:slot", async (c) => {
+  router.post("/bindings/:slot", async (c) => {
+    const actor = requireUser(c);
+    if (actor.role !== "system_admin") return saveWorkspaceBinding(c, deps);
     const user = requireAdmin(c);
     const slot = c.req.param("slot");
     const installedSlot = await getSlot(deps.store, slot);
@@ -1048,7 +1077,7 @@ export function adminRoutes(deps: Deps) {
       // 要換就是把綁定改成別的 db-cube。
       if (slot === "db") {
         return c.redirect(
-          `/admin/bindings/db?tab=bind&error=${encodeURIComponent(
+          `/bindings/db?tab=bind&error=${encodeURIComponent(
             "資料庫插槽不能解除綁定：平台沒有資料庫就無法啟動。要換資料庫請直接改綁別的 db-cube。",
           )}`,
         );
@@ -1058,22 +1087,17 @@ export function adminRoutes(deps: Deps) {
         // 都會經過 `ensureAuditBinding()` 立刻把它綁回來，「解除綁定」就變成假動作
         // （畫面回「已解除綁定」，重新整理又變綠）。寫 `binding_mode = 'none'` 保留
         // 這個意圖，`ensureAuditBinding()` 看到它就不會再補。
-        await setBinding(deps.store, {
-          scope: "platform",
+        await setSystemBinding(deps.store, {
           slot,
           installationId: null,
           bindingMode: "none",
-          allowInherit: false,
         });
       } else {
-        await deps.store.run(
-          "DELETE FROM sys_bindings WHERE scope_key = 'platform' AND slot = ?",
-          slot,
-        );
+        await deleteSystemBinding(deps.store, slot);
       }
       // 讓執行中的 sink／排程跟資料庫一致，不必等重啟。
       await reloadPlatformSlot(deps, slot);
-      return c.redirect(`/admin/bindings/${slot}?tab=bind&ok=${encodeURIComponent("已解除綁定")}`);
+      return c.redirect(`/bindings/${slot}?tab=bind&ok=${encodeURIComponent("已解除綁定")}`);
     }
     const version = await publishedVersionOrThrow(deps, versionId);
     if (version.type !== type) throw Errors.badRequest("選擇的 Cube 版本不適用於此插槽");
@@ -1093,7 +1117,7 @@ export function adminRoutes(deps: Deps) {
         detail: { slot, cubeId: version.cubeId, cubeVersion: version.version },
       });
       return c.redirect(
-        `/admin/bindings/${slot}?tab=bind&error=${encodeURIComponent(
+        `/bindings/${slot}?tab=bind&error=${encodeURIComponent(
           `${version.name} 不適用於 ${def.name} 插槽：${api.reasons.join("；")}。已保留原有綁定。`,
         )}`,
       );
@@ -1123,7 +1147,7 @@ export function adminRoutes(deps: Deps) {
           ? `先綁定 ${notBound
               .map((key) => {
                 const label = slotLabels[key] ?? key;
-                return `${label}（/admin/bindings/${key}）`;
+                return `${label}（/bindings/${key}）`;
               })
               .join("、")}`
           : "",
@@ -1131,14 +1155,14 @@ export function adminRoutes(deps: Deps) {
         .filter(Boolean)
         .join("、");
       return c.redirect(
-        `/admin/bindings/${slot}?tab=bind&error=${encodeURIComponent(
+        `/bindings/${slot}?tab=bind&error=${encodeURIComponent(
           `${version.name} 需要${wanted}，才能選用它。已保留原有綁定。`,
         )}`,
       );
     }
 
     // 同一版本重新綁定保留既有設定；換版本就從新版本 manifest 的 defaultConfig 開始。
-    const existing = await getPlatformBinding(deps.store, slot);
+    const existing = await getSystemBinding(deps.store, slot);
     const current = existing?.installation_id
       ? await getInstallation(deps.store, existing.installation_id)
       : null;
@@ -1162,13 +1186,13 @@ export function adminRoutes(deps: Deps) {
       });
       if (!outcome.ok) {
         return c.redirect(
-          `/admin/bindings/db?tab=bind&error=${encodeURIComponent(
+          `/bindings/db?tab=bind&error=${encodeURIComponent(
             `未切換資料庫，原本的綁定與資料都保留：${outcome.reason}`,
           )}`,
         );
       }
       return c.redirect(
-        `/admin/bindings/db?tab=bind&ok=${encodeURIComponent(
+        `/bindings/db?tab=bind&ok=${encodeURIComponent(
           outcome.migrated
             ? `已改綁到 ${version.cubeId}@${version.version}（${outcome.engine}），資料已搬移完成。請重啟平台讓新的資料庫生效。`
             : // 同一顆 db-cube 升版本：檔案沒換，說「資料已搬移」會讓人以為整個庫被搬過一次。
@@ -1197,17 +1221,16 @@ export function adminRoutes(deps: Deps) {
         detail: { slot, cubeId: version.cubeId, cubeVersion: version.version },
       });
       return c.redirect(
-        `/admin/bindings/${slot}?tab=bind&error=${encodeURIComponent(
+        `/bindings/${slot}?tab=bind&error=${encodeURIComponent(
           `契約驗證未通過，已保留原有綁定：${check.reasons.join("；")}`,
         )}`,
       );
     }
-    const installationId = await ensurePlatformInstallation(deps, version, config);
-    await setBinding(deps.store, {
-      scope: "platform",
+    const installationId = await ensureSystemInstallation(deps, version, config);
+    await setSystemBinding(deps.store, {
       slot,
       installationId,
-      allowInherit: body.allowInherit === "1",
+      developerAccess: parseDeveloperAccess(body.developerAccess, existing?.developer_access),
     });
     await reloadPlatformSlot(deps, slot);
     // 新綁定的 provider 可能讓先前 unverified 的插槽通過，重新驗證整個 scope。
@@ -1223,25 +1246,27 @@ export function adminRoutes(deps: Deps) {
     });
     if (failed.length > 0) {
       return c.redirect(
-        `/admin/bindings/${slot}?tab=bind&error=${encodeURIComponent(
+        `/bindings/${slot}?tab=bind&error=${encodeURIComponent(
           `已綁定但契約驗證未通過：${failed.flatMap((item) => item.reasons).join("；")}`,
         )}`,
       );
     }
     // 綁好之後直接帶去「設定」：新綁定的插槽通常還有參數要填。
     return c.redirect(
-      `/admin/bindings/${slot}?tab=config&ok=${encodeURIComponent("綁定完成，契約驗證通過")}`,
+      `/bindings/${slot}?tab=config&ok=${encodeURIComponent("綁定完成，契約驗證通過")}`,
     );
   });
 
   // 設定：AI 插槽是有名字的欄位，其餘插槽用 cube 自帶的 schema 畫表單。
-  router.post("/admin/bindings/:slot/settings", async (c) => {
+  router.post("/bindings/:slot/settings", async (c) => {
+    // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
+    if (requireUser(c).role !== "system_admin") return c.redirect("/bindings");
     const user = requireAdmin(c);
     const slot = c.req.param("slot");
     if (!(await slotDef(deps.store, slot))) {
       throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先從市集下載插槽定義）`);
     }
-    const binding = await getPlatformBinding(deps.store, slot);
+    const binding = await getSystemBinding(deps.store, slot);
     const installation = binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
       : null;
@@ -1268,7 +1293,7 @@ export function adminRoutes(deps: Deps) {
       const maxTokens = Number(body.maxTokens ?? 4096);
       if (!baseUrl || !model) {
         return c.redirect(
-          `/admin/bindings/ai?tab=config&error=${encodeURIComponent("API 端點與模型名稱必填")}`,
+          `/bindings/ai?tab=config&error=${encodeURIComponent("API 端點與模型名稱必填")}`,
         );
       }
       // 額外請求參數（端點特有的開關）。格式不對就**整份不寫**，但把畫面上
@@ -1301,7 +1326,7 @@ export function adminRoutes(deps: Deps) {
       const schemaResult = loadConfigSchema(deps.config.paths, installation.version);
       if (!schemaResult.ok) {
         return c.redirect(
-          `/admin/bindings/${slot}?tab=config&error=${encodeURIComponent(`無法載入設定：${schemaResult.reason}`)}`,
+          `/bindings/${slot}?tab=config&error=${encodeURIComponent(`無法載入設定：${schemaResult.reason}`)}`,
         );
       }
       const { doc } = schemaResult;
@@ -1362,7 +1387,7 @@ export function adminRoutes(deps: Deps) {
         );
       }
       return c.redirect(
-        `/admin/bindings/db?tab=config&ok=${encodeURIComponent(
+        `/bindings/db?tab=config&ok=${encodeURIComponent(
           outcome.migrated
             ? `已搬到新的資料庫（${outcome.engine}），資料已搬移完成。請重啟平台讓新的資料庫生效。`
             : // 設定沒動到實體資料庫（例如只按了儲存）：說「已搬移」會讓人以為整個庫被搬過。
@@ -1429,18 +1454,20 @@ export function adminRoutes(deps: Deps) {
       }
     }
     return c.redirect(
-      `/admin/bindings/${slot}?tab=config&ok=${encodeURIComponent("設定已儲存")}`,
+      `/bindings/${slot}?tab=config&ok=${encodeURIComponent("設定已儲存")}`,
     );
   });
 
   // 測試設定：用表單上的值真的打一次請求（不儲存），結果直接畫回同一頁。
   // AI 插槽有平台自己都知道的欄位（端點、模型、金鑰），走 `probeAiEndpoint`；
   // 其餘插槽的設定只有那顆 Cube 看得懂，交給它自己的 `probe(ctx)`。
-  router.post("/admin/bindings/:slot/test", async (c) => {
+  router.post("/bindings/:slot/test", async (c) => {
+    // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
+    if (requireUser(c).role !== "system_admin") return c.redirect("/bindings");
     const user = requireAdmin(c);
     const slot = c.req.param("slot");
     if (slot !== "ai") return await schemaSlotProbe(user, slot, c);
-    const binding = await getPlatformBinding(deps.store, "ai");
+    const binding = await getSystemBinding(deps.store, "ai");
     const installation = binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
       : null;
@@ -1518,11 +1545,13 @@ export function adminRoutes(deps: Deps) {
   // 回 JSON 而不是重畫整頁：按鈕只該更新那一個欄位，重畫整頁會讓使用者剛剛
   // 填到一半的其他欄位（尤其還沒存的金鑰）全部回到已儲存的值。
   // 金鑰優先用表單上的：使用者常常是「貼新金鑰 → 想先確認清單 → 才存檔」。
-  router.post("/admin/bindings/:slot/models", async (c) => {
+  router.post("/bindings/:slot/models", async (c) => {
+    // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
+    if (requireUser(c).role !== "system_admin") return c.redirect("/bindings");
     const user = requireAdmin(c);
     const slot = c.req.param("slot");
     if (slot !== "ai") throw Errors.notFound("只有 AI 插槽提供模型清單");
-    const binding = await getPlatformBinding(deps.store, "ai");
+    const binding = await getSystemBinding(deps.store, "ai");
     const installation = binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
       : null;
@@ -1589,7 +1618,9 @@ export function adminRoutes(deps: Deps) {
   // 一半的其他欄位（尤其還沒存的金鑰）全部回到已儲存的值 —— 跟 AI 的「抓取模型」同一個理由。
   //
   // 用**表單上的值**去問（不是已存的值）：第一次設定時資料庫根本還沒存過，只有表單上有。
-  router.post("/admin/bindings/:slot/config/options", async (c) => {
+  router.post("/bindings/:slot/config/options", async (c) => {
+    // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
+    if (requireUser(c).role !== "system_admin") return c.redirect("/bindings");
     const user = requireAdmin(c);
     const slot = c.req.param("slot");
     if (!(await slotDef(deps.store, slot))) {
@@ -1867,7 +1898,7 @@ export function adminRoutes(deps: Deps) {
   }
 
   /**
-   * 骨架檢視：插槽**定義**的入口（`/admin/bindings` 的另一個頁籤）。
+   * 骨架檢視：插槽**定義**的入口（`/bindings` 的另一個頁籤）。
    *
    * 帶 `?force=<slot>` 時表示「剛剛按了更新、但新定義跟現在的 Cube 不相容」，
    * 這裡把差異重算一次並畫成確認卡 —— 重算而不是把原因塞進 query string，是因為
@@ -2044,7 +2075,7 @@ export function adminRoutes(deps: Deps) {
       return c.redirect(
         force
           ? `/admin/skeleton?error=${encodeURIComponent(message)}`
-          : `/admin/bindings/${key}?tab=bind&error=${encodeURIComponent(message)}`,
+          : `/bindings/${key}?tab=bind&error=${encodeURIComponent(message)}`,
       );
     }
     const bound = await count(
@@ -2054,7 +2085,7 @@ export function adminRoutes(deps: Deps) {
     );
     if (bound > 0 && !force) {
       return c.redirect(
-        `/admin/bindings/${key}?tab=bind&error=${encodeURIComponent(
+        `/bindings/${key}?tab=bind&error=${encodeURIComponent(
           `${installed.definition.name} 還有 ${bound} 個綁定（平台或工作區），請先解除綁定再移除。`,
         )}`,
       );
@@ -2085,8 +2116,21 @@ export function adminRoutes(deps: Deps) {
   });
 
   // AI 設定併進「AI 插槽頁」的設定頁籤（上一版就是這樣）；舊網址保留轉址。
-  router.get("/admin/ai", (c) => c.redirect("/admin/bindings/ai?tab=config"));
-  router.post("/admin/ai", (c) => c.redirect("/admin/bindings/ai?tab=config"));
+  // 綁定頁搬到 `/bindings`（應用層規劃書 §3）：系統工作區與開發者共用同一個入口。
+  // 舊路徑一律 302 —— 書籤、文件裡的字串、助手講過的舊連結都還能用。
+  // POST 也導回新頁面：表單已經跟著搬家，會打到舊路徑的只剩過期的頁面。
+  router.get("/admin/bindings", (c) => c.redirect("/bindings"));
+  router.get("/admin/bindings/:slot", (c) => c.redirect(`/bindings/${c.req.param("slot")}`));
+  router.post("/admin/bindings/update", (c) => c.redirect("/bindings"));
+  router.post("/admin/bindings/:slot", (c) => c.redirect(`/bindings/${c.req.param("slot")}`));
+  router.post("/admin/bindings/:slot/settings", (c) => c.redirect(`/bindings/${c.req.param("slot")}`));
+  router.post("/admin/bindings/:slot/test", (c) => c.redirect(`/bindings/${c.req.param("slot")}`));
+  router.post("/admin/bindings/:slot/models", (c) => c.redirect(`/bindings/${c.req.param("slot")}`));
+  router.post("/admin/bindings/:slot/config/options", (c) =>
+    c.redirect(`/bindings/${c.req.param("slot")}`),
+  );
+  router.get("/admin/ai", (c) => c.redirect("/bindings/ai?tab=config"));
+  router.post("/admin/ai", (c) => c.redirect("/bindings/ai?tab=config"));
 
   router.get("/admin/assistants", async (c) => {
     const user = requireAdmin(c);
@@ -2428,7 +2472,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   // 保留天數與每頁筆數不是平台設定：那是 audit-cube 的 config，改在
-  // `/admin/bindings/audit`。這裡只留「現在清一次」的入口。
+  // `/bindings/audit`。這裡只留「現在清一次」的入口。
   // 手動清一次過期稽核。跟每日排程走同一個函式，避免兩邊的「過期」定義漂移。
   router.post("/admin/settings/audit/purge", async (c) => {
     const user = requireAdmin(c);

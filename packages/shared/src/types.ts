@@ -318,6 +318,17 @@ export interface SessionUser {
   workspaceSlug: string | null;
 }
 
+/**
+ * 系統綁定上的「開發者政策」：開發者工作區這個插槽能不能用系統綁定的那一顆。
+ *
+ * - `off`：不能用（沒自綁就是缺）
+ * - `fallback`：自己綁優先，沒綁才用系統的
+ * - `only`：只能用系統的，**不可自綁**
+ *
+ * 只有系統工作區（＝平台本身）的綁定有這個欄位（平台規劃書 §4.5）。
+ */
+export type DeveloperAccess = "off" | "fallback" | "only";
+
 export interface BindingRecord {
   id: string;
   scope: "platform" | "workspace";
@@ -326,7 +337,7 @@ export interface BindingRecord {
   slot: string;
   installationId: string | null;
   bindingMode: BindingMode;
-  allowInherit: boolean;
+  developerAccess: DeveloperAccess;
   priority: number;
 }
 

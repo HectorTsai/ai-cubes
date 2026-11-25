@@ -1,4 +1,10 @@
-import { listSlots, resolveSlot, usageSummary } from "@aicubes/kernel";
+import {
+  getWorkspaceBinding,
+  isSystemWorkspace,
+  listSlots,
+  resolveSlot,
+  usageSummary,
+} from "@aicubes/kernel";
 import type { ToolDefinition } from "./types";
 import { workspaceReadiness } from "../services/bootstrap";
 
@@ -22,7 +28,7 @@ export const workspaceStatusTool: ToolDefinition = {
     description:
       "查詢這個工作區目前的狀況：核心插槽各自綁了哪個 Cube 與版本、有沒有缺、" +
       "以及最近幾天的執行次數與 token 用量。問題若在問「我綁好了嗎／我用的是哪一版／" +
-      "我用了多少」就先呼叫這個工具，不要憑印象回答。",
+      "我用了多少」就先呼叫這個工具，不要憑印象回答。綁定頁一律是 /bindings。",
     parameters: {
       type: "object",
       properties: {
@@ -48,7 +54,13 @@ export const workspaceStatusTool: ToolDefinition = {
     const lines: string[] = [];
 
     if (include === "all" || include === "slots") {
+      // 系統工作區就是平台本身（規劃書 §2）：它的綁定就是「平台的綁定」，
+      // 所以只講一層，不要讓模型把管理員自己的插槽講成「還缺 4 個」。
+      const isSystem = await isSystemWorkspace(ctx.store, ctx.workspaceId);
       const readiness = await workspaceReadiness(ctx.store, ctx.workspaceId);
+      if (isSystem) {
+        lines.push("這是系統工作區（＝平台本身），下面的插槽就是平台的綁定。");
+      }
       lines.push(`工作區就緒：${readiness.ready ? "是" : "否"}`);
       const core = await listSlots(ctx.store, { core: true });
       if (core.length === 0) {
@@ -58,11 +70,25 @@ export const workspaceStatusTool: ToolDefinition = {
         for (const { definition } of core) {
           const installation = await resolveSlot(ctx.store, ctx.workspaceId, definition.key);
           if (!installation) {
-            lines.push(`- ${definition.key}（${definition.name}）：未綁定`);
+            // 開發者沒綁、插槽又不可繼承時，講清楚是「你不能用」而不是「平台沒綁」。
+            const inheritable = definition.inheritable === true;
+            lines.push(
+              `- ${definition.key}（${definition.name}）：未綁定${
+                isSystem || inheritable ? "" : "（這個插槽要自己綁）"
+              }`,
+            );
             continue;
           }
           const { cubeId, version, status } = installation.version;
-          lines.push(`- ${definition.key}（${definition.name}）：${cubeId}@${version}（${status}）`);
+          // 來源講出來，使用者才分得出「自己的」與「繼承系統工作區的」。
+          const own = await getWorkspaceBinding(ctx.store, ctx.workspaceId, definition.key);
+          const fromSystem =
+            !isSystem && !(own?.binding_mode === "bound" && own.installation_id === installation.id);
+          lines.push(
+            `- ${definition.key}（${definition.name}）：${cubeId}@${version}（${status}${
+              fromSystem ? "，繼承系統工作區" : ""
+            }）`,
+          );
         }
       }
       lines.push(
@@ -70,6 +96,8 @@ export const workspaceStatusTool: ToolDefinition = {
           ? "缺少的插槽：無"
           : `缺少的插槽：${readiness.missing.map((item) => `${item.slot}（${item.name}）`).join("、")}`,
       );
+      // 路由寫對，模型才不會編出舊路徑（`/admin/bindings` 已經搬走了）。
+      lines.push("綁定頁：/bindings");
     }
 
     if (include === "all" || include === "usage") {

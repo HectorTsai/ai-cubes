@@ -31,11 +31,12 @@ import {
   activeAuditSink,
   configureAuditSink,
   getInstallation,
-  getPlatformBinding,
+  getSystemBinding,
   getSetting,
   getSlot,
   listCubeVersions,
   setBinding,
+  setSystemBinding,
   setSetting,
   verifySlotCapability,
   writeAudit,
@@ -43,7 +44,7 @@ import {
 import type { AuditResult, AuditRow, AuditSink, PlatformStore } from "@aicubes/kernel";
 import type { CubeManifest, CubeVersionRecord } from "@aicubes/shared";
 import type { Deps } from "../config";
-import { ensurePlatformInstallation } from "./bootstrap";
+import { ensureSystemInstallation } from "./bootstrap";
 import { reloadScheduleSource, SCHEDULE_SLOT } from "./schedule-source";
 
 export const AUDIT_SLOT = "audit";
@@ -173,7 +174,7 @@ export interface AuditBindingResult {
  * 舊紀錄照樣讀得到）。管理員手動換綁到**別顆** cube 時不會被動到。
  */
 export async function ensureAuditBinding(deps: Deps): Promise<AuditBindingResult | null> {
-  const existing = await getPlatformBinding(deps.store, AUDIT_SLOT);
+  const existing = await getSystemBinding(deps.store, AUDIT_SLOT);
 
   // 管理員在綁定頁明確選了「不使用任何 Cube」（`binding_mode = 'none'`）就尊重它：
   // 每次開機與 `reloadPlatformSlot()` 都不要再補回來，否則「解除綁定」等於沒發生。
@@ -218,13 +219,11 @@ export async function ensureAuditBinding(deps: Deps): Promise<AuditBindingResult
     if (!String(config.dir ?? "").trim()) {
       config.dir = join(deps.config.paths.dataDir, "audit");
     }
-    const installationId = await ensurePlatformInstallation(deps, version, config);
-    await setBinding(deps.store, {
-      scope: "platform",
+    const installationId = await ensureSystemInstallation(deps, version, config);
+    await setSystemBinding(deps.store, {
       slot: AUDIT_SLOT,
       installationId,
       bindingMode: "bound",
-      allowInherit: false,
     });
     console.log(
       `[audit] 預設 audit-cube 換版：${installation.version.version} → ${version.version}`,
@@ -235,13 +234,11 @@ export async function ensureAuditBinding(deps: Deps): Promise<AuditBindingResult
   if (!version) return null;
 
   const config = { dir: join(deps.config.paths.dataDir, "audit") };
-  const installationId = await ensurePlatformInstallation(deps, version, config);
-  await setBinding(deps.store, {
-    scope: "platform",
+  const installationId = await ensureSystemInstallation(deps, version, config);
+  await setSystemBinding(deps.store, {
     slot: AUDIT_SLOT,
     installationId,
     bindingMode: "bound",
-    allowInherit: false,
   });
   return { installationId, created: true };
 }
@@ -354,7 +351,7 @@ export async function auditSinkStatus(store: PlatformStore): Promise<AuditSinkSt
     };
   }
   const info = await auditSinkInfo();
-  const binding = await getPlatformBinding(store, AUDIT_SLOT);
+  const binding = await getSystemBinding(store, AUDIT_SLOT);
   const installation = binding?.installation_id
     ? await getInstallation(store, binding.installation_id)
     : null;

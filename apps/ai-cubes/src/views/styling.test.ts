@@ -120,7 +120,7 @@ describe("設定表單的樣式 class", () => {
     doc: DOC,
     values: { host: "db.local", port: 3306, pinned: "v1", extra: { a: 1 } },
     presentSecrets: ["DB_PASSWORD"],
-    optionsEndpoint: "/admin/bindings/db/config/options",
+    optionsEndpoint: "/bindings/db/config/options",
     locks: new Map([["pinned", { value: "v1", lockedAt: Date.UTC(2026, 0, 2) }]]),
   });
 

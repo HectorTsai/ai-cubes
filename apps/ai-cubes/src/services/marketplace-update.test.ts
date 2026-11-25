@@ -27,6 +27,7 @@ import type { PlatformStore } from "@aicubes/kernel";
 import type { SlotDefinition } from "@aicubes/shared";
 import type { AppConfig, Deps } from "../config";
 import { rebindPlatformCubeVersion } from "./marketplace-update";
+import { bindSystemSlot, systemInstallation } from "./test-support";
 
 const AI_SLOT: SlotDefinition = {
   key: "ai",
@@ -135,8 +136,7 @@ describe("rebindPlatformCubeVersion", () => {
       config: { baseUrl: "http://ai.local", model: "mock-1" },
       status: "active",
     });
-    await setBinding(store, {
-      scope: "platform",
+    await bindSystemSlot(store, {
       slot: "ai",
       installationId: installation.id,
     });
@@ -159,7 +159,7 @@ describe("rebindPlatformCubeVersion", () => {
       versionId: oldId,
       status: "active",
     });
-    await setBinding(store, { scope: "platform", slot: "ai", installationId: installation.id });
+    await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
 
     const result = await rebindPlatformCubeVersion(deps, CUBE_ID, "2.0.0");
 
@@ -189,7 +189,7 @@ describe("rebindPlatformCubeVersion", () => {
       versionId: oldId,
       status: "active",
     });
-    await setBinding(store, { scope: "platform", slot: "db", installationId: installation.id });
+    await bindSystemSlot(store, { slot: "db", installationId: installation.id });
 
     const result = await rebindPlatformCubeVersion(deps, CUBE_ID, "1.1.0");
 
@@ -206,7 +206,7 @@ describe("rebindPlatformCubeVersion", () => {
       versionId: oldId,
       status: "active",
     });
-    await setBinding(store, { scope: "platform", slot: "ai", installationId: platform.id });
+    await bindSystemSlot(store, { slot: "ai", installationId: platform.id });
 
     await store.run(
       "INSERT INTO sys_users (id, email, display_name, password_hash, role, status, created_at) VALUES (?, ?, ?, ?, 'developer', 'active', ?)",
