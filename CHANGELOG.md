@@ -8,6 +8,24 @@
 
 ## [Unreleased]
 
+### 修正：`auth` 插槽說明還在講舊規則（`official.slot.auth` 1.1.0 → 1.2.0）
+
+`cubes/resources/official/slot.auth.json` 的 `hint` 寫著「綁定前任何存取者都視為系統管理員
+（平台規劃書 §1.3）」——那正是 v8.8 移除的行為，而這行文字會被 `views/admin.ts:1864` 渲染到
+`/bindings/auth` 的頁首，等於把已修掉的洞又講成現況。
+
+- 改寫成實際規則：「未綁定時只有系統管理員能用本機帳密登入；綁定後交給這顆 Cube 的會員」。
+- 版號升 `1.2.0`：不升版 `installSlot()` 判定同版＝no-op，改了字也不會進 `sys_slots`。
+- 新增 `scripts/apply-slot-definitions.ts`（維運用）：走 setup 完成那條路徑把市集當下的定義
+  套進 `sys_slots`。開機的 `ensureOfficialSlots()` 帶 `onlyIfEmpty: true`，已有定義就整批跳過，
+  所以改完定義光重啟不會生效——這支就是補那個缺口。
+- `docs/部署.md` 補「本機（這台 NAS）的實際跑法」：裸機 bun（非 Docker、無 systemd）、
+  `setsid nohup` 重啟、`VACUUM INTO` 熱備份與還原步驟，並註明這是本機現實而非支援路徑
+  （平台 §9.3 不建議裸機）。
+
+已在本機套用並驗證：`sys_slots` 的 `auth` 為 `official.slot.auth@1.2.0`、`bun test` 528 pass、
+`tsc` 乾淨。
+
 ### 修正：移除「虛擬管理員」—— 身分只來自 session，登入改成 auth-cube 會員（v1.43／平台 v8.8）
 
 **背景**：`VIRTUAL_ADMIN` 在 `auth` 插槽沒有系統綁定時，把**任何未帶 cookie 的請求**當成
