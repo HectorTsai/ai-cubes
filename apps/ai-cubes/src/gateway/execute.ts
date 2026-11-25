@@ -1,14 +1,13 @@
 import { AppError, Errors, newId } from "@aicubes/shared";
 import type { EnvelopeClaims, ExecutionPlan, RunRequest, SessionUser } from "@aicubes/shared";
 import {
-  authenticateApiKey,
   finishRun,
   getInstallationSecret,
-  getSystemBinding,
+  getBinding,
   recordUsage,
   resolveAssistantForRun,
   resolveExecutionPlan,
-  resolveSlot,
+  resolveSlotDetail,
   sha256Hex,
   signEnvelope,
   stableStringify,
@@ -20,6 +19,7 @@ import type { Deps } from "../config";
 import { handleInternalRun, INTERNAL_AUDIENCE } from "../routes/internal-api";
 import { isPlatformReady } from "../services/bootstrap";
 import { listToolSpecs } from "../tools";
+import { findApiKey } from "../services/api-key-auth";
 import { evaluatePolicy } from "./policy";
 
 export interface ExecuteInput {
@@ -50,13 +50,13 @@ interface Actor {
 
 async function resolveActor(deps: Deps, input: ExecuteInput): Promise<Actor> {
   if (input.apiKey) {
-    const auth = await authenticateApiKey(deps.store, input.apiKey, deps.config.apiKeyPepper);
-    if (!auth) throw Errors.invalidKey();
+    const found = await findApiKey(deps, input.apiKey);
+    if (!found) throw Errors.invalidKey();
     return {
-      workspaceId: auth.workspace.id,
-      apiKeyId: auth.key.id,
+      workspaceId: found.workspaceId,
+      apiKeyId: found.key.id,
       actorType: "api_key",
-      actorId: auth.key.id,
+      actorId: found.key.id,
     };
   }
   if (input.user?.workspaceId) {
@@ -98,7 +98,6 @@ function createFinalizer(
     });
     await recordUsage(deps.store, {
       id: newId("usg"),
-      workspaceId: ctx.workspaceId,
       runId: ctx.runId,
       model: ctx.model,
       promptTokens: state.promptTokens,
@@ -211,12 +210,21 @@ function enforceAssistantInput(
 }
 
 export async function executeRun(deps: Deps, input: ExecuteInput): Promise<ExecuteResult> {
+  const actor = await resolveActor(deps, input);
+  // 從這裡開始，`deps.store` 就是**這次執行所屬的工作區**的庫。
+  return deps.workspaces.run(actor.workspaceId, () => executeInWorkspace(deps, input, actor));
+}
+
+async function executeInWorkspace(
+  deps: Deps,
+  input: ExecuteInput,
+  actor: Actor,
+): Promise<ExecuteResult> {
   // 平台就緒閘門：核心插槽（8 個）全部綁定後才接受執行請求（規劃書 §6）。
   if (!(await isPlatformReady(deps.store))) {
     throw Errors.platformNotReady();
   }
 
-  const actor = await resolveActor(deps, input);
   const workspaceId = actor.workspaceId;
 
   // Assistant 是唯一面對使用者的入口層（規劃書 §8.1）：
@@ -279,6 +287,7 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
     plan = await resolveExecutionPlan(
       deps.store,
       workspaceId,
+      await deps.workspaces.resolver(),
       newId("run"),
       policy.decision,
       input.request.skill,
@@ -297,19 +306,14 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
     throw Errors.platformNotReady(message);
   }
 
-  const aiInstallation = await resolveSlot(deps.store, workspaceId, "ai");
+  const resolver = await deps.workspaces.resolver();
+  const aiDetail = await resolveSlotDetail(deps.store, "ai", resolver);
+  const aiInstallation = aiDetail.installation;
   if (!aiInstallation) throw Errors.platformNotReady("工作區尚未綁定人工智慧插槽");
-  let aiSecret = await getInstallationSecret(deps.store, aiInstallation.id, "OPENAI_API_KEY");
-  if (!aiSecret && aiInstallation.workspaceId) {
-    const platformAi = await getSystemBinding(deps.store, "ai");
-    if (platformAi?.installation_id) {
-      aiSecret = await getInstallationSecret(
-        deps.store,
-        platformAi.installation_id,
-        "OPENAI_API_KEY",
-      );
-    }
-  }
+  // 金鑰跟著 installation 走。繼承來的那一顆住在**系統工作區**的庫裡，所以要
+  // 去那個庫讀金鑰 —— 在本地找會永遠找不到（跨庫就沒有 JOIN 了）。
+  const secretStore = aiDetail.source === "inherited" ? resolver.systemStore : deps.store;
+  const aiSecret = await getInstallationSecret(secretStore, aiInstallation.id, "OPENAI_API_KEY");
   if (!aiSecret) {
     throw Errors.aiSecretMissing();
   }
@@ -362,11 +366,11 @@ export async function executeRun(deps: Deps, input: ExecuteInput): Promise<Execu
       planHash,
     },
   };
-  const token = await signEnvelope(deps.store, deps.config.masterKey, claims);
+  // 簽章金鑰是**平台級**的（只有一份），所以走系統庫，不是工作區庫。
+  const token = await signEnvelope(deps.system, deps.config.masterKey, claims);
 
   await startRun(deps.store, {
     id: runId,
-    workspaceId,
     apiKeyId: actor.apiKeyId,
     agentCube: plan.agent.id,
     aiCube: plan.ai.id,

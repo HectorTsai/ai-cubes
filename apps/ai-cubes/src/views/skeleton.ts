@@ -27,7 +27,7 @@ import { robotSVG } from "./robot";
 
 /** 骨架頁要的一個插槽：定義本身，不帶任何綁定狀態。 */
 export interface SkeletonSlot {
-  /** 插槽 key（也是 `sys_slots.key`）。 */
+  /** 插槽 key（也是 `slots.key`）。 */
   slot: string;
   name: string;
   nameEn: string;
@@ -35,7 +35,7 @@ export interface SkeletonSlot {
   cubeType: string;
   place: SlotPlace;
   core: boolean;
-  /** 定義版本（`sys_slots.version`）。 */
+  /** 定義版本（`slots.version`）。 */
   version: string;
   /** 市集來源條目 id（更新時按它去拉新定義）。 */
   resourceId: string;

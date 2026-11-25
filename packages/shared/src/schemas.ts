@@ -171,7 +171,7 @@ export const runRequestSchema = z
     skill: z.string().max(80).optional(),
     /** 指定本次執行使用的 Assistant slug；未指定時由平台決定（頁面對應 → 全域預設）。 */
     assistant: z.string().min(1).max(80).optional(),
-    /** 頁面標識，讓平台用 `sys_page_assistants` 的對應挑選助手（例如 `/docs`）。 */
+    /** 頁面標識，讓平台用 `page_assistants` 的對應挑選助手（例如 `/docs`）。 */
     page: z.string().min(1).max(200).optional(),
     /** 頁面中繼資料（只給 `/app/chat` 用；公開 API 會忽略，見 `pageModelSchema`）。 */
     pageModel: pageModelSchema.optional(),
@@ -220,7 +220,7 @@ export const workspaceBindingSchema = z
         message: "只有 bindingMode = bound 才能指定 versionId",
       });
     }
-    // 「這個插槽能不能繼承」由插槽定義（`sys_slots.inheritable`）決定，需要
+    // 「這個插槽能不能繼承」由插槽定義（`slots.inheritable`）決定，需要
     // 查資料庫，所以在 kernel `setBinding()` 擋 —— schema 這裡不重複一份清單。
   });
 
@@ -296,7 +296,7 @@ const slotExtraLinkSchema = z
  * 哪些 API（`capabilities`）、有沒有更好但非必要（`optionalCapabilities`）、
  * 能不能開放繼承（`inheritable`）、是不是八大核心之一（`core`）。
  *
- * 這份定義存在 `sys_slots`，由市集安裝與更新 —— 平台程式碼不再硬編任何插槽。
+ * 這份定義存在 `slots`，由市集安裝與更新 —— 平台程式碼不再硬編任何插槽。
  */
 export const slotDefinitionSchema = z
   .object({
@@ -448,7 +448,7 @@ export const pageAssistantSchema = z
   .strict();
 
 /**
- * 站台層設定（`sys_settings` 的鍵與預設值）。
+ * 站台層設定（`settings` 的鍵與預設值）。
  *
  * 為什麼鍵名要放在 shared：寫入與讀取都在應用層，但立方體（cube）的主控台也
  * 可能讀同一組站台設定；兩邊各寫一次字串，改了一邊就是靜默不一致 —— 這種 bug

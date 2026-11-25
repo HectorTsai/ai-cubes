@@ -107,7 +107,7 @@ describe("管理員主選單", () => {
 /**
  * 已安裝插槽的狀態（測試替身）。
  *
- * 插槽定義現在住在 `sys_slots`，這一頁只吃 `SlotStatus`，所以測試不需要資料庫 ——
+ * 插槽定義現在住在 `slots`，這一頁只吃 `SlotStatus`，所以測試不需要資料庫 ——
  * 直接把「已安裝的樣子」寫出來就好。順序、位置、名稱都跟官方插槽定義一致。
  */
 function status(partial: Partial<SlotStatus> & Pick<SlotStatus, "slot" | "name" | "place">): SlotStatus {

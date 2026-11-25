@@ -252,7 +252,12 @@ export async function handleInternalRun(
         const name = String(request.name ?? "");
         if (!id || !name) return;
         const outcome = await runToolCall(
-          { store: deps.store, workspaceId: claims.tenant, runId: plan.runId },
+          {
+            store: deps.store,
+            workspaceId: claims.tenant,
+            resolver: await deps.workspaces.resolver(),
+            runId: plan.runId,
+          },
           { name, args: request.args, allowed: claims.allow.tools },
         );
         await writeAudit(deps.store, {

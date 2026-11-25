@@ -1,4 +1,4 @@
-import type { PlatformStore } from "@aicubes/kernel";
+import type { PlatformStore, SlotResolver } from "@aicubes/kernel";
 import type { ToolResult, ToolSpec } from "@aicubes/shared";
 
 /**
@@ -11,6 +11,8 @@ export interface ToolContext {
   store: PlatformStore;
   /** 呼叫方的工作區；工具只能看得到自己那一個。 */
   workspaceId: string;
+  /** 插槽解析（要跨庫讀系統工作區，才知道哪些是繼承來的）。 */
+  resolver: SlotResolver;
   runId: string;
 }
 

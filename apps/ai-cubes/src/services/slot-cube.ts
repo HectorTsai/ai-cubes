@@ -40,7 +40,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
   getInstallation,
-  getSystemBinding,
+  getBinding,
   getSlot,
   verifySlotCapability,
 } from "@aicubes/kernel";
@@ -76,7 +76,7 @@ export interface SlotCubeHandle {
  * - 插槽定義與 cube 的能力對不上（`verifySlotCapability`）。
  */
 export async function loadSlotCube(deps: Deps, slot: string): Promise<SlotCubeHandle | null> {
-  const binding = await getSystemBinding(deps.store, slot);
+  const binding = await getBinding(deps.store, slot);
   if (!binding?.installation_id) return null;
 
   const installation = await getInstallation(deps.store, binding.installation_id);

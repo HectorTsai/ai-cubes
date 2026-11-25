@@ -4,7 +4,7 @@
  * ## 為什麼要有這一層
  *
  * 稽核日誌的「內容」是平台契約（欄位白名單、hash 鏈、誰能看），但「存在哪」
- * 不是。v1 一開始寫 `sys_audit_logs`，那是 db 插槽的一部分；後來改成走
+ * 不是。v1 一開始寫 `audit_logs`，那是 db 插槽的一部分；後來改成走
  * `audit` 插槽的 audit-cube —— 預設是 `official.audit.jsonl`（一天一檔的
  * JSONL），保留期到就刪檔。
  *

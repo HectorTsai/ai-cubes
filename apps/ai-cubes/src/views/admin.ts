@@ -126,11 +126,10 @@ export function adminDashboard(input: {
             <h2 class="font-semibold">最近執行</h2>
             <div class="mt-3">
               ${table(
-                ["Run", "工作區", "Model", "狀態", "時間"],
+                ["Run", "Model", "狀態", "時間"],
                 runs.slice(0, 8).map(
                   (run) => `<tr>
                     <td class="font-mono text-xs">${esc(run.id)}</td>
-                    <td class="font-mono text-xs">${esc(run.workspace_id)}</td>
                     <td>${esc(run.model || "—")}</td>
                     <td>${badge(run.status, run.status === "completed" ? "success" : "error")}</td>
                     <td class="text-xs text-base-content/60">${esc(new Date(run.started_at).toLocaleString("zh-TW"))}</td>
@@ -565,7 +564,7 @@ export function adminMarketplacePage(input: {
       if (!state || state.versions.length === 0) {
         /*
          * 有帶 `cubeStates` 卻沒有這一筆＝**只是資源庫裡有版本，從來沒下載過**。
-         * 平台的資源庫（`sys_cube_versions`）在建置時就有官方 Cube 的檔案，那不等於
+         * 平台的資源庫（`cube_versions`）在建置時就有官方 Cube 的檔案，那不等於
          * 安裝過；舊版之前落到下面的 `installedRefs` 判定，於是 MariaDB 明明沒裝也
          * 顯示綠色「已安裝」（實測截圖）。沒裝就老實給「下載並安裝」。
          */
@@ -1479,7 +1478,7 @@ function policyOption(
 export function adminSlotPage(input: {
   user: SessionUser;
   slot: string;
-  /** 這個插槽的定義（`sys_slots`）。路由查好傳進來，畫面不自己碰 DB。 */
+  /** 這個插槽的定義（`slots`）。路由查好傳進來，畫面不自己碰 DB。 */
   def: SlotDefinition;
   tab?: SlotTab;
   versions: CubeVersionRecord[];
@@ -2213,7 +2212,7 @@ export function adminSettingsPage(input: {
   scheduleJobs: { id: string; target: string; at: string; enabled: boolean }[];
   /** 目前分頁：`site`（站台）／`storage`（磁碟）／`audit`（稽核），預設站台。 */
   tab: "site" | "storage" | "audit";
-  /** 站台設定（`sys_settings`）。 */
+  /** 站台設定（`settings`）。 */
   settings: PlatformSettings;
   /**
    * 目前生效的預設助手 —— 也就是頁面對應 `/` 解析出來的結果。

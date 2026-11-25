@@ -1,8 +1,8 @@
 /**
  * 「綁定中的 Cube 有新版」的偵測與一鍵更新（規劃書 §4.3）。
  *
- * 這裡刻意用真的 store（sqlite）：更新流程會碰 `sys_cube_versions`（比對版本）、
- * `sys_cube_installations`（設定）、`sys_secrets`（金鑰）與 `sys_bindings`，
+ * 這裡刻意用真的 store（sqlite）：更新流程會碰 `cube_versions`（比對版本）、
+ * `cube_installations`（設定）、`secrets`（金鑰）與 `bindings`，
  * 任何一段接錯都不會只是畫面難看，而是「更新完插槽不能用」。
  */
 
@@ -79,7 +79,7 @@ async function insertVersion(store: PlatformStore, input: VersionInput): Promise
     defaultConfig: input.defaultConfig ?? {},
   };
   await store.run(
-    `INSERT INTO sys_cube_versions
+    `INSERT INTO cube_versions
       (id, cube_id, version, type, name, manifest_json, zip_path, checksum, size_bytes, status, published_at, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', ?, ?)`,
     input.id,

@@ -1,8 +1,9 @@
 import { Hono } from "hono";
-import { authenticateApiKey, resolveSlot } from "@aicubes/kernel";
+import { resolveSlot } from "@aicubes/kernel";
 import { Errors, runRequestSchema } from "@aicubes/shared";
 import type { Deps } from "../config";
 import { executeRun } from "../gateway/execute";
+import { findApiKey } from "../services/api-key-auth";
 import type { AppEnv } from "../middleware/session";
 
 function bearer(c: { req: { header: (name: string) => string | undefined } }): string {
@@ -19,11 +20,9 @@ export function publicApiRoutes(deps: Deps) {
 
   router.post("/v1/runs", async (c) => {
     const apiKey = bearer(c);
-    const auth = await authenticateApiKey(deps.store, apiKey, deps.config.apiKeyPepper);
-    if (!auth) throw Errors.invalidKey();
-    if (!auth.key.scopes.split(",").includes("runs:create")) {
-      throw Errors.forbidden("此 API Key 沒有 runs:create 權限");
-    }
+    // Key 屬於哪一個工作區由 `executeRun()` 自己找（它才知道要開哪個庫），
+    // 這裡只先擋「根本不是我們的 key」的請求，免得白跑一次 JSON 解析。
+    if (!apiKey) throw Errors.invalidKey();
     let json: unknown;
     try {
       json = await c.req.json();
@@ -38,12 +37,14 @@ export function publicApiRoutes(deps: Deps) {
 
   router.get("/v1/models", async (c) => {
     const apiKey = bearer(c);
-    const auth = await authenticateApiKey(deps.store, apiKey, deps.config.apiKeyPepper);
-    if (!auth) throw Errors.invalidKey();
-    if (!auth.key.scopes.split(",").includes("models:list")) {
+    const found = await findApiKey(deps, apiKey);
+    if (!found) throw Errors.invalidKey();
+    if (!found.scopes.includes("models:list")) {
       throw Errors.forbidden("此 API Key 沒有 models:list 權限");
     }
-    const ai = await resolveSlot(deps.store, auth.workspace.id, "ai");
+    const ai = await deps.workspaces.run(found.workspaceId, async () =>
+      resolveSlot(deps.store, "ai", await deps.workspaces.resolver()),
+    );
     if (!ai) throw Errors.agentUnavailable();
     const model = String(ai.config.model ?? "unknown");
     return c.json({

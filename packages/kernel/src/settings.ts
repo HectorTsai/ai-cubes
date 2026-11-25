@@ -6,7 +6,7 @@ export async function getSetting<T>(
   fallback: T,
 ): Promise<T> {
   const row = await store.get<{ value: string }>(
-    "SELECT `value` FROM sys_settings WHERE `key` = ?",
+    "SELECT `value` FROM settings WHERE `key` = ?",
     key,
   );
   if (!row) return fallback;
@@ -24,9 +24,9 @@ export async function setSetting(
 ): Promise<void> {
   // DELETE + INSERT 而不用 `ON CONFLICT`：後者是 SQLite／PostgreSQL 語法，
   // MariaDB 要寫成 `ON DUPLICATE KEY UPDATE`。一個 key 不值得長出方言分支。
-  await store.run("DELETE FROM sys_settings WHERE `key` = ?", key);
+  await store.run("DELETE FROM settings WHERE `key` = ?", key);
   await store.run(
-    "INSERT INTO sys_settings (`key`, `value`, updated_at) VALUES (?, ?, ?)",
+    "INSERT INTO settings (`key`, `value`, updated_at) VALUES (?, ?, ?)",
     key,
     JSON.stringify(value),
     Date.now(),

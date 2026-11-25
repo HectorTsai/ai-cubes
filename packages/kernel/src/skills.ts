@@ -60,17 +60,17 @@ function mapSkill(row: SkillRow): SkillRecord {
 }
 
 export async function listSkills(store: PlatformStore): Promise<SkillRecord[]> {
-  return (await store.all<SkillRow>("SELECT * FROM sys_skills ORDER BY name")).map(mapSkill);
+  return (await store.all<SkillRow>("SELECT * FROM skills ORDER BY name")).map(mapSkill);
 }
 
 export async function listEnabledSkills(store: PlatformStore): Promise<SkillRecord[]> {
   return (
-    await store.all<SkillRow>("SELECT * FROM sys_skills WHERE enabled = 1 ORDER BY name")
+    await store.all<SkillRow>("SELECT * FROM skills WHERE enabled = 1 ORDER BY name")
   ).map(mapSkill);
 }
 
 export async function getSkill(store: PlatformStore, id: string): Promise<SkillRecord | null> {
-  const row = await store.get<SkillRow>("SELECT * FROM sys_skills WHERE id = ?", id);
+  const row = await store.get<SkillRow>("SELECT * FROM skills WHERE id = ?", id);
   return row ? mapSkill(row) : null;
 }
 
@@ -78,7 +78,7 @@ export async function getSkillBySlug(
   store: PlatformStore,
   slug: string,
 ): Promise<SkillRecord | null> {
-  const row = await store.get<SkillRow>("SELECT * FROM sys_skills WHERE slug = ?", slug);
+  const row = await store.get<SkillRow>("SELECT * FROM skills WHERE slug = ?", slug);
   return row ? mapSkill(row) : null;
 }
 
@@ -101,7 +101,7 @@ export async function createSkill(
   const id = newId("skill");
   const now = Date.now();
   await store.run(
-    `INSERT INTO sys_skills (id, slug, name, description, content, enabled, created_by, created_at, updated_at)
+    `INSERT INTO skills (id, slug, name, description, content, enabled, created_by, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     input.slug,
@@ -126,7 +126,7 @@ export async function updateSkill(
   const duplicate = await getSkillBySlug(store, input.slug);
   if (duplicate && duplicate.id !== id) throw Errors.badRequest("此 skill slug 已存在");
   await store.run(
-    `UPDATE sys_skills
+    `UPDATE skills
         SET slug = ?, name = ?, description = ?, content = ?, enabled = ?, updated_at = ?
       WHERE id = ?`,
     input.slug,
@@ -146,7 +146,7 @@ export async function setSkillEnabled(
   enabled: boolean,
 ): Promise<void> {
   await store.run(
-    "UPDATE sys_skills SET enabled = ?, updated_at = ? WHERE id = ?",
+    "UPDATE skills SET enabled = ?, updated_at = ? WHERE id = ?",
     enabled ? 1 : 0,
     Date.now(),
     id,
@@ -200,7 +200,7 @@ export async function installSkill(
   if (!existing) {
     const id = newId("skill");
     await store.run(
-      `INSERT INTO sys_skills
+      `INSERT INTO skills
         (id, slug, name, description, content, enabled, source, source_version, source_hash,
          created_by, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -220,7 +220,7 @@ export async function installSkill(
     return { skill: (await getSkill(store, id))!, created: true, previousVersion: null };
   }
   await store.run(
-    `UPDATE sys_skills
+    `UPDATE skills
         SET name = ?, description = ?, content = ?, source = ?, source_version = ?,
             source_hash = ?, updated_at = ?
       WHERE id = ?`,
@@ -255,7 +255,7 @@ export async function stampSkillSource(
   hash: string | null,
 ): Promise<void> {
   await store.run(
-    `UPDATE sys_skills
+    `UPDATE skills
         SET source = ?, source_version = ?, source_hash = ?
       WHERE id = ?`,
     source.id,

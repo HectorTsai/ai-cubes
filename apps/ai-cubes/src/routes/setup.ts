@@ -1,18 +1,27 @@
 import { Hono } from "hono";
 import {
-  bootstrapSystemAdmin,
   createSession,
+  createUser,
+  ensureWorkspaceSchema,
   isBootstrapComplete,
+  markBootstrapComplete,
   resolveAssistantForPage,
   seedDefaultAssistant,
   setPageAssistant,
-  writeAudit,
+  setWorkspaceDb,
+  WORKSPACE_SCHEMA_VERSION,
+  getSetting,
+  setSetting,
 } from "@aicubes/kernel";
-import { AppError, registerSchema } from "@aicubes/shared";
+import { PLATFORM_SETTING_KEYS, registerSchema } from "@aicubes/shared";
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { setSessionCookie } from "../middleware/session";
 import { bootstrapOfficialResources, ensureOfficialSlots } from "../services/bootstrap";
+import { collectCubeConfig, listBuiltinDbCubes } from "../services/builtin-db-cubes";
+import { loadPlatformSettings } from "../services/platform-settings";
+import { openWorkspaceDatabase } from "../services/workspace-store";
+import type { DbPointer } from "../services/workspace-store";
 import { setupPage } from "../views/setup";
 
 /** 憑證格式與 official auth-local cube 一致（argon2id），之後可直接登入。 */
@@ -20,82 +29,154 @@ async function hashPassword(password: string): Promise<string> {
   return Bun.password.hash(password, { algorithm: "argon2id", memoryCost: 65536, timeCost: 3 });
 }
 
-/** 初次啟動：建立系統管理員；資料庫非空時一律關閉。 */
+/**
+ * 初次啟動：**一次寫完**站台、管理員、資料庫（`docs/規格草案-工作區資料庫.md` §5）。
+ *
+ * 沒有 `pending_admin`、沒有「管理員存在但還沒有資料庫」的中間狀態：任一步失敗
+ * 就把剛建好的目錄列刪掉、回到 `/setup`，反正沒有資料要保。
+ */
 export function setupRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
+  const done = async (): Promise<boolean> =>
+    (await deps.workspaces.systemWorkspace()) !== null ||
+    (await isBootstrapComplete(deps.system));
+
   router.get("/setup", async (c) => {
-    if (await isBootstrapComplete(deps.store)) return c.redirect("/login");
-    return c.html(setupPage());
+    if (await done()) return c.redirect("/login");
+    return c.html(setupPage(listBuiltinDbCubes(deps.config.paths)));
   });
 
   router.post("/setup", async (c) => {
-    if (await isBootstrapComplete(deps.store)) return c.redirect("/login");
+    if (await done()) return c.redirect("/login");
+
     const body = await c.req.parseBody();
-    const parsed = registerSchema.safeParse({
+    const cubes = listBuiltinDbCubes(deps.config.paths);
+    const form = (name: string): string | null => {
+      const value = body[name];
+      return typeof value === "string" ? value : null;
+    };
+    const raw = {
+      siteName: String(body.siteName ?? "").trim(),
       displayName: String(body.displayName ?? ""),
       email: String(body.email ?? ""),
       password: String(body.password ?? ""),
+      dbCube: String(body.dbCube ?? ""),
+    };
+
+    const renderError = (message: string, status = 400) =>
+      c.html(
+        setupPage(cubes, {
+          error: message,
+          values: {
+            siteName: raw.siteName,
+            displayName: raw.displayName,
+            email: raw.email,
+            ...Object.fromEntries(
+              Object.entries(body).filter(
+                ([key, value]) => key.startsWith("config.") && typeof value === "string",
+              ) as [string, string][],
+            ),
+          },
+        }),
+        status as 400,
+      );
+
+    const parsed = registerSchema.safeParse({
+      displayName: raw.displayName,
+      email: raw.email,
+      password: raw.password,
     });
-    if (!parsed.success) {
-      return c.html(setupPage(parsed.error.issues[0]?.message ?? "輸入資料不正確"), 400);
+    if (!parsed.success) return renderError(parsed.error.issues[0]?.message ?? "輸入資料不正確");
+    if (!raw.siteName) return renderError("請填站台名稱");
+
+    const cube = cubes.find((item) => item.cubeId === raw.dbCube) ?? cubes[0];
+    if (!cube) return renderError("找不到可用的 db-cube：請確認 cubes/official/* 已隨程式附帶");
+
+    const pointer: DbPointer = {
+      kind: "cube",
+      cubeId: cube.cubeId,
+      version: cube.version,
+      entry: cube.entry,
+      config: collectCubeConfig(cube, form),
+    };
+
+    // 1. 先把庫開起來（連不上就停在這一步，什麼都還沒寫）。
+    let workspaceStore;
+    try {
+      const opened = await openWorkspaceDatabase(deps.config.paths, pointer);
+      workspaceStore = opened.store;
+      await ensureWorkspaceSchema(workspaceStore);
+    } catch (error) {
+      return renderError(`連不上資料庫：${(error as Error).message}`, 400);
     }
 
+    // 2. 系統庫：目錄列（`kind = 'platform'`，全庫唯一）。
+    const passwordHash = await hashPassword(parsed.data.password);
+    const workspace = await (await import("@aicubes/kernel")).createWorkspace(deps.system, {
+      ownerEmail: parsed.data.email,
+      displayName: parsed.data.displayName,
+      kind: "platform",
+    });
+
     try {
-      const passwordHash = await hashPassword(parsed.data.password);
-      const { user } = await bootstrapSystemAdmin(deps.store, {
+      // 3. 管理員那一列寫進**這個工作區的庫**（不是系統庫）。
+      const user = await createUser(workspaceStore, {
         email: parsed.data.email,
         displayName: parsed.data.displayName,
         passwordHash,
+        role: "system_admin",
       });
-      // 立刻簽發平台憑證：auth 插槽還沒綁定（接下來才要去綁），這段期間原本
-      // 是靠「所有人都是系統管理員」的逃生門才進得了 /bindings。現在改成
-      // 只給剛建立的這一位管理員一個真的 session，其他人一律是訪客。
-      const session = await createSession(deps.store, user.id, {
-        ip: c.req.header("x-forwarded-for") ?? null,
-        userAgent: c.req.header("user-agent") ?? null,
+      // 4. 指標（含 schema 版本）與版本標記。
+      await setWorkspaceDb(deps.system, workspace.id, {
+        dbPointer: JSON.stringify(pointer),
+        schemaVersion: WORKSPACE_SCHEMA_VERSION,
       });
-      setSessionCookie(c, session.token, session.expiresAt, deps.config.publicUrl);
-      // 預設聊天助手：不使用任何工具；它同時被登記成頁面對應的 `/` ——
-      // 「預設」只有這一個地方（2026-11-22 起不再有系統設定的預設助手）。
-      const seeded = await seedDefaultAssistant(deps.store, user.id);
-      if (!(await resolveAssistantForPage(deps.store, "/"))) {
-        await setPageAssistant(deps.store, "/", seeded.id);
-      }
-      // 插槽定義先裝：沒有插槽定義就沒有 `/bindings/<slot>` 這頁，
-      // 「請綁定核心插槽」也就無處可去。
-      const slots = await ensureOfficialSlots(deps);
-      // 官方 Assistant / Skill 從市集匯入；八個核心 Cube 已隨安裝內建，不會重複下載。
-      const resources = await bootstrapOfficialResources(deps);
-      await writeAudit(deps.store, {
-        actorType: "user",
-        actorId: user.id,
-        action: "setup.complete",
-        resource: "system_admin",
-        result: "ok",
-      });
-      const slotSummary =
-        slots.installed.length > 0
-          ? `插槽定義已從市集下載 ${slots.installed.length} 項。`
-          : slots.updated.length > 0
-            ? `插槽定義已更新 ${slots.updated.length} 項。`
-            : "插槽定義已就緒。";
-      const resourceSummary =
-        resources.downloaded.length > 0
-          ? `官方資源已下載 ${resources.downloaded.length} 項。`
-          : resources.updated.length > 0
-            ? `官方資源已更新 ${resources.updated.length} 項。`
-            : "官方資源已就緒。";
-      return c.redirect(
-        `/bindings?ok=${encodeURIComponent(
-          `初始化完成！${slotSummary}官方 Cube 已匯入資源庫，${resourceSummary}請綁定核心插槽。`,
-        )}`,
+      await markBootstrapComplete(deps.system);
+      await setSetting(deps.system, PLATFORM_SETTING_KEYS.siteName, raw.siteName);
+
+      // 5. 站台設定重新載入（`layout()` 讀的是快取，不能等第一次請求）。
+      await loadPlatformSettings(deps.system);
+
+      // 6. 發 session：`workspace_id` 就是剛建好的這一個。
+      const session = await createSession(
+        deps.system,
+        { userId: user.id, workspaceId: workspace.id },
+        {
+          ip: c.req.header("x-forwarded-for") ?? null,
+          userAgent: c.req.header("user-agent") ?? null,
+        },
       );
+      setSessionCookie(c, session.token, session.expiresAt, deps.config.publicUrl);
+
+      // 7. 其餘「平台自己的東西」都在這個工作區的庫裡：預設助手、插槽定義、官方資源。
+      await deps.workspaces.run(workspace.id, async () => {
+        const seeded = await seedDefaultAssistant(deps.store, user.id);
+        if (!(await resolveAssistantForPage(deps.store, "/"))) {
+          await setPageAssistant(deps.store, "/", seeded.id);
+        }
+        await ensureOfficialSlots(deps);
+        await bootstrapOfficialResources(deps);
+      });
+      deps.workspaces.invalidate(workspace.id);
     } catch (error) {
-      if (error instanceof AppError && error.code === "setup.disabled") return c.redirect("/login");
-      throw error;
+      // 失敗就退回「沒有平台」的狀態：目錄列刪掉，下一次 POST 重新來。
+      await deps.system.run("DELETE FROM workspaces WHERE id = ?", workspace.id);
+      await workspaceStore.close().catch(() => undefined);
+      return renderError(`初始化失敗：${(error as Error).message}`, 500);
     }
+
+    return c.redirect(
+      `/bindings?ok=${encodeURIComponent(
+        "初始化完成！資料庫已建好表，接下來綁定核心插槽就可以開始用。",
+      )}`,
+    );
   });
 
   return router;
+}
+
+/** 站台名稱在 setup 之前是空的；畫首頁時用得到預設值。 */
+export async function initialSiteName(deps: Deps): Promise<string> {
+  return getSetting<string>(deps.system, PLATFORM_SETTING_KEYS.siteName, "Ai-Cubes");
 }

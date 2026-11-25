@@ -14,7 +14,9 @@ import {
   getCubeVersion,
   getInstallation,
   getInstallationSecret,
-  getSystemBinding,
+  getBinding,
+  deleteBinding,
+  listInstallations,
   getSkill,
   getSlot,
   isBootstrapComplete,
@@ -22,7 +24,6 @@ import {
   listAudit,
   listAuditActions,
   listCubeVersions,
-  listSystemInstallations,
   listPageAssistants,
   listSkills,
   listSlots,
@@ -33,8 +34,7 @@ import {
   resolveAssistantForPage,
   skillIsLocallyModified,
   setAssistantEnabled,
-  setSystemBinding,
-  deleteSystemBinding,
+  setBinding,
   setPageAssistant,
   setSkillEnabled,
   updateAssistant,
@@ -77,7 +77,7 @@ import {
   isPlatformReady,
   slotStatuses,
 } from "../services/bootstrap";
-import { readPlatformPointer, rebindPlatformDatabase } from "../services/platform-db";
+import { currentDbPointer, rebindWorkspaceDatabase } from "../services/workspace-db";
 import {
   cubeInstallStates,
   definitionUpdateState,
@@ -309,7 +309,7 @@ async function inspectDefinitionUpdate(
 
   // 現在綁著的那顆 Cube 還滿足新定義嗎？只看能力（provides），不看設定值：
   // 「設定要重填」是插槽頁的事，不該擋住定義更新。
-  const binding = await getSystemBinding(deps.store, slotKey);
+  const binding = await getBinding(deps.store, slotKey);
   const installation = binding?.installation_id
     ? await getInstallation(deps.store, binding.installation_id)
     : null;
@@ -414,7 +414,7 @@ function readConfirmPayload(value: unknown): Record<string, unknown> {
 
 async function _listSecretNames(store: Deps["store"], installationId: string): Promise<string[]> {
   const rows = await store.all<{ key: string }>(
-    "SELECT `key` FROM sys_secrets WHERE owner_type = 'installation' AND owner_id = ?",
+    "SELECT `key` FROM secrets WHERE owner_type = 'installation' AND owner_id = ?",
     installationId,
   );
   return rows.map((row) => row.key);
@@ -462,16 +462,16 @@ export function adminRoutes(deps: Deps) {
       adminDashboard({
         user,
         stats: {
-          users: await count(deps.store, "SELECT COUNT(*) AS n FROM sys_users"),
-          workspaces: await count(deps.store, "SELECT COUNT(*) AS n FROM sys_workspaces"),
+          users: await count(deps.store, "SELECT COUNT(*) AS n FROM users"),
+          workspaces: await count(deps.store, "SELECT COUNT(*) AS n FROM workspaces"),
           cubes: await count(
             deps.store,
-            "SELECT COUNT(*) AS n FROM sys_cube_versions WHERE status = 'published'",
+            "SELECT COUNT(*) AS n FROM cube_versions WHERE status = 'published'",
           ),
-          runs: await count(deps.store, "SELECT COUNT(*) AS n FROM sys_runs"),
+          runs: await count(deps.store, "SELECT COUNT(*) AS n FROM runs"),
         },
-        runs: await recentRuns(deps.store, undefined, 8),
-        slots: await slotStatuses(deps.store),
+        runs: await recentRuns(deps.store, 8),
+        slots: await slotStatuses(deps.store, await deps.workspaces.resolver()),
         ready: await isPlatformReady(deps.store),
         health: await cubeHealth(deps.store),
         errors: await errorCodeBreakdown(deps.store),
@@ -493,7 +493,7 @@ export function adminRoutes(deps: Deps) {
       adminCubesPage({
         user,
         versions,
-        installed: await listSystemInstallations(deps.store),
+        installed: await listInstallations(deps.store),
         boundVersionIds,
         safeDelete: {
           refs: safeDeleteVersions.map((version) => `${version.cubeId}@${version.version}`),
@@ -595,7 +595,7 @@ export function adminRoutes(deps: Deps) {
       }
     }
     await deps.store.run(
-      "UPDATE sys_cube_versions SET status = ? WHERE id = ?",
+      "UPDATE cube_versions SET status = ? WHERE id = ?",
       status,
       version.id,
     );
@@ -638,7 +638,7 @@ export function adminRoutes(deps: Deps) {
     const actor = requireUser(c);
     if (actor.role !== "system_admin") return renderWorkspaceBindings(c, deps);
     const user = requireAdmin(c);
-    const statuses = await slotStatuses(deps.store);
+    const statuses = await slotStatuses(deps.store, await deps.workspaces.resolver());
     return c.html(
       adminBindingsPage({
         user,
@@ -680,7 +680,7 @@ export function adminRoutes(deps: Deps) {
       canTest?: boolean;
     } = {},
   ): Promise<string> {
-    const binding = await getSystemBinding(deps.store, slot);
+    const binding = await getBinding(deps.store, slot);
     const installation = binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
       : null;
@@ -692,7 +692,7 @@ export function adminRoutes(deps: Deps) {
     // 照著舊值畫表單，管理員會看到自己剛存的路徑沒生效、再存一次就把它改回去了。
     const savedConfig =
       slot === "db"
-        ? (readPlatformPointer(deps.config.paths)?.config ?? installation?.config)
+        ? ((await currentDbPointer(deps))?.config ?? installation?.config)
         : installation?.config;
     const values =
       extra.values ??
@@ -712,7 +712,7 @@ export function adminRoutes(deps: Deps) {
       else schemaError = result.reason;
     }
 
-    // 插槽定義住在 `sys_slots`（市集安裝的）。沒有它就沒有這一頁 —— 這是
+    // 插槽定義住在 `slots`（市集安裝的）。沒有它就沒有這一頁 —— 這是
     // 「插槽先安裝、才能綁定」的具體落實。
     const installedSlot = await getSlot(deps.store, slot);
     if (!installedSlot) {
@@ -730,7 +730,11 @@ export function adminRoutes(deps: Deps) {
     // `audit.entry`）。同樣先停用，免得管理員選了才在 POST 被契約驗證擋回來。
     const missingCapabilities: Record<string, string[]> = {};
     for (const version of versions) {
-      const missing = await missingRequiredSlots(deps.store, version.manifest, null);
+      const missing = await missingRequiredSlots(
+        deps.store,
+        version.manifest,
+        await deps.workspaces.resolver(),
+      );
       if (missing.length > 0) missingSlots[version.id] = missing;
       const api = verifySlotCapability(version.manifest, installedSlot);
       if (!api.ok) missingCapabilities[version.id] = api.missing;
@@ -761,7 +765,7 @@ export function adminRoutes(deps: Deps) {
       locks: undefined,
       configErrors: extra.configErrors,
       canTest: extra.canTest,
-      status: (await slotStatuses(deps.store)).find((item) => item.slot === slot) ?? null,
+      status: (await slotStatuses(deps.store, await deps.workspaces.resolver())).find((item) => item.slot === slot) ?? null,
       ok: extra.ok ?? null,
       error: extra.error ?? null,
       warn: extra.warn ?? null,
@@ -773,7 +777,7 @@ export function adminRoutes(deps: Deps) {
    * 插槽 key → 給人看的名字。
    *
    * 訊息與畫面都要用名字（「資料庫插槽」）而不是 key（`db`）：管理員要的是
-   * 「去哪一頁」，不是 manifest 裡的代號。名字來自插槽定義（`sys_slots`）。
+   * 「去哪一頁」，不是 manifest 裡的代號。名字來自插槽定義（`slots`）。
    */
   async function slotNameMap(): Promise<Record<string, string>> {
     return Object.fromEntries(
@@ -783,7 +787,7 @@ export function adminRoutes(deps: Deps) {
 
   /** 平台插槽目前綁定的安裝（沒有就是 null）。 */
   async function bindingInstallation(slot: string): Promise<InstallationView | null> {
-    const binding = await getSystemBinding(deps.store, slot);
+    const binding = await getBinding(deps.store, slot);
     return binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
       : null;
@@ -975,7 +979,7 @@ export function adminRoutes(deps: Deps) {
     const failed = results.filter((result) => !result.ok);
     // 更新完的整批再驗一次：新 provider 可能讓原本不合格的插槽恢復，或反過來。
     if (updated.length > 0) {
-      const checks = await verifyBoundScope(deps.store, null);
+      const checks = await verifyBoundScope(deps.store, await deps.workspaces.resolver());
       const broken = checks.filter((check) => !check.ok);
       if (broken.length > 0) {
         return c.redirect(
@@ -1040,13 +1044,13 @@ export function adminRoutes(deps: Deps) {
         // 都會經過 `ensureAuditBinding()` 立刻把它綁回來，「解除綁定」就變成假動作
         // （畫面回「已解除綁定」，重新整理又變綠）。寫 `binding_mode = 'none'` 保留
         // 這個意圖，`ensureAuditBinding()` 看到它就不會再補。
-        await setSystemBinding(deps.store, {
-          slot,
-          installationId: null,
-          bindingMode: "none",
-        });
+        await setBinding(
+          deps.store,
+          { slot, installationId: null, bindingMode: "none" },
+          { system: true },
+        );
       } else {
-        await deleteSystemBinding(deps.store, slot);
+        await deleteBinding(deps.store, slot);
       }
       // 讓執行中的 sink／排程跟資料庫一致，不必等重啟。
       await reloadPlatformSlot(deps, slot);
@@ -1055,7 +1059,7 @@ export function adminRoutes(deps: Deps) {
     const version = await publishedVersionOrThrow(deps, versionId);
     if (version.type !== type) throw Errors.badRequest("選擇的 Cube 版本不適用於此插槽");
 
-    // 型別對了還不夠：插槽有自己的 API 契約（`sys_slots.capabilities`，由市集
+    // 型別對了還不夠：插槽有自己的 API 契約（`slots.capabilities`，由市集
     // 安裝的插槽定義決定）。沒有提供那個 API 的版本不給綁 —— 例如一顆
     // audit-cube 少了 append()/query()，綁上去也寫不了稽核。db 插槽走的是
     // 「搬資料庫」的專屬流程、不經過 `verifyAgainstScope`，所以在這裡統一擋一次。
@@ -1079,7 +1083,11 @@ export function adminRoutes(deps: Deps) {
     // 這顆 Cube 需要的插槽還沒綁定就直接擋下來，連 installation 都不建。
     // 訊息用插槽的**標籤**（「資料庫插槽」）而不是 key（`db`），因為管理員
     // 要的是「去哪一頁綁」，不是 manifest 裡的代號。
-    const missing = await missingRequiredSlots(deps.store, version.manifest, null);
+    const missing = await missingRequiredSlots(
+        deps.store,
+        version.manifest,
+        await deps.workspaces.resolver(),
+      );
     if (missing.length > 0) {
       await writeAudit(deps.store, {
         actorType: "user",
@@ -1115,7 +1123,7 @@ export function adminRoutes(deps: Deps) {
     }
 
     // 同一版本重新綁定保留既有設定；換版本就從新版本 manifest 的 defaultConfig 開始。
-    const existing = await getSystemBinding(deps.store, slot);
+    const existing = await getBinding(deps.store, slot);
     const current = existing?.installation_id
       ? await getInstallation(deps.store, existing.installation_id)
       : null;
@@ -1128,7 +1136,7 @@ export function adminRoutes(deps: Deps) {
     // 所以走專屬流程：先確認新庫可用、搬完驗證列數、寫好指標，最後要求重啟。
     // 這裡刻意不做熱切換 —— 同一個 process 中途換 store 會讓請求前後讀到兩份資料。
     if (slot === "db") {
-      const outcome = await rebindPlatformDatabase(deps, version, config);
+      const outcome = await rebindWorkspaceDatabase(deps, version, config);
       await writeAudit(deps.store, {
         actorType: "user",
         actorId: user.id,
@@ -1146,24 +1154,22 @@ export function adminRoutes(deps: Deps) {
       }
       return c.redirect(
         `/bindings/db?tab=bind&ok=${encodeURIComponent(
-          outcome.migrated
-            ? `已改綁到 ${version.cubeId}@${version.version}（${outcome.engine}），資料已搬移完成。請重啟平台讓新的資料庫生效。`
-            : // 同一顆 db-cube 升版本：檔案沒換，說「資料已搬移」會讓人以為整個庫被搬過一次。
-              `已升級到 ${version.cubeId}@${version.version}（${outcome.engine}），資料庫檔案沒有變動。請重啟平台讓新版本生效。`,
+          // 換庫＝在新庫上重來（這一版不搬資料，見 services/workspace-db.ts）。
+          `已改綁到 ${version.cubeId}@${version.version}（${outcome.engine}），` +
+            `新資料庫已建好表。請重啟平台讓新的資料庫生效。`,
         )}`,
       );
     }
     // 綁定即驗證：先在記憶體以候選 installation 驗證契約，失敗不動既有綁定。
     const candidate: InstallationView = {
       id: "pending",
-      workspaceId: null,
       cubeVersionId: version.id,
       config,
       status: "unverified",
       isolationLevel: "worker",
       version,
     };
-    const check = await verifyAgainstScope(deps.store, candidate, null);
+    const check = await verifyAgainstScope(deps.store, candidate, await deps.workspaces.resolver());
     if (!check.ok) {
       await writeAudit(deps.store, {
         actorType: "user",
@@ -1180,14 +1186,18 @@ export function adminRoutes(deps: Deps) {
       );
     }
     const installationId = await ensureSystemInstallation(deps, version, config);
-    await setSystemBinding(deps.store, {
-      slot,
-      installationId,
-      developerAccess: parseDeveloperAccess(body.developerAccess, existing?.developer_access),
-    });
+    await setBinding(
+      deps.store,
+      {
+        slot,
+        installationId,
+        developerAccess: parseDeveloperAccess(body.developerAccess, existing?.developer_access),
+      },
+      { system: true },
+    );
     await reloadPlatformSlot(deps, slot);
     // 新綁定的 provider 可能讓先前 unverified 的插槽通過，重新驗證整個 scope。
-    const results = await verifyBoundScope(deps.store, null);
+    const results = await verifyBoundScope(deps.store, await deps.workspaces.resolver());
     const failed = results.filter((result) => !result.ok);
     await writeAudit(deps.store, {
       actorType: "user",
@@ -1219,7 +1229,7 @@ export function adminRoutes(deps: Deps) {
     if (!(await slotDef(deps.store, slot))) {
       throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先從市集下載插槽定義）`);
     }
-    const binding = await getSystemBinding(deps.store, slot);
+    const binding = await getBinding(deps.store, slot);
     const installation = binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
       : null;
@@ -1311,12 +1321,12 @@ export function adminRoutes(deps: Deps) {
     }
 
     // db 插槽的「設定」決定的是**平台資料放在哪個資料庫**：改了設定就可能換到另一個
-    // 實體檔案。只寫 `sys_cube_installations.config_json` 不夠 —— 開機讀的是
+    // 實體檔案。只寫 `cube_installations.config_json` 不夠 —— 開機讀的是
     // `data/platform.json`，指標沒動就是「重啟後照樣開舊檔案」，畫面卻說存好了。
     // 所以走跟改綁同一條路：先確認新庫可用 → 搬資料並驗列數 → 才寫指標；任何一步
     // 失敗都維持原狀（舊檔案、舊資料、舊指標）。
     if (slot === "db") {
-      const outcome = await rebindPlatformDatabase(deps, installation.version, config);
+      const outcome = await rebindWorkspaceDatabase(deps, installation.version, config);
       await writeAudit(deps.store, {
         actorType: "user",
         actorId: user.id,
@@ -1341,16 +1351,13 @@ export function adminRoutes(deps: Deps) {
       }
       return c.redirect(
         `/bindings/db?tab=config&ok=${encodeURIComponent(
-          outcome.migrated
-            ? `已搬到新的資料庫（${outcome.engine}），資料已搬移完成。請重啟平台讓新的資料庫生效。`
-            : // 設定沒動到實體資料庫（例如只按了儲存）：說「已搬移」會讓人以為整個庫被搬過。
-              `設定已儲存（${outcome.engine}），資料庫檔案沒有變動。請重啟平台讓新設定生效。`,
+          `設定已儲存並重建資料庫表（${outcome.engine}）。請重啟平台讓新設定生效。`,
         )}`,
       );
     }
 
     await deps.store.run(
-      "UPDATE sys_cube_installations SET config_json = ? WHERE id = ?",
+      "UPDATE cube_installations SET config_json = ? WHERE id = ?",
       JSON.stringify(config),
       installation.id,
     );
@@ -1364,7 +1371,7 @@ export function adminRoutes(deps: Deps) {
     }
     // 存完就重載：保留天數／每頁筆數是載入時交給 cube 的，不重載就還是舊行為。
     await reloadPlatformSlot(deps, slot);
-    const results = await verifyBoundScope(deps.store, null);
+    const results = await verifyBoundScope(deps.store, await deps.workspaces.resolver());
     const failed = results.filter((result) => !result.ok);
     await writeAudit(deps.store, {
       actorType: "user",
@@ -1420,7 +1427,7 @@ export function adminRoutes(deps: Deps) {
     const user = requireAdmin(c);
     const slot = c.req.param("slot");
     if (slot !== "ai") return await schemaSlotProbe(user, slot, c);
-    const binding = await getSystemBinding(deps.store, "ai");
+    const binding = await getBinding(deps.store, "ai");
     const installation = binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
       : null;
@@ -1504,7 +1511,7 @@ export function adminRoutes(deps: Deps) {
     const user = requireAdmin(c);
     const slot = c.req.param("slot");
     if (slot !== "ai") throw Errors.notFound("只有 AI 插槽提供模型清單");
-    const binding = await getSystemBinding(deps.store, "ai");
+    const binding = await getBinding(deps.store, "ai");
     const installation = binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
       : null;
@@ -1745,7 +1752,7 @@ export function adminRoutes(deps: Deps) {
 
       let verifyNote = "";
       if (kind === "slot") {
-        const failed = (await verifyBoundScope(deps.store, null)).filter((result) => !result.ok);
+        const failed = (await verifyBoundScope(deps.store, await deps.workspaces.resolver())).filter((result) => !result.ok);
         if (failed.length > 0) {
           verifyNote = `；但有 ${failed.length} 個既有綁定未通過重驗：${failed
             .flatMap((item) => item.reasons)
@@ -1805,7 +1812,7 @@ export function adminRoutes(deps: Deps) {
    * 這個市集條目「已經裝的是哪一版」：降級要看它，不是在比「市集版本 vs 市集版本」。
    *
    * - Cube：平台綁定的版本優先（更新要換的就是它）；沒綁定就取已安裝的最高版本。
-   * - 插槽：`sys_slots.version`。
+   * - 插槽：`slots.version`。
    * - Skill / Assistant：`source_version`。
    */
   async function installedVersionOf(
@@ -1818,21 +1825,21 @@ export function adminRoutes(deps: Deps) {
       // `scope_key='platform'` 搬到系統工作區的 `workspace:<id>` 之後，這裡原本
       // 直接比對 'platform' 就永遠查不到，會退回下面「裝過的最高版本」——
       // 於是改過插槽定義卻還在用舊版時，市集頁顯示的版本是錯的。
-      // 判定方式沿用 `getSystemBinding()`：綁定列 → 工作區 → 擁有者是 system_admin。
+      // 判定方式沿用 `getBinding()`：綁定列 → 工作區 → 擁有者是 system_admin。
       const bound = await deps.store.get<{ version: string }>(
         `SELECT v.version
-           FROM sys_bindings b
-           JOIN sys_cube_installations i ON i.id = b.installation_id
-           JOIN sys_cube_versions v ON v.id = i.cube_version_id
-           JOIN sys_workspaces w ON w.id = b.workspace_id
-           JOIN sys_users u ON u.id = w.owner_id
+           FROM bindings b
+           JOIN cube_installations i ON i.id = b.installation_id
+           JOIN cube_versions v ON v.id = i.cube_version_id
+           JOIN workspaces w ON w.id = b.workspace_id
+           JOIN users u ON u.id = w.owner_id
           WHERE u.role = 'system_admin' AND b.binding_mode = 'bound' AND v.cube_id = ?
           ORDER BY v.created_at DESC LIMIT 1`,
         entry.id,
       );
       if (bound) return bound.version;
       const installed = await deps.store.all<{ version: string }>(
-        "SELECT version FROM sys_cube_versions WHERE cube_id = ?",
+        "SELECT version FROM cube_versions WHERE cube_id = ?",
         entry.id,
       );
       if (installed.length === 0) return null;
@@ -1844,12 +1851,12 @@ export function adminRoutes(deps: Deps) {
     }
     if (kind === "slot") {
       const slot = await deps.store.get<{ version: string }>(
-        "SELECT version FROM sys_slots WHERE resource_id = ?",
+        "SELECT version FROM slots WHERE resource_id = ?",
         entry.id,
       );
       return slot?.version ?? null;
     }
-    const table = kind === "skill" ? "sys_skills" : "sys_assistants";
+    const table = kind === "skill" ? "skills" : "assistants";
     const row = await deps.store.get<{ source_version: string | null }>(
       `SELECT source_version FROM ${table} WHERE source = ?`,
       entry.id,
@@ -1943,7 +1950,7 @@ export function adminRoutes(deps: Deps) {
       return c.redirect(`/skeleton?force=${encodeURIComponent(slotKey)}`);
     }
 
-    // 先換定義、再解綁：順序反過來的話，中間那一刻 `sys_slots` 還是舊定義，
+    // 先換定義、再解綁：順序反過來的話，中間那一刻 `slots` 還是舊定義，
     // 稽核插槽會立刻被 `ensureAuditBinding()` 用「合舊定義」的 Cube 補回去
     // （看起來就像解綁沒生效）。定義先換掉，補綁定那邊才驗得到新要求。
     try {
@@ -1971,7 +1978,7 @@ export function adminRoutes(deps: Deps) {
       // `deleteSystemBinding()` 走的是系統工作區的 `workspace:<id>`。原本寫死
       // `scope_key='platform'` 在 v1.42 之後刪到 0 列，但下面照樣把 `unbound`
       // 設成 true 並回報「已解除綁定」——畫面說解掉了，DB 其實還綁著。
-      await deleteSystemBinding(deps.store, slotKey);
+      await deleteBinding(deps.store, slotKey);
       // 讓執行中的 sink 跟資料庫一致；稽核插槽不會被補回去（新定義驗不過，
       // `ensureAuditBinding()` 會選擇停用稽核，而不是綁一顆不合規的 Cube）。
       await reloadPlatformSlot(deps, slotKey);
@@ -1996,7 +2003,7 @@ export function adminRoutes(deps: Deps) {
 
     // 新定義可能讓其他已綁定的插槽不再合格（彼此的 `provides` 互相支撐），更新完
     // 立刻重驗一次，把名字講出來，而不是等管理員下次開頁面才發現。
-    const failed = (await verifyBoundScope(deps.store, null)).filter((check) => !check.ok);
+    const failed = (await verifyBoundScope(deps.store, await deps.workspaces.resolver())).filter((check) => !check.ok);
     const notes = [];
     if (unbound) notes.push("新定義與原本的 Cube 不相容，已解除該綁定");
     if (report.direction === "down") notes.push("這是降級安裝");
@@ -2040,7 +2047,7 @@ export function adminRoutes(deps: Deps) {
     }
     const bound = await count(
       deps.store,
-      "SELECT COUNT(*) AS n FROM sys_bindings WHERE slot = ? AND binding_mode = 'bound'",
+      "SELECT COUNT(*) AS n FROM bindings WHERE slot = ? AND binding_mode = 'bound'",
       key,
     );
     if (bound > 0 && !force) {
@@ -2053,7 +2060,7 @@ export function adminRoutes(deps: Deps) {
     if (bound > 0) {
       // 平台與工作區的綁定一起清掉：留著任何一條指向已刪除插槽的綁定，只會在下次
       // 解析時變成更難懂的錯誤。
-      await deps.store.run("DELETE FROM sys_bindings WHERE slot = ?", key);
+      await deps.store.run("DELETE FROM bindings WHERE slot = ?", key);
       await reloadPlatformSlot(deps, key);
     }
     await removeSlot(deps.store, key);
@@ -2553,7 +2560,7 @@ export function adminRoutes(deps: Deps) {
       actorType: "user",
       actorId: user.id,
       action: "settings.update",
-      resource: "sys_settings",
+      resource: "settings",
       result: "ok",
       detail: {
         siteName: parsed.data.siteName,
@@ -2572,7 +2579,7 @@ export function adminRoutes(deps: Deps) {
         actorType: "user",
         actorId: user.id,
         action: "storage.cleanup",
-        resource: "sys_cube_versions",
+        resource: "cube_versions",
         result: "ok",
         detail: { deletedCount: result.deleted.length, freedBytes: result.freedBytes },
       });
@@ -2587,7 +2594,7 @@ export function adminRoutes(deps: Deps) {
         actorType: "user",
         actorId: user.id,
         action: "storage.cleanup",
-        resource: "sys_cube_versions",
+        resource: "cube_versions",
         result: "error",
         detail: { errorCode: error instanceof AppError ? error.code : "system.internal" },
       });

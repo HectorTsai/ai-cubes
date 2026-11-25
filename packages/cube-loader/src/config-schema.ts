@@ -6,7 +6,7 @@
  * 設定頁」，其他四個插槽的管理員只能從綁定頁的 JSON 文字框猜欄位；而且換一個
  * AI cube（例如改吃 Azure 或本地 vLLM）時，表單不會跟著變。
  *
- * 現在：`cube 宣告 → 平台畫表單 → 值存 installation.config_json / sys_secrets`。
+ * 現在：`cube 宣告 → 平台畫表單 → 值存 installation.config_json / secrets`。
  *
  * ## 只支援 JSON Schema 的一個子集
  *
@@ -115,7 +115,7 @@ export interface ConfigField {
   group: string;
   /**
    * 存過一次就鎖住（`x-immutable`）。平台把第一次存的值寫進
-   * `sys_immutable_settings`，之後任何入口想改都會被拒絕，除非明確解鎖。
+   * `immutable_settings`，之後任何入口想改都會被拒絕，除非明確解鎖。
    *
    * 用在「改了不會報錯、只會讓既有資料對不上」的值：向量嵌入的模型與端點
    * （維度變了，舊向量就不可比）。鎖在資料層而不是只在畫面上 disable ——
@@ -298,7 +298,7 @@ export interface ConfigParseInput {
 
 export interface ConfigParseResult {
   config: Record<string, unknown>;
-  /** 這次要寫入 sys_secrets 的值；空物件 = 一把都沒改。 */
+  /** 這次要寫入 secrets 的值；空物件 = 一把都沒改。 */
   secrets: Record<string, string>;
   errors: string[];
   /** 表單回填用（驗證失敗時把使用者打的字還回去）。 */

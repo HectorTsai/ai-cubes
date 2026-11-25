@@ -29,7 +29,7 @@ export async function ensureJwtKey(
   publicPemPath: string,
 ): Promise<JwtKeyRow> {
   const existing = await store.get<JwtKeyRow>(
-    "SELECT * FROM sys_jwt_keys WHERE active = 1 ORDER BY created_at DESC LIMIT 1",
+    "SELECT * FROM jwt_keys WHERE active = 1 ORDER BY created_at DESC LIMIT 1",
   );
   if (existing) {
     writeFileSync(publicPemPath, existing.public_pem);
@@ -48,7 +48,7 @@ export async function ensureJwtKey(
     created_at: Date.now(),
   };
   await store.run(
-    `INSERT INTO sys_jwt_keys (id, kid, alg, public_pem, private_pem_enc, active, created_at)
+    `INSERT INTO jwt_keys (id, kid, alg, public_pem, private_pem_enc, active, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
     row.id,
     row.kid,
@@ -64,7 +64,7 @@ export async function ensureJwtKey(
 
 export function getActiveJwtKey(store: PlatformStore): Promise<JwtKeyRow | null> {
   return store.get<JwtKeyRow>(
-    "SELECT * FROM sys_jwt_keys WHERE active = 1 ORDER BY created_at DESC LIMIT 1",
+    "SELECT * FROM jwt_keys WHERE active = 1 ORDER BY created_at DESC LIMIT 1",
   );
 }
 

@@ -74,8 +74,8 @@ function sanitizeDetail(detail: Record<string, unknown>): Record<string, string 
  * ## 為什麼沒有 sink 就什麼都不寫
  *
  * `audit` 是**選配插槽**：沒綁 audit-cube 就是不做稽核，平台不會偷偷退回
- * `sys_audit_logs`（那會讓管理員以為「有紀錄」，其實紀錄的是另一套東西）。
- * 唯一的例外是升級遷移：舊版留下的 `sys_audit_logs` 會一次性搬進 sink，
+ * `audit_logs`（那會讓管理員以為「有紀錄」，其實紀錄的是另一套東西）。
+ * 唯一的例外是升級遷移：舊版留下的 `audit_logs` 會一次性搬進 sink，
  * 見 `apps/ai-cubes/src/services/audit-sink.ts`。
  *
  * ## 為什麼必須 await

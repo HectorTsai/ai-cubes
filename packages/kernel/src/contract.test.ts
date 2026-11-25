@@ -27,7 +27,6 @@ import {
   getSystemWorkspace,
   isSystemWorkspace,
 } from "./auth";
-import { adoptPlatformBindingsToSystemWorkspace, movedPageKey, remapMovedPageKeys } from "./migrations";
 import type { AssistantInput } from "./assistants";
 import { createAssistant, listPageAssistants, setPageAssistant } from "./assistants";
 import { getSlot, installSlot } from "./slots";
@@ -38,7 +37,7 @@ import type { SlotDefinition } from "@aicubes/shared";
  *
  * migration 12 之後沒有 `platform` scope 了：平台綁定就是**系統工作區的綁定**，
  * 平台安裝也就是系統工作區擁有的安裝。測試要比照正式資料，所以先建一個
- * `system_admin` + 工作區（`sys_cube_installations.workspace_id` 有 FK）。
+ * `system_admin` + 工作區（`cube_installations.workspace_id` 有 FK）。
  */
 async function systemWorkspaceId(store: PlatformStore): Promise<string> {
   const existing = await getSystemWorkspace(store);
@@ -87,7 +86,7 @@ async function bindSystem(
 /**
  * 測試用的插槽定義。
  *
- * 插槽現在住在 `sys_slots`（由市集安裝），所以「插槽要哪些 API」不再是全域常數 ——
+ * 插槽現在住在 `slots`（由市集安裝），所以「插槽要哪些 API」不再是全域常數 ——
  * 測試要自己把定義裝進去，跟正式流程一樣。`resourceId` 用 `official.` 開頭，
  * 因為核心插槽只認官方市集（`installSlot()` 的規則）。
  */
@@ -198,7 +197,7 @@ function installationWith(cubeManifest: CubeManifest): InstallationView {
 async function insertVersion(store: PlatformStore, cubeManifest: CubeManifest): Promise<string> {
   const id = `cv_${cubeManifest.id.replace(/[^a-z0-9]/g, "_")}`;
   await store.run(
-    `INSERT INTO sys_cube_versions
+    `INSERT INTO cube_versions
       (id, cube_id, version, type, name, manifest_json, zip_path, checksum, size_bytes, status, published_at, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', ?, ?)`,
     id,
@@ -271,15 +270,15 @@ describe("verifyContract", () => {
 });
 
 /**
- * 插槽的 API 契約（`sys_slots.capabilities`）：型別對，不代表能做事。
+ * 插槽的 API 契約（`slots.capabilities`）：型別對，不代表能做事。
  *
  * 綁 `audit` 插槽的 Cube 一定要提供 `audit.entry`，否則綁了也寫不了稽核 ——
  * 這種「型別對、API 不對」的版本要在**綁定前**就被擋下，不是等執行期載入
  * 才在日誌裡出現 `缺少 audit-cube 必要方法 append()`。
  *
- * 要求清單來自**已安裝的插槽定義**，所以每個測試都要先把定義裝進 `sys_slots`。
+ * 要求清單來自**已安裝的插槽定義**，所以每個測試都要先把定義裝進 `slots`。
  */
-describe("插槽 API 契約（sys_slots.capabilities）", () => {
+describe("插槽 API 契約（slots.capabilities）", () => {
   const auditCube = (provides: CubeCapability[]) =>
     manifest({ id: "official.audit.stub", type: "audit-cube", provides });
 
@@ -644,9 +643,9 @@ describe("resolveSlot 綁定解析順序（§4.4）", () => {
  * 系統工作區（平台規劃書 §2）：平台不是另一層，它就是第一個工作區。
  *
  * 這幾條釘住「怎麼認出它」與「舊資料怎麼搬家」—— 沒有 `is_platform` 欄位，
- * 判定一律走 `sys_users.role`。
+ * 判定一律走 `users.role`。
  */
-describe("系統工作區與 migration 13", () => {
+describe("系統工作區", () => {
   test("getSystemWorkspace：尚未 setup 時回 null", async () => {
     const store = await openStore(":memory:");
     expect(await getSystemWorkspace(store)).toBeNull();
@@ -666,65 +665,6 @@ describe("系統工作區與 migration 13", () => {
     await store.close();
   });
 
-  test("migration 13：平台綁定與平台安裝歸給系統工作區", async () => {
-    const store = await openStore(":memory:");
-    const system = await systemWorkspaceId(store);
-    const versionId = await insertVersion(store, manifest({ id: "official.db", type: "db-cube" }));
-
-    // 鋪「搬遷前」的資料：platform scope、安裝的 workspace_id 是 NULL。
-    await store.run(
-      `INSERT INTO sys_cube_installations
-        (id, workspace_id, cube_version_id, config_json, status, isolation_level, created_at)
-       VALUES ('inst_legacy', NULL, ?, '{}', 'active', 'worker', ?)`,
-      versionId,
-      Date.now(),
-    );
-    await store.run(
-      `INSERT INTO sys_bindings
-        (id, scope, scope_key, workspace_id, slot, installation_id, binding_mode,
-         allow_inherit, developer_access, priority, created_at)
-       VALUES ('bnd_legacy', 'platform', 'platform', NULL, 'db', 'inst_legacy', 'bound', 0, 'off', 0, ?)`,
-      Date.now(),
-    );
-
-    await adoptPlatformBindingsToSystemWorkspace(store);
-
-    expect((await getWorkspaceBinding(store, system, "db"))?.installation_id).toBe("inst_legacy");
-    expect((await getSystemBinding(store, "db"))?.installation_id).toBe("inst_legacy");
-    expect((await getInstallation(store, "inst_legacy"))?.workspaceId).toBe(system);
-    await store.close();
-  });
-
-  test("migration 13：撞列時以系統綁定為準", async () => {
-    const store = await openStore(":memory:");
-    const system = await systemWorkspaceId(store);
-    const versionId = await insertVersion(store, manifest({ id: "official.db", type: "db-cube" }));
-    const systemInst = await platformInstallation(store, versionId);
-    const workspaceInst = await createInstallation(store, { workspaceId: system, versionId });
-
-    // 系統工作區先有一條自綁（會被丟棄），平台那邊是正式設定（要留）。
-    await setBinding(store, { workspaceId: system, slot: "db", installationId: workspaceInst.id });
-    await store.run(
-      `INSERT INTO sys_bindings
-        (id, scope, scope_key, workspace_id, slot, installation_id, binding_mode,
-         allow_inherit, developer_access, priority, created_at)
-       VALUES ('bnd_platform', 'platform', 'platform', NULL, 'db', ?, 'bound', 0, 'off', 0, ?)`,
-      systemInst.id,
-      Date.now(),
-    );
-
-    await adoptPlatformBindingsToSystemWorkspace(store);
-
-    expect((await getWorkspaceBinding(store, system, "db"))?.installation_id).toBe(systemInst.id);
-    await store.close();
-  });
-
-  test("migration 13：沒有 system_admin 時整段跳過", async () => {
-    const store = await openStore(":memory:");
-    await adoptPlatformBindingsToSystemWorkspace(store);
-    expect(await store.all("SELECT id FROM sys_bindings")).toEqual([]);
-    await store.close();
-  });
 });
 
 /** 測試用的助手輸入：頁面對應只認 `assistant_id`，所以內容給最小值就好。 */
@@ -745,70 +685,3 @@ function assistantInput(slug: string): AssistantInput {
     enabled: true,
   };
 }
-
-/**
- * `/admin` 收斂之後，頁面對應的鍵要跟著搬家（第 14 條，應用層規劃書 §3）。
- *
- * 這一步壞掉不會有任何錯誤：頁面照常開、助手照常回答，只是那條「這一頁用哪個助手」
- * 永遠不會命中 —— 所以要用測試釘住「搬過去、而且撞鍵時留新的」。
- */
-describe("migration 14：頁面對應的鍵跟著頁面搬家", () => {
-  test("只有搬過家的前綴會改，系統設定與稽核留在原處", () => {
-    expect(movedPageKey("/admin/cubes")).toBe("/cubes");
-    expect(movedPageKey("/admin/marketplace")).toBe("/marketplace");
-    expect(movedPageKey("/admin/skeleton")).toBe("/skeleton");
-    expect(movedPageKey("/admin/skills")).toBe("/skills");
-    expect(movedPageKey("/admin/skills/skl_1")).toBe("/skills/skl_1");
-    expect(movedPageKey("/admin/assistants/ast_1")).toBe("/assistants/ast_1");
-    // 邊界：不是搬過家的、只是剛好同前綴的字串不能改。
-    expect(movedPageKey("/admin/settings")).toBeNull();
-    expect(movedPageKey("/admin/audit")).toBeNull();
-    expect(movedPageKey("/admin")).toBeNull();
-    expect(movedPageKey("/admin/skills-old")).toBeNull();
-    expect(movedPageKey("/skills")).toBeNull();
-  });
-
-  test("舊鍵搬到新鍵，新鍵已經有設定時以新鍵為準", async () => {
-    const store = await openStore(":memory:");
-    const oldOne = await createAssistant(
-      store,
-      assistantInput("old"),
-      null,
-    );
-    const newOne = await createAssistant(
-      store,
-      assistantInput("new"),
-      null,
-    );
-    await setPageAssistant(store, "/admin/skills", oldOne.id);
-    await setPageAssistant(store, "/admin/cubes", oldOne.id);
-    // 新路徑已經有人填過 —— 搬家時不能被舊資料蓋掉。
-    await setPageAssistant(store, "/cubes", newOne.id);
-
-    await remapMovedPageKeys(store);
-
-    const pages = (await listPageAssistants(store)).sort((a, b) => a.pageKey.localeCompare(b.pageKey));
-    expect(pages.map((page) => [page.pageKey, page.assistantId])).toEqual([
-      ["/cubes", newOne.id],
-      ["/skills", oldOne.id],
-    ]);
-    await store.close();
-  });
-
-  test("沒有搬過家的對應時什麼都不動", async () => {
-    const store = await openStore(":memory:");
-    const assistant = await createAssistant(
-      store,
-      assistantInput("only"),
-      null,
-    );
-    await setPageAssistant(store, "/admin/settings", assistant.id);
-    await setPageAssistant(store, "/", assistant.id);
-
-    await remapMovedPageKeys(store);
-
-    const pages = await listPageAssistants(store);
-    expect(pages.map((page) => page.pageKey).sort()).toEqual(["/", "/admin/settings"]);
-    await store.close();
-  });
-});

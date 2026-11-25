@@ -32,7 +32,7 @@ interface VersionInput {
 async function insertVersion(store: PlatformStore, input: VersionInput): Promise<string> {
   const now = Date.now();
   await store.run(
-    `INSERT INTO sys_cube_versions
+    `INSERT INTO cube_versions
       (id, cube_id, version, type, name, manifest_json, zip_path, checksum, size_bytes, status, published_at, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', ?, ?)`,
     input.id,
@@ -86,7 +86,7 @@ describe("storage 配額與清理", () => {
     }
     expect(thrown?.code).toBe("marketplace.protected");
     expect(
-      await store.get("SELECT 1 AS n FROM sys_cube_versions WHERE id = ?", "cv_market_130"),
+      await store.get("SELECT 1 AS n FROM cube_versions WHERE id = ?", "cv_market_130"),
     ).toBeTruthy();
   });
 
@@ -106,7 +106,7 @@ describe("storage 配額與清理", () => {
     });
     await deleteVersion(deps, "cv_market_130");
     expect(
-      await store.get("SELECT 1 AS n FROM sys_cube_versions WHERE id = ?", "cv_market_130"),
+      await store.get("SELECT 1 AS n FROM cube_versions WHERE id = ?", "cv_market_130"),
     ).toBeFalsy();
   });
 
@@ -165,9 +165,9 @@ describe("storage 配額與清理", () => {
     });
     await deleteVersion(deps, versionId);
 
-    expect(await store.get("SELECT id FROM sys_cube_versions WHERE id = ?", versionId)).toBeNull();
+    expect(await store.get("SELECT id FROM cube_versions WHERE id = ?", versionId)).toBeNull();
     expect(
-      await store.get("SELECT id FROM sys_cube_installations WHERE cube_version_id = ?", versionId),
+      await store.get("SELECT id FROM cube_installations WHERE cube_version_id = ?", versionId),
     ).toBeNull();
     expect(existsSync(cubeDir)).toBe(false);
     expect(existsSync(zipPath)).toBe(false);
@@ -190,8 +190,8 @@ describe("storage 配額與清理", () => {
 
     const result = await cleanupUnusedVersions(deps);
     expect(result.deleted).toEqual(["old@1.0.0"]);
-    expect(await store.get("SELECT id FROM sys_cube_versions WHERE id = ?", oldId)).toBeNull();
-    expect(await store.get("SELECT id FROM sys_cube_versions WHERE id = ?", freshId)).not.toBeNull();
+    expect(await store.get("SELECT id FROM cube_versions WHERE id = ?", oldId)).toBeNull();
+    expect(await store.get("SELECT id FROM cube_versions WHERE id = ?", freshId)).not.toBeNull();
   });
 
   test("cleanupUnusedVersions 不會刪除仍被綁定的逾齡版本", async () => {
@@ -207,7 +207,7 @@ describe("storage 配額與清理", () => {
 
     const result = await cleanupUnusedVersions(deps);
     expect(result.deleted).toEqual([]);
-    expect(await store.get("SELECT id FROM sys_cube_versions WHERE id = ?", versionId)).not.toBeNull();
+    expect(await store.get("SELECT id FROM cube_versions WHERE id = ?", versionId)).not.toBeNull();
   });
 
   test("cleanupUnusedVersions 不刪「唯一版本」——沒有更新版就不算舊版", async () => {
@@ -232,8 +232,8 @@ describe("storage 配額與清理", () => {
     const result = await cleanupUnusedVersions(deps);
     expect(result.deleted).toEqual(["multi@1.0.0"]);
     expect(result.kept).toBe(2);
-    expect(await store.get("SELECT id FROM sys_cube_versions WHERE id = ?", onlyId)).not.toBeNull();
-    expect(await store.get("SELECT id FROM sys_cube_versions WHERE id = ?", reallyOldId)).toBeNull();
+    expect(await store.get("SELECT id FROM cube_versions WHERE id = ?", onlyId)).not.toBeNull();
+    expect(await store.get("SELECT id FROM cube_versions WHERE id = ?", reallyOldId)).toBeNull();
   });
 });
 
@@ -261,7 +261,7 @@ describe("安全刪除舊版", () => {
     // 新版本被安全下架 → 舊版不能刪，否則這個 Cube 會一個可綁定的版本都不剩。
     await insertVersion(store, { id: "cv_other_100", cubeId: "other", version: "1.0.0" });
     await insertVersion(store, { id: "cv_other_200", cubeId: "other", version: "2.0.0" });
-    await store.run("UPDATE sys_cube_versions SET status = 'security_hold' WHERE id = ?", "cv_other_200");
+    await store.run("UPDATE cube_versions SET status = 'security_hold' WHERE id = ?", "cv_other_200");
 
     const candidates = await safeDeleteCandidates(deps);
     expect(candidates.map((version) => version.id)).toEqual(["cv_ai_100"]);
@@ -287,8 +287,8 @@ describe("安全刪除舊版", () => {
     const result = await deleteUnusedOldVersions(deps);
     expect(result.deleted).toEqual(["ai@1.0.0"]);
     expect(result.freedBytes).toBe(1024);
-    expect(await store.get("SELECT id FROM sys_cube_versions WHERE id = ?", "cv_ai_100")).toBeNull();
-    expect(await store.get("SELECT id FROM sys_cube_versions WHERE id = ?", "cv_ai_110")).not.toBeNull();
+    expect(await store.get("SELECT id FROM cube_versions WHERE id = ?", "cv_ai_100")).toBeNull();
+    expect(await store.get("SELECT id FROM cube_versions WHERE id = ?", "cv_ai_110")).not.toBeNull();
   });
 
   test("每個 Cube 的最新版本一定留著（即使沒有綁定）", async () => {
@@ -298,7 +298,7 @@ describe("安全刪除舊版", () => {
 
     const result = await deleteUnusedOldVersions(deps);
     expect(result.deleted.toSorted()).toEqual(["b@1.0.0", "b@1.0.1"]);
-    expect(await store.get("SELECT id FROM sys_cube_versions WHERE id = ?", "cv_b_110")).not.toBeNull();
+    expect(await store.get("SELECT id FROM cube_versions WHERE id = ?", "cv_b_110")).not.toBeNull();
   });
 
   test("版本號壞掉時不當成「有新版」，寧可不刪", async () => {

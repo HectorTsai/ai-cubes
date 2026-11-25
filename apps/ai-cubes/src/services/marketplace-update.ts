@@ -3,7 +3,7 @@
  *
  * 為什麼要獨立一支（而不是塞進 `downloadMarketplaceEntry`）：
  * 下載只是把版本放進資源庫；真正會影響執行的是「插槽綁定指向哪一個版本」。
- * 換版本會動到 `sys_bindings` 指到的 installation，而重新載入插槽（稽核、排程）
+ * 換版本會動到 `bindings` 指到的 installation，而重新載入插槽（稽核、排程）
  * 要呼叫 `audit-sink`／`schedule-source`，那兩個模組都匯入 `bootstrap`，把它們
  * 拉進 `marketplace.ts` 會形成 `marketplace → audit-sink → bootstrap → marketplace`
  * 的循環匯入。這裡把它們放在服務層另一支，路徑乾淨。
@@ -61,9 +61,9 @@ export async function rebindPlatformCubeVersion(
     version: string;
   }>(
     `SELECT b.slot, i.id AS installation_id, i.workspace_id, v.id AS version_id, v.version AS version
-       FROM sys_bindings b
-       JOIN sys_cube_installations i ON i.id = b.installation_id
-       JOIN sys_cube_versions v ON v.id = i.cube_version_id
+       FROM bindings b
+       JOIN cube_installations i ON i.id = b.installation_id
+       JOIN cube_versions v ON v.id = i.cube_version_id
       WHERE b.binding_mode = 'bound' AND v.cube_id = ?`,
     cubeId,
   );
@@ -110,7 +110,7 @@ export async function rebindPlatformCubeVersion(
       version: target,
       status: "unverified",
     };
-    const check = await verifyAgainstScope(deps.store, candidate, null);
+    const check = await verifyAgainstScope(deps.store, candidate, await deps.workspaces.resolver());
     if (!check.ok) {
       result.skipped.push({
         slot: row.slot,
@@ -124,7 +124,7 @@ export async function rebindPlatformCubeVersion(
     // 換版本後重新驗證；失敗就換回舊版，平台維持可用。
     await setInstallationVersion(deps.store, installation.id, target.id);
     await reloadPlatformSlot(deps, row.slot);
-    const after = await verifyBoundInstallation(deps.store, installation.id);
+    const after = await verifyBoundInstallation(deps.store, installation.id, await deps.workspaces.resolver());
     if (!after.ok) {
       await setInstallationVersion(deps.store, installation.id, row.version_id);
       await reloadPlatformSlot(deps, row.slot);
@@ -142,8 +142,8 @@ export async function rebindPlatformCubeVersion(
   // 只算「還不是這個版本」的工作區安裝：已是新版的不用提醒。
   const workspaces = await deps.store.all<{ workspace_id: string }>(
     `SELECT DISTINCT i.workspace_id
-       FROM sys_cube_installations i
-       JOIN sys_cube_versions v ON v.id = i.cube_version_id
+       FROM cube_installations i
+       JOIN cube_versions v ON v.id = i.cube_version_id
       WHERE v.cube_id = ? AND i.workspace_id IS NOT NULL AND v.version <> ?`,
     cubeId,
     version,

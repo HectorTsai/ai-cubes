@@ -1,5 +1,5 @@
 /**
- * 插槽定義的儲存層（`sys_slots`）。
+ * 插槽定義的儲存層（`slots`）。
  *
  * 這一層是「插槽不再是程式碼常數」的落地點：市集下載插槽定義 → 寫進這張表 →
  * 綁定頁、契約驗證、就緒判斷全部改查這裡。所以它的規則要釘住：
@@ -210,7 +210,7 @@ describe("附屬頁面（extraLinks）", () => {
     expect(stored?.definition.extraLinks).toEqual(links);
     // 鏡像欄位跟 capabilities_json 一樣要寫（查詢用的冗餘），內容是同一份。
     const row = await store.get<{ extra_links_json: string }>(
-      "SELECT extra_links_json FROM sys_slots WHERE `key` = ?",
+      "SELECT extra_links_json FROM slots WHERE `key` = ?",
       "audit",
     );
     expect(JSON.parse(row!.extra_links_json)).toEqual(links);
@@ -259,7 +259,7 @@ describe("附屬頁面（extraLinks）", () => {
     const store = await memoryStore();
     // 模擬 v9 寫進去的列：definition_json 是舊格式、extra_links_json 是 NULL。
     await store.run(
-      `INSERT INTO sys_slots
+      `INSERT INTO slots
         (\`key\`, resource_id, name, hint, cube_type, is_core, inheritable, place,
          capabilities_json, optional_capabilities_json, extra_href, extra_label,
          sort_order, version, definition_json, installed_at, updated_at)

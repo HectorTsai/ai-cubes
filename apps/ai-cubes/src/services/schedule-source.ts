@@ -25,7 +25,7 @@ import {
   activeScheduleSource,
   configureScheduleSource,
   getInstallation,
-  getSystemBinding,
+  getBinding,
   getSlot,
   listCubeVersions,
   verifySlotCapability,
@@ -46,7 +46,7 @@ function shippedScheduleVersion(deps: Deps): string | null {
 /**
  * 資源庫裡的預設 schedule-cube：優先用「這次程式附帶的版本」，其次才拿已發佈的。
  *
- * 理由跟 audit 一樣：內建 cube 換版時，舊版還留在 `sys_cube_versions` 裡，
+ * 理由跟 audit 一樣：內建 cube 換版時，舊版還留在 `cube_versions` 裡，
  * 只挑第一筆就會永遠停在舊版。
  */
 async function findScheduleVersion(deps: Deps): Promise<CubeVersionRecord | null> {
@@ -120,7 +120,7 @@ function normalizeJobs(result: unknown): ScheduleJob[] {
  * 一次 `activeScheduleSource()`。
  */
 export async function openScheduleSource(deps: Deps): Promise<ScheduleSource | null> {
-  const binding = await getSystemBinding(deps.store, SCHEDULE_SLOT);
+  const binding = await getBinding(deps.store, SCHEDULE_SLOT);
   if (!binding?.installation_id) {
     await closePrevious();
     return null;
@@ -243,7 +243,7 @@ function normalizeJobInfo(value: unknown): ScheduleJobInfo[] {
 export async function scheduleStatus(store: PlatformStore): Promise<ScheduleStatus> {
   const source = activeScheduleSource();
   if (!source) return { enabled: false, driver: null, cube: null, jobs: [] };
-  const binding = await getSystemBinding(store, SCHEDULE_SLOT);
+  const binding = await getBinding(store, SCHEDULE_SLOT);
   const installation = binding?.installation_id
     ? await getInstallation(store, binding.installation_id)
     : null;

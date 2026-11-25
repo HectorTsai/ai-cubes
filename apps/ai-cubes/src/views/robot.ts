@@ -10,7 +10,7 @@
  *
  * **身上八個位子＝八個核心插槽**（`core: true`，不可刪除）。這不是巧合，是規則：
  * 可用肢體用完了就是上限，之後的插槽一律是選配、放下方擴充排（`place: "rack"`）。
- * 哪個插槽畫在哪個位子由**插槽定義**（`sys_slots.place`）決定，這支檔案不認識
+ * 哪個插槽畫在哪個位子由**插槽定義**（`slots.place`）決定，這支檔案不認識
  * 任何插槽的 key —— 加一個核心插槽不必改這裡。
  *
  * SVG 裡每個部位是獨立的 `<g data-slot>`，顏色一律走 CSS 的 `[data-state]`
@@ -423,7 +423,7 @@ export function robotSVG(slots: SlotStatus[], options: RobotViewOptions = {}): s
   const states: RobotState[] = [];
 
   const groups = DRAW_ORDER.map((place) => {
-    // 哪個插槽畫在這個部位，由**插槽定義**決定（`sys_slots.place`）：
+    // 哪個插槽畫在這個部位，由**插槽定義**決定（`slots.place`）：
     // 這支檔案不再認識任何插槽的 key，加一個插槽不必改這裡。
     const status = slots.find((slot) => slot.place === place);
     if (status) {

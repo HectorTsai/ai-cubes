@@ -81,7 +81,7 @@ async function openCubeSink(dir: string): Promise<AuditSink> {
   };
 }
 
-/** 核心插槽的 key（順序只是拿來比對數量，內容來自 `sys_slots`）。 */
+/** 核心插槽的 key（順序只是拿來比對數量，內容來自 `slots`）。 */
 const SLOT_TYPE_KEYS = ["marketplace", "ai", "agent", "policy", "db", "store", "auth", "schedule"];
 
 /** 極簡 OpenAI 相容 mock：回傳固定 SSE 串流。 */
@@ -358,7 +358,7 @@ describe("executeRun 執行路徑 e2e", () => {
     assistantId = seeded.id;
     await setAssistantTools(["workspace_status"]);
 
-    // 稽核已經不寫 sys_audit_logs，而是走 audit 插槽；這裡掛上真的 JSONL cube。
+    // 稽核已經不寫 audit_logs，而是走 audit 插槽；這裡掛上真的 JSONL cube。
     configureAuditSink(await openCubeSink(join(root, "audit")));
 
     apiKey = (
@@ -403,7 +403,7 @@ describe("executeRun 執行路徑 e2e", () => {
       expect(payload.usage.completionTokens).toBe(5);
 
       const run = await store.get<{ status: string; ai_cube: string; agent_cube: string }>(
-        "SELECT status, ai_cube, agent_cube FROM sys_runs WHERE id = ?",
+        "SELECT status, ai_cube, agent_cube FROM runs WHERE id = ?",
         runId,
       );
       expect(run?.status).toBe("completed");

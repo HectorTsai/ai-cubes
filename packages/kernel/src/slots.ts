@@ -1,5 +1,5 @@
 /**
- * 插槽定義的儲存層（`sys_slots`）。
+ * 插槽定義的儲存層（`slots`）。
  *
  * 插槽**不是程式碼裡的常數**。每個插槽的定義（吃哪種 cube type、綁定時必須
  * 提供哪些 API、能不能繼承、畫在機器人哪個部位）都存在資料庫，由市集資源
@@ -115,7 +115,7 @@ export async function listSlots(
   const where = options.core === undefined ? "" : "WHERE is_core = ?";
   const params = options.core === undefined ? [] : [options.core ? 1 : 0];
   const rows = await store.all<SlotRow>(
-    `SELECT * FROM sys_slots ${where} ORDER BY sort_order ASC, \`key\` ASC`,
+    `SELECT * FROM slots ${where} ORDER BY sort_order ASC, \`key\` ASC`,
     ...(params as never[]),
   );
   return rows.map(toInstalled);
@@ -125,7 +125,7 @@ export async function getSlot(
   store: PlatformStore,
   key: string,
 ): Promise<InstalledSlot | null> {
-  const row = await store.get<SlotRow>("SELECT * FROM sys_slots WHERE `key` = ?", key);
+  const row = await store.get<SlotRow>("SELECT * FROM slots WHERE `key` = ?", key);
   return row ? toInstalled(row) : null;
 }
 
@@ -140,13 +140,13 @@ export async function getSlotByCubeType(
   cubeType: string,
 ): Promise<InstalledSlot | null> {
   const row = await store.get<SlotRow>(
-    "SELECT * FROM sys_slots WHERE cube_type = ? ORDER BY sort_order ASC, `key` ASC LIMIT 1",
+    "SELECT * FROM slots WHERE cube_type = ? ORDER BY sort_order ASC, `key` ASC LIMIT 1",
     cubeType,
   );
   return row ? toInstalled(row) : null;
 }
 
-/** 插槽存在嗎；`sys_slots` 還沒安裝任何定義時一律 false。 */
+/** 插槽存在嗎；`slots` 還沒安裝任何定義時一律 false。 */
 export async function hasSlot(store: PlatformStore, key: string): Promise<boolean> {
   return (await getSlot(store, key)) !== null;
 }
@@ -219,7 +219,7 @@ export async function installSlot(
     );
   }
   const byResource = await store.get<SlotRow>(
-    "SELECT * FROM sys_slots WHERE resource_id = ?",
+    "SELECT * FROM slots WHERE resource_id = ?",
     input.resourceId,
   );
   if (byResource && byResource.key !== definition.key) {
@@ -245,7 +245,7 @@ export async function installSlot(
     }
     const now = Date.now();
     await store.run(
-      `UPDATE sys_slots
+      `UPDATE slots
           SET name = ?, hint = ?, cube_type = ?, is_core = ?, inheritable = ?, place = ?,
               capabilities_json = ?, optional_capabilities_json = ?, extra_links_json = ?,
               sort_order = ?, version = ?, definition_json = ?, updated_at = ?
@@ -276,7 +276,7 @@ export async function installSlot(
 
   const now = Date.now();
   await store.run(
-    `INSERT INTO sys_slots
+    `INSERT INTO slots
       (\`key\`, resource_id, name, hint, cube_type, is_core, inheritable, place,
        capabilities_json, optional_capabilities_json, extra_links_json,
        sort_order, version, definition_json, installed_at, updated_at)
@@ -305,14 +305,14 @@ export async function installSlot(
 /**
  * 移除插槽定義。核心插槽永遠拒絕（它們是平台契約）。
  *
- * 呼叫端要先確認沒有殘留綁定 —— 這裡刻意不自動刪 `sys_bindings`：悄悄把管理員
+ * 呼叫端要先確認沒有殘留綁定 —— 這裡刻意不自動刪 `bindings`：悄悄把管理員
  * 的綁定清掉，比留著一條指向不存在插槽的綁定更難追。
  */
 export async function removeSlot(store: PlatformStore, key: string): Promise<InstalledSlot> {
   const slot = await getSlot(store, key);
   if (!slot) throw Errors.notFound(`插槽 ${key} 不存在`);
   if (slot.definition.core) throw Errors.badRequest(`核心插槽 ${key} 不可刪除`);
-  await store.run("DELETE FROM sys_slots WHERE `key` = ?", key);
+  await store.run("DELETE FROM slots WHERE `key` = ?", key);
   return slot;
 }
 

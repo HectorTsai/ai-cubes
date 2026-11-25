@@ -1,6 +1,5 @@
 import {
-  getWorkspaceBinding,
-  isSystemWorkspace,
+  getBinding,
   listSlots,
   resolveSlot,
   usageSummary,
@@ -56,8 +55,8 @@ export const workspaceStatusTool: ToolDefinition = {
     if (include === "all" || include === "slots") {
       // 系統工作區就是平台本身（規劃書 §2）：它的綁定就是「平台的綁定」，
       // 所以只講一層，不要讓模型把管理員自己的插槽講成「還缺 4 個」。
-      const isSystem = await isSystemWorkspace(ctx.store, ctx.workspaceId);
-      const readiness = await workspaceReadiness(ctx.store, ctx.workspaceId);
+      const isSystem = ctx.resolver.isSystem;
+      const readiness = await workspaceReadiness(ctx.store, ctx.resolver);
       if (isSystem) {
         lines.push("這是系統工作區（＝平台本身），下面的插槽就是平台的綁定。");
       }
@@ -68,7 +67,7 @@ export const workspaceStatusTool: ToolDefinition = {
       } else {
         lines.push(`核心插槽（${core.length} 個）：`);
         for (const { definition } of core) {
-          const installation = await resolveSlot(ctx.store, ctx.workspaceId, definition.key);
+          const installation = await resolveSlot(ctx.store, definition.key, ctx.resolver);
           if (!installation) {
             // 開發者沒綁、插槽又不可繼承時，講清楚是「你不能用」而不是「平台沒綁」。
             const inheritable = definition.inheritable === true;
@@ -81,7 +80,7 @@ export const workspaceStatusTool: ToolDefinition = {
           }
           const { cubeId, version, status } = installation.version;
           // 來源講出來，使用者才分得出「自己的」與「繼承系統工作區的」。
-          const own = await getWorkspaceBinding(ctx.store, ctx.workspaceId, definition.key);
+          const own = await getBinding(ctx.store, definition.key);
           const fromSystem =
             !isSystem && !(own?.binding_mode === "bound" && own.installation_id === installation.id);
           lines.push(
@@ -101,7 +100,7 @@ export const workspaceStatusTool: ToolDefinition = {
     }
 
     if (include === "all" || include === "usage") {
-      const usage = await usageSummary(ctx.store, ctx.workspaceId, days);
+      const usage = await usageSummary(ctx.store, days);
       const runs = usage.total_runs ?? 0;
       const average = runs > 0 ? Math.round((usage.total_latency_ms ?? 0) / runs) : 0;
       lines.push(

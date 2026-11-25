@@ -6,7 +6,6 @@ import type {
   RecentRun,
   SkillRecord,
   UsageSummary,
-  WorkspaceUsageRow,
 } from "@aicubes/kernel";
 import type { AuditFilterForm } from "../services/audit-query";
 import { badge, esc, flashBlock, layout, pageHeader, pager, statCard, table } from "./layout";
@@ -367,7 +366,7 @@ export function bindingsPage(input: {
   statuses: SlotStatus[];
   slots: {
     slot: string;
-    /** 插槽中文主名（來自 `sys_slots`，不再由這一頁自己對照）。 */
+    /** 插槽中文主名（來自 `slots`，不再由這一頁自己對照）。 */
     name: string;
     /** 英文副名（`ai-slot`），畫在中文名下面那一行小字。 */
     nameEn: string;
@@ -584,53 +583,10 @@ export function playgroundPage(user: SessionUser, current: { agent: Installation
   });
 }
 
-export function usagePage(
-  user: SessionUser,
-  summary: UsageSummary,
-  runs: RecentRun[],
-  platform?: { summary: UsageSummary; workspaces: WorkspaceUsageRow[] } | null,
-): string {
-  const platformBlock = platform
-    ? `
-      <div class="card mt-6 border border-base-300 bg-base-100">
-        <div class="card-body">
-          <div class="flex items-center justify-between">
-            <h2 class="font-semibold">全平台彙總</h2>
-            ${badge("僅系統管理員可見", "primary")}
-          </div>
-          <p class="text-xs text-base-content/50">近 30 天所有 Workspace 的加總；只含數字統計，不含任何訊息內容。</p>
-          <div class="mt-4 grid gap-4 md:grid-cols-4">
-            ${statCard("請求數", platform.summary.total_runs)}
-            ${statCard("Prompt tokens", platform.summary.total_prompt_tokens)}
-            ${statCard("Completion tokens", platform.summary.total_completion_tokens)}
-            ${statCard(
-              "平均延遲",
-              platform.summary.total_runs
-                ? `${Math.round(platform.summary.total_latency_ms / platform.summary.total_runs)} ms`
-                : "—",
-            )}
-          </div>
-          <div class="mt-5">
-            ${table(
-              ["Workspace", "名稱", "請求數", "Prompt", "Completion", "平均延遲"],
-              platform.workspaces.map(
-                (row) => `<tr>
-                  <td class="font-mono text-xs">${esc(row.workspace_slug ?? row.workspace_id)}</td>
-                  <td>${esc(row.workspace_name ?? "—")}</td>
-                  <td class="text-right">${esc(row.total_runs)}</td>
-                  <td class="text-right">${esc(row.total_prompt_tokens)}</td>
-                  <td class="text-right">${esc(row.total_completion_tokens)}</td>
-                  <td class="text-right">${
-                    row.total_runs ? `${Math.round(row.total_latency_ms / row.total_runs)} ms` : "—"
-                  }</td>
-                </tr>`,
-              ),
-              "全平台還沒有用量紀錄。",
-            )}
-          </div>
-        </div>
-      </div>`
-    : "";
+export function usagePage(user: SessionUser, summary: UsageSummary, runs: RecentRun[]): string {
+  // 跨工作區的彙總要逐一連線到每個工作區的庫（`usageSummaryAll`／`usageByWorkspace`
+  // 已移除），所以這一頁只講**這一個工作區**。全平台的數字跟著總覽頁走。
+  const platformBlock = "";
   const avgLatency = summary.total_runs
     ? `${Math.round(summary.total_latency_ms / summary.total_runs)} ms`
     : "—";
@@ -642,17 +598,14 @@ export function usagePage(
     path: "/app/usage",
     title: "用量",
     summary:
-      "近 30 天的請求與 token 統計（資料來自 System SQLite），下方逐筆列出最近的執行；系統管理員多一段全平台彙總。",
+      "近 30 天的請求與 token 統計（資料來自這個工作區的資料庫），下方逐筆列出最近的執行。",
     facts: [
       `四張數字卡是近 30 天統計：請求數 ${summary.total_runs}、Prompt ${summary.total_prompt_tokens} tokens、Completion ${summary.total_completion_tokens} tokens、平均延遲 ${avgLatency}（沒有任何請求時平均延遲顯示「—」）。`,
       "下方「用量」表格逐筆列最近的執行，欄位是 Run、Model、狀態、Prompt、Completion、延遲、時間；狀態 completed 顯示綠色「完成」、其他橘色並原樣顯示狀態字串；沒有紀錄時顯示「還沒有用量紀錄。」",
-      platform
-        ? `系統管理員會多看到一段「全平台彙總」（右上藍色徽章「僅系統管理員可見」）：四張同樣的數字卡，加上每個 Workspace 一列（slug、名稱、請求數、Prompt、Completion、平均延遲）。這一輪全平台 ${platform.summary.total_runs} 次請求、${platform.workspaces.length} 個 Workspace 有紀錄。`
-        : "這一頁是開發者視角，所以沒有「全平台彙總」那一段（只有系統管理員看得到）。",
-      "全平台彙總只含數字統計，不含任何訊息內容；卡片說明也寫著「近 30 天所有 Workspace 的加總」。",
+      "這一頁只有這一個工作區的數字：全平台彙總要逐一連線到每個工作區的庫，改成在總覽頁呈現。",
       "這一頁唯讀：沒有任何按鈕能修改數字，也沒有日期範圍、匯出或搜尋。",
       `表格沒有篩選與分頁，只列最近的執行（這一輪 ${runs.length} 列）；更細的稽核紀錄在 /app/audit。`,
-      "用量不分角色：管理員與開發者共用同一頁，差別只在管理員多那段全平台彙總。",
+      "用量不分角色：管理員與開發者共用同一頁，看到的都是自己工作區的數字。",
     ],
   };
   return layout({
@@ -661,12 +614,7 @@ export function usagePage(
     active: "/app/usage",
     pageModel,
     content: `
-      ${pageHeader(
-        "用量",
-        platform
-          ? "近 30 天統計，資料來自 System SQLite。上方是本工作區，下方是全平台彙總。"
-          : "近 30 天統計，資料來自 System SQLite。",
-      )}
+      ${pageHeader("用量", "近 30 天統計，資料來自這個工作區的資料庫。")}
       <div class="grid gap-4 md:grid-cols-4">
         ${statCard("請求數", summary.total_runs)}
         ${statCard("Prompt tokens", summary.total_prompt_tokens)}

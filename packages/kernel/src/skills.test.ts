@@ -60,7 +60,7 @@ describe("installSkill", () => {
     await installSkill(store, first, SOURCE("1.0.0", hashSkillContent(first)));
     const created = await getSkillBySlug(store, "tone-formal");
     // 管理員刻意停用（市集 payload 一律是 enabled: true）。
-    await store.run("UPDATE sys_skills SET enabled = 0 WHERE id = ?", created!.id);
+    await store.run("UPDATE skills SET enabled = 0 WHERE id = ?", created!.id);
 
     const next = input({ content: "回覆時使用正式語氣，並先給結論。" });
     const installed = await installSkill(store, next, SOURCE("1.1.0", hashSkillContent(next)));

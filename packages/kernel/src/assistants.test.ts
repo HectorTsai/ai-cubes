@@ -337,14 +337,14 @@ describe("assistants：對話歷史政策", () => {
   test("舊資料列（migration 之前、沒有 history_json）讀成 none", async () => {
     const store = await openStore(":memory:");
     const created = await createAssistant(store, input(), "usr_admin");
-    await store.run("UPDATE sys_assistants SET history_json = NULL WHERE id = ?", created.id);
+    await store.run("UPDATE assistants SET history_json = NULL WHERE id = ?", created.id);
     expect((await getAssistantBySlug(store, "order-helper"))?.history).toEqual({
       mode: "none",
       maxMessages: 20,
       scope: "page",
     });
     // 壞掉的 JSON 也一樣退化，不要讓一個爛欄位把面板弄壞。
-    await store.run("UPDATE sys_assistants SET history_json = 'not-json' WHERE id = ?", created.id);
+    await store.run("UPDATE assistants SET history_json = 'not-json' WHERE id = ?", created.id);
     expect((await getAssistantBySlug(store, "order-helper"))?.history).toEqual({
       mode: "none",
       maxMessages: 20,
@@ -375,14 +375,14 @@ describe("assistants：對話歷史政策", () => {
 
     // 舊資料列：只有 mode 與 maxMessages，沒有 scope。
     await store.run(
-      `UPDATE sys_assistants SET history_json = '{"mode":"browser","maxMessages":20}' WHERE id = ?`,
+      `UPDATE assistants SET history_json = '{"mode":"browser","maxMessages":20}' WHERE id = ?`,
       global.id,
     );
     expect((await getAssistantBySlug(store, "order-helper"))?.history.scope).toBe("page");
 
     // 亂填的 scope 不接受，也不該讓整份歷史設定壞掉。
     await store.run(
-      `UPDATE sys_assistants SET history_json = '{"mode":"browser","maxMessages":20,"scope":"everything"}' WHERE id = ?`,
+      `UPDATE assistants SET history_json = '{"mode":"browser","maxMessages":20,"scope":"everything"}' WHERE id = ?`,
       global.id,
     );
     const repaired = (await getAssistantBySlug(store, "order-helper"))?.history;
@@ -505,7 +505,7 @@ describe("平台工具白名單（toolNames）", () => {
     const store = await openStore(":memory:");
     const created = await createAssistant(store, input({ toolNames: ["workspace_status"] }), null);
     // 模擬 migration 之後的舊資料列：欄位存在但沒寫過值。
-    await store.run("UPDATE sys_assistants SET tool_names = NULL WHERE id = ?", created.id);
+    await store.run("UPDATE assistants SET tool_names = NULL WHERE id = ?", created.id);
     expect((await getAssistantBySlug(store, "order-helper"))?.toolNames).toEqual([]);
     await store.close();
   });

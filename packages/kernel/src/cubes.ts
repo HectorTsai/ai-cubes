@@ -13,7 +13,6 @@ import type {
 import type { PlatformStore } from "./platform-store";
 import { buildAssistantSystemPrompt } from "./assistants";
 import { isSlotInheritable } from "./slots";
-import { getSystemWorkspace, isSystemWorkspace } from "./auth";
 import type { AssistantRecord } from "./assistants";
 import { listEnabledSkills } from "./skills";
 import type { SkillRecord } from "./skills";
@@ -35,7 +34,6 @@ export interface VersionRow {
 
 export interface InstallationRow {
   id: string;
-  workspace_id: string | null;
   cube_version_id: string;
   config_json: string;
   status: InstallationStatus;
@@ -44,17 +42,15 @@ export interface InstallationRow {
   created_at: number;
 }
 
+/**
+ * 八個插槽的綁定。**沒有 `workspace_id`**：這個 store 就是那一個工作區。
+ *
+ * `developer_access` 只有系統工作區那一列有意義（見 `resolveSlot()`）。
+ */
 export interface BindingRow {
-  id: string;
-  scope: "platform" | "workspace";
-  scope_key: string;
-  workspace_id: string | null;
   slot: string;
   installation_id: string | null;
   binding_mode: BindingMode;
-  /** 舊欄位：只留給相容（migration 12 之後由 `developer_access` 取代）。 */
-  allow_inherit: number;
-  /** 開發者政策，只有系統工作區的綁定有意義。 */
   developer_access: DeveloperAccess;
   priority: number;
   created_at: number;
@@ -62,7 +58,6 @@ export interface BindingRow {
 
 export interface InstallationView {
   id: string;
-  workspaceId: string | null;
   cubeVersionId: string;
   config: Record<string, unknown>;
   status: InstallationRow["status"];
@@ -102,7 +97,7 @@ export async function listCubeVersions(
     params.push(filter.status);
   }
   const rows = await store.all<VersionRow>(
-    `SELECT * FROM sys_cube_versions ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
+    `SELECT * FROM cube_versions ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
      ORDER BY created_at DESC`,
     ...(params as never[]),
   );
@@ -113,7 +108,7 @@ export async function getCubeVersion(
   store: PlatformStore,
   id: string,
 ): Promise<CubeVersionRecord | null> {
-  const row = await store.get<VersionRow>("SELECT * FROM sys_cube_versions WHERE id = ?", id);
+  const row = await store.get<VersionRow>("SELECT * FROM cube_versions WHERE id = ?", id);
   return row ? mapVersion(row) : null;
 }
 
@@ -123,7 +118,7 @@ export async function getCubeVersionByRef(
   version: string,
 ): Promise<CubeVersionRecord | null> {
   const row = await store.get<VersionRow>(
-    "SELECT * FROM sys_cube_versions WHERE cube_id = ? AND version = ?",
+    "SELECT * FROM cube_versions WHERE cube_id = ? AND version = ?",
     cubeId,
     version,
   );
@@ -133,7 +128,6 @@ export async function getCubeVersionByRef(
 export async function createInstallation(
   store: PlatformStore,
   input: {
-    workspaceId: string | null;
     versionId: string;
     config?: Record<string, unknown>;
     isolationLevel?: "worker" | "subprocess" | "container";
@@ -142,11 +136,10 @@ export async function createInstallation(
 ): Promise<InstallationRow> {
   const id = `inst_${Math.random().toString(36).slice(2, 12)}`;
   await store.run(
-    `INSERT INTO sys_cube_installations
-      (id, workspace_id, cube_version_id, config_json, status, isolation_level, verified_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
+    `INSERT INTO cube_installations
+      (id, cube_version_id, config_json, status, isolation_level, verified_at, created_at)
+     VALUES (?, ?, ?, ?, ?, NULL, ?)`,
     id,
-    input.workspaceId,
     input.versionId,
     JSON.stringify(input.config ?? {}),
     input.status ?? "unverified",
@@ -154,7 +147,7 @@ export async function createInstallation(
     Date.now(),
   );
   return (await store.get<InstallationRow>(
-    "SELECT * FROM sys_cube_installations WHERE id = ?",
+    "SELECT * FROM cube_installations WHERE id = ?",
     id,
   ))!;
 }
@@ -162,7 +155,7 @@ export async function createInstallation(
 /** 綁定即驗證：契約驗證通過後才把 installation 轉為 active。 */
 export async function markInstallationVerified(store: PlatformStore, id: string): Promise<void> {
   await store.run(
-    "UPDATE sys_cube_installations SET status = 'active', verified_at = ? WHERE id = ?",
+    "UPDATE cube_installations SET status = 'active', verified_at = ? WHERE id = ?",
     Date.now(),
     id,
   );
@@ -173,13 +166,13 @@ export async function setInstallationStatus(
   id: string,
   status: InstallationStatus,
 ): Promise<void> {
-  await store.run("UPDATE sys_cube_installations SET status = ? WHERE id = ?", status, id);
+  await store.run("UPDATE cube_installations SET status = ? WHERE id = ?", status, id);
 }
 
 /**
  * 就地把一個 installation 換到同一個 Cube 的另一個版本（市集「更新」用）。
  *
- * 為什麼不新建 installation 再改綁：`config_json` 與 `sys_secrets` 都掛在
+ * 為什麼不新建 installation 再改綁：`config_json` 與 `secrets` 都掛在
  * installation 上，新建一筆等於把管理員填過的設定與金鑰留在舊的 installation，
  * 新的一筆從預設值開始 —— 那就不是「更新」，是把設定重置。
  *
@@ -192,7 +185,7 @@ export async function setInstallationVersion(
   versionId: string,
 ): Promise<void> {
   await store.run(
-    `UPDATE sys_cube_installations
+    `UPDATE cube_installations
         SET cube_version_id = ?, status = 'unverified', verified_at = NULL
       WHERE id = ?`,
     versionId,
@@ -205,7 +198,7 @@ export async function getInstallation(
   id: string,
 ): Promise<InstallationView | null> {
   const row = await store.get<InstallationRow>(
-    "SELECT * FROM sys_cube_installations WHERE id = ?",
+    "SELECT * FROM cube_installations WHERE id = ?",
     id,
   );
   if (!row) return null;
@@ -213,7 +206,6 @@ export async function getInstallation(
   if (!version) return null;
   return {
     id: row.id,
-    workspaceId: row.workspace_id,
     cubeVersionId: row.cube_version_id,
     config: JSON.parse(row.config_json) as Record<string, unknown>,
     status: row.status,
@@ -222,28 +214,38 @@ export async function getInstallation(
   };
 }
 
-export async function listInstallations(
-  store: PlatformStore,
-  workspaceId: string,
-): Promise<InstallationView[]> {
+/** 這一個工作區裝了哪些 Cube。 */
+export async function listInstallations(store: PlatformStore): Promise<InstallationView[]> {
   const rows = await store.all<InstallationRow>(
-    "SELECT * FROM sys_cube_installations WHERE workspace_id = ? ORDER BY created_at DESC",
-    workspaceId,
+    "SELECT * FROM cube_installations ORDER BY created_at DESC",
   );
   const views = await Promise.all(rows.map((row) => getInstallation(store, row.id)));
   return views.filter(Boolean) as InstallationView[];
 }
 
+export async function getBinding(store: PlatformStore, slot: string): Promise<BindingRow | null> {
+  return store.get<BindingRow>("SELECT * FROM bindings WHERE slot = ?", slot);
+}
+
+export async function listBindings(store: PlatformStore): Promise<BindingRow[]> {
+  return store.all<BindingRow>("SELECT * FROM bindings ORDER BY slot");
+}
+
+/**
+ * 寫一條綁定（UPSERT 手寫成 UPDATE + INSERT —— `ON CONFLICT` 是方言）。
+ *
+ * `system` 由呼叫端說明「這個 store 是不是系統工作區的那一個」，因為那是
+ * **系統庫**才知道的事（`workspaces.kind`），工作區庫自己看不出來。
+ */
 export async function setBinding(
   store: PlatformStore,
   input: {
-    workspaceId: string;
     slot: string;
     installationId?: string | null;
     bindingMode?: BindingMode;
-    /** 開發者政策；只有系統工作區的綁定可以帶（非 `off` 一律拒絕）。 */
     developerAccess?: DeveloperAccess;
   },
+  options: { system: boolean },
 ): Promise<BindingRow> {
   const bindingMode: BindingMode = input.bindingMode ?? "bound";
   const developerAccess: DeveloperAccess = input.developerAccess ?? "off";
@@ -255,187 +257,188 @@ export async function setBinding(
     throw Errors.badRequest("只有 bindingMode = bound 才能指定 installationId");
   }
 
-  const inheritable = await isSlotInheritable(store, input.slot);
-  if (await isSystemWorkspace(store, input.workspaceId)) {
-    // 可不可以開放給開發者由插槽定義決定（`sys_slots.inheritable`）。查不到
+  if (options.system) {
+    // 可不可以開放給開發者由插槽定義決定（`slots.inheritable`）。查不到
     // 定義的插槽一律不行 —— 繼承是特許，`db`／`store`／`auth` 這類開發者
     // 必須自備的插槽永遠不開放（規劃書 §4.1）。
-    if (developerAccess !== "off" && !inheritable) {
+    if (developerAccess !== "off" && !(await isSlotInheritable(store, input.slot))) {
       throw Errors.badRequest(`${input.slot} 插槽不可開放給開發者工作區`);
     }
-  } else {
-    if (developerAccess !== "off") {
-      throw Errors.badRequest("開發者政策只能設定在系統工作區的綁定上");
-    }
-    // 系統指定「只能用這一個」時，開發者不得自綁。`resolveSlot()` 也會忽略
-    // 那條列，這裡先擋住，才不會留下兩條互相矛盾的綁定。
-    const systemBinding = await getSystemBinding(store, input.slot);
-    if (systemBinding?.developer_access === "only") {
-      throw Errors.badRequest("此插槽由系統指定，開發者不可自行綁定");
-    }
+  } else if (developerAccess !== "off") {
+    throw Errors.badRequest("開發者政策只能設定在系統工作區的綁定上");
   }
 
-  // 綁定只有一種：屬於某個工作區。系統工作區（＝平台）不是特例，它就是
-  // 第一個工作區，所以 `scope_key` 一律是 `workspace:<id>`。
-  const scopeKey = `workspace:${input.workspaceId}`;
-  // UPDATE + INSERT 兩步，而不是 `ON CONFLICT … DO UPDATE`：後者是 SQLite／
-  // PostgreSQL 語法，MariaDB 要寫成 `ON DUPLICATE KEY UPDATE`，不值得為它長方言分支。
-  const existing = await store.get<BindingRow>(
-    "SELECT * FROM sys_bindings WHERE scope_key = ? AND slot = ?",
-    scopeKey,
-    input.slot,
-  );
+  const existing = await getBinding(store, input.slot);
   if (existing) {
     await store.run(
-      `UPDATE sys_bindings
-          SET workspace_id = ?, installation_id = ?, binding_mode = ?,
-              allow_inherit = ?, developer_access = ?
-        WHERE id = ?`,
-      input.workspaceId,
+      `UPDATE bindings
+          SET installation_id = ?, binding_mode = ?, developer_access = ?
+        WHERE slot = ?`,
       input.installationId ?? null,
       bindingMode,
-      developerAccess === "fallback" ? 1 : 0,
       developerAccess,
-      existing.id,
+      input.slot,
     );
   } else {
     await store.run(
-      `INSERT INTO sys_bindings
-        (id, scope, scope_key, workspace_id, slot, installation_id, binding_mode,
-         allow_inherit, developer_access, priority, created_at)
-       VALUES (?, 'workspace', ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-      `bnd_${Math.random().toString(36).slice(2, 12)}`,
-      scopeKey,
-      input.workspaceId,
+      `INSERT INTO bindings
+        (slot, installation_id, binding_mode, developer_access, priority, created_at)
+       VALUES (?, ?, ?, ?, 0, ?)`,
       input.slot,
       input.installationId ?? null,
       bindingMode,
-      developerAccess === "fallback" ? 1 : 0,
       developerAccess,
       Date.now(),
     );
   }
-  return (await store.get<BindingRow>(
-    "SELECT * FROM sys_bindings WHERE scope_key = ? AND slot = ?",
-    scopeKey,
-    input.slot,
-  ))!;
+  return (await getBinding(store, input.slot))!;
 }
 
 /**
- * 系統工作區（＝平台本身）對某個插槽的綁定。
+ * 刪掉一條綁定。
  *
- * 單一查詢就從 `sys_users.role = 'system_admin'` 走下來，呼叫端不必先拿
- * 工作區 id —— 這個函式在解析路徑上每個插槽都會被問一次。
+ * 與「寫 `binding_mode = 'none'`」不同：刪掉＝恢復繼承（往上找系統工作區），
+ * `none` ＝我明確不要，連繼承都不找（見 `docs/規格草案-工作區資料庫.md` §4.1）。
  */
-export async function getSystemBinding(
-  store: PlatformStore,
-  slot: string,
-): Promise<BindingRow | null> {
-  return store.get<BindingRow>(
-    `SELECT b.* FROM sys_bindings b
-       JOIN sys_workspaces w ON w.id = b.workspace_id
-       JOIN sys_users u ON u.id = w.owner_id
-      WHERE u.role = 'system_admin' AND b.slot = ?
-      ORDER BY b.created_at
-      LIMIT 1`,
-    slot,
-  );
-}
-
-/** 寫系統綁定：呼叫端不必自己找系統工作區。 */
-export async function setSystemBinding(
-  store: PlatformStore,
-  input: {
-    slot: string;
-    installationId?: string | null;
-    bindingMode?: BindingMode;
-    developerAccess?: DeveloperAccess;
-  },
-): Promise<BindingRow> {
-  const system = await getSystemWorkspace(store);
-  if (!system) throw Errors.badRequest("尚未建立系統工作區");
-  return setBinding(store, { ...input, workspaceId: system.id });
-}
-
-/** 刪掉系統工作區對某個插槽的綁定（「解除綁定」用的）。 */
-export async function deleteSystemBinding(store: PlatformStore, slot: string): Promise<void> {
-  const system = await getSystemWorkspace(store);
-  if (!system) return;
-  await store.run(
-    "DELETE FROM sys_bindings WHERE scope_key = ? AND slot = ?",
-    `workspace:${system.id}`,
-    slot,
-  );
-}
-
-/** 系統工作區（＝平台）的安裝實例。 */
-export async function listSystemInstallations(
-  store: PlatformStore,
-): Promise<InstallationView[]> {
-  const system = await getSystemWorkspace(store);
-  return system ? listInstallations(store, system.id) : [];
-}
-
-export function getWorkspaceBinding(
-  store: PlatformStore,
-  workspaceId: string,
-  slot: string,
-): Promise<BindingRow | null> {
-  return store.get<BindingRow>(
-    "SELECT * FROM sys_bindings WHERE scope_key = ? AND slot = ?",
-    `workspace:${workspaceId}`,
-    slot,
-  );
+export async function deleteBinding(store: PlatformStore, slot: string): Promise<void> {
+  await store.run("DELETE FROM bindings WHERE slot = ?", slot);
 }
 
 /**
- * 解析順序（平台規劃書 §4.5）：
- * 0. 系統綁定 `developer_access = 'only'`（開發者只能用系統那一顆，不能自綁）
- * 1. 自己的綁定 bound → 使用（安裝必須屬於自己）
- * 2. 自己的綁定 none → 拒絕
- * 3. 插槽 inheritable = false → 拒絕（db／store／auth／schedule 永不繼承）
- * 4. 系統綁定 `developer_access = 'fallback'` → 用系統安裝
+ * 解析一個插槽該用哪一顆（平台規劃書 §4.5；跨庫版本見
+ * `docs/規格草案-工作區資料庫.md` §4.1）。
  *
- * 系統工作區（＝平台本身）不需要特例：它自己的綁定就是「系統綁定」，第 1 步
- * 就命中；它的「上層」就是它自己，第 4 步不會多給東西。
+ * - `source = "own"`：本地綁定（開發者自己綁的／系統工作區自己的）
+ * - `source = "inherited"`：系統工作區那一顆（`fallback` 或 `only`）
+ * - `source = "blocked"`：本地寫了 `none`，明確拒絕
+ * - `source = "none"`：什麼都沒有
  */
-export async function resolveSlot(
+export interface SlotResolution {
+  installation: InstallationView | null;
+  source: "own" | "inherited" | "blocked" | "none";
+  /** 系統綁定上的政策（`isSystem` 時＝自己那一條）。`null` ＝系統沒綁這個插槽。 */
+  systemBinding: BindingRow | null;
+  inheritable: boolean;
+}
+
+export async function resolveSlotDetail(
   store: PlatformStore,
-  workspaceId: string,
   slot: string,
-): Promise<InstallationView | null> {
+  resolver: SlotResolver,
+): Promise<SlotResolution> {
   const inheritable = await isSlotInheritable(store, slot);
-  const systemBinding = await getSystemBinding(store, slot);
+  if (slot === "db") {
+    // 特例：`db` 的答案在系統庫（`workspaces.db_pointer`），不在這個庫裡。
+    return {
+      installation: resolver.db,
+      source: resolver.db ? "own" : "none",
+      systemBinding: null,
+      inheritable: false,
+    };
+  }
+  const systemBinding = resolver.isSystem
+    ? await getBinding(store, slot)
+    : await getBinding(resolver.systemStore, slot);
 
+  // 0. 系統指定「只能用我這一顆」：開發者連自綁都不准，直接用系統的。
   if (
+    !resolver.isSystem &&
+    inheritable &&
     systemBinding?.developer_access === "only" &&
     systemBinding.binding_mode === "bound" &&
-    systemBinding.installation_id &&
-    inheritable &&
-    !(await isSystemWorkspace(store, workspaceId))
+    systemBinding.installation_id
   ) {
-    return getInstallation(store, systemBinding.installation_id);
+    return {
+      installation: await getInstallation(resolver.systemStore, systemBinding.installation_id),
+      source: "inherited",
+      systemBinding,
+      inheritable,
+    };
   }
 
-  const workspace = await getWorkspaceBinding(store, workspaceId, slot);
-  if (workspace) {
-    if (workspace.binding_mode === "none") return null;
-    if (workspace.binding_mode === "bound") {
-      if (!workspace.installation_id) return null;
-      const installation = await getInstallation(store, workspace.installation_id);
-      if (!installation || installation.workspaceId !== workspaceId) return null;
-      return installation;
+  // 1. 本地這一條。
+  const own = resolver.isSystem ? systemBinding : await getBinding(store, slot);
+  if (own) {
+    if (own.binding_mode === "none") {
+      return { installation: null, source: "blocked", systemBinding, inheritable };
+    }
+    if (own.installation_id) {
+      return {
+        installation: await getInstallation(store, own.installation_id),
+        source: "own",
+        systemBinding,
+        inheritable,
+      };
     }
   }
 
-  // 不可繼承的插槽直接斷在這裡（包含「插槽定義不存在」的特例）。
-  if (!inheritable) return null;
+  // 2. 不可繼承的插槽到此為止（含「插槽定義不存在」）。
+  if (resolver.isSystem || !inheritable) {
+    return { installation: null, source: "none", systemBinding, inheritable };
+  }
 
-  if (!systemBinding || systemBinding.binding_mode !== "bound") return null;
-  if (systemBinding.developer_access !== "fallback") return null;
-  if (!systemBinding.installation_id) return null;
-  return getInstallation(store, systemBinding.installation_id);
+  // 3. `fallback` 才繼承；`off` 不外借（對方得自己綁）。
+  if (
+    !systemBinding ||
+    systemBinding.binding_mode !== "bound" ||
+    systemBinding.developer_access !== "fallback" ||
+    !systemBinding.installation_id
+  ) {
+    return { installation: null, source: "none", systemBinding, inheritable };
+  }
+  return {
+    installation: await getInstallation(resolver.systemStore, systemBinding.installation_id),
+    source: "inherited",
+    systemBinding,
+    inheritable,
+  };
+}
+
+/**
+ * 系統工作區（＝平台）與「現在這個工作區」的關係。
+ *
+ * 這三件事只有**系統庫**答得出來，所以由應用層算好再傳進來：
+ * 工作區庫裡沒有 `workspaces` 這張表，它也不該有。
+ */
+export interface SlotResolver {
+  /** 這個 store 就是系統工作區（＝平台本身）的那一個。 */
+  isSystem: boolean;
+  /** 系統工作區的 store（`isSystem` 時等於自己）。繼承要跨庫讀它。 */
+  systemStore: PlatformStore;
+  /**
+   * `db` 插槽的安裝。
+   *
+   * **這一條永遠不在工作區庫裡**：`bindings` 指著的安裝要先開那個庫才讀得到，
+   * 而「去哪個庫」正是 `db` 插槽要回答的問題（循環）。所以 `db` 的綁定就是
+   * 系統庫的 `workspaces.db_pointer`，由應用層翻成一個 `InstallationView` 傳進來
+   * （`docs/規格草案-工作區資料庫.md` §3）。
+   */
+  db: InstallationView | null;
+}
+
+export async function resolveSlot(
+  store: PlatformStore,
+  slot: string,
+  resolver: SlotResolver,
+): Promise<InstallationView | null> {
+  return (await resolveSlotDetail(store, slot, resolver)).installation;
+}
+
+/**
+ * 綁定前的政策關卡：系統工作區指定 `only` 的插槽，開發者不得自綁。
+ *
+ * 錯誤碼刻意與「能力不符」分開：這是規則，不是這顆 Cube 的問題。
+ */
+export async function assertCanBind(
+  store: PlatformStore,
+  slot: string,
+  resolver: SlotResolver,
+): Promise<void> {
+  if (resolver.isSystem) return;
+  const systemBinding = await getBinding(resolver.systemStore, slot);
+  if (systemBinding?.developer_access === "only" && (await isSlotInheritable(store, slot))) {
+    throw Errors.badRequest(`${slot} 插槽由系統指定，開發者不可自行綁定`);
+  }
 }
 
 /** 一個安裝實例身上的金鑰（`key`＋已加密的值）。 */
@@ -456,7 +459,7 @@ export async function listInstallationSecrets(
   installationId: string,
 ): Promise<InstallationSecret[]> {
   const rows = await store.all<{ key: string; value_enc: string }>(
-    "SELECT `key`, value_enc FROM sys_secrets WHERE owner_type = 'installation' AND owner_id = ? ORDER BY created_at",
+    "SELECT `key`, value_enc FROM secrets WHERE owner_type = 'installation' AND owner_id = ? ORDER BY created_at",
     installationId,
   );
   return rows.map((row) => ({ key: row.key, valueEnc: row.value_enc }));
@@ -468,7 +471,7 @@ export async function getInstallationSecret(
   key: string,
 ): Promise<{ id: string; valueEnc: string } | null> {
   const row = await store.get<{ id: string; value_enc: string }>(
-    "SELECT id, value_enc FROM sys_secrets WHERE owner_type = 'installation' AND owner_id = ? AND `key` = ?",
+    "SELECT id, value_enc FROM secrets WHERE owner_type = 'installation' AND owner_id = ? AND `key` = ?",
     installationId,
     key,
   );
@@ -484,7 +487,7 @@ export async function upsertInstallationSecret(
   const existing = await getInstallationSecret(store, installationId, key);
   if (existing) {
     await store.run(
-      "UPDATE sys_secrets SET value_enc = ?, updated_at = ? WHERE id = ?",
+      "UPDATE secrets SET value_enc = ?, updated_at = ? WHERE id = ?",
       valueEnc,
       Date.now(),
       existing.id,
@@ -492,7 +495,7 @@ export async function upsertInstallationSecret(
     return;
   }
   await store.run(
-    `INSERT INTO sys_secrets (id, owner_type, owner_id, \`key\`, value_enc, created_at, updated_at)
+    `INSERT INTO secrets (id, owner_type, owner_id, \`key\`, value_enc, created_at, updated_at)
      VALUES (?, 'installation', ?, ?, ?, ?, ?)`,
     `sec_${Math.random().toString(36).slice(2, 12)}`,
     installationId,
@@ -559,6 +562,7 @@ function selectTools(
 export async function resolveExecutionPlan(
   store: PlatformStore,
   workspaceId: string,
+  resolver: SlotResolver,
   runId: string,
   policyDecision: "allow" | "rewrite" | "deny" = "allow",
   skillSlug?: string,
@@ -573,9 +577,9 @@ export async function resolveExecutionPlan(
    */
   tools: ToolSpec[] = [],
 ): Promise<ExecutionPlan> {
-  const agent = await resolveSlot(store, workspaceId, "agent");
-  const ai = await resolveSlot(store, workspaceId, "ai");
-  const policy = await resolveSlot(store, workspaceId, "policy");
+  const agent = await resolveSlot(store, "agent", resolver);
+  const ai = await resolveSlot(store, "ai", resolver);
+  const policy = await resolveSlot(store, "policy", resolver);
   if (!agent) throw Errors.cubeUnavailable("agent 插槽未綁定");
   if (!ai) throw Errors.cubeUnavailable("ai 插槽未綁定");
   if (!policy) throw Errors.cubeUnavailable("policy 插槽未綁定");

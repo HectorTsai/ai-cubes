@@ -27,7 +27,7 @@ const USER: SessionUser = {
 /**
  * 插槽定義（測試替身）。
  *
- * 正式流程裡它來自 `sys_slots`（市集安裝的），但 `adminSlotPage` 是純字串函式、
+ * 正式流程裡它來自 `slots`（市集安裝的），但 `adminSlotPage` 是純字串函式、
  * 只吃傳進來的 `def` —— 所以這裡直接寫出「已安裝的樣子」，不必開資料庫。
  */
 function slotDefinition(key: string): SlotDefinition {
@@ -60,7 +60,7 @@ function slotDefinition(key: string): SlotDefinition {
   };
 }
 
-/** 插槽 key → 名字；正式流程由路由查 `sys_slots` 後傳入。 */
+/** 插槽 key → 名字；正式流程由路由查 `slots` 後傳入。 */
 const SLOT_LABELS: Record<string, string> = {
   db: "資料庫插槽",
   audit: "稽核插槽",

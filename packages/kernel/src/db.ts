@@ -1,8 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { MIGRATIONS } from "./migrations";
-import { ensureSystemSchema } from "./schema";
+import { ensureSystemSchema, ensureWorkspaceSchema } from "./schema";
 import type { PlatformStore, SqlParam } from "./platform-store";
 import { SerialQueue, SqlError } from "./platform-store";
 
@@ -111,9 +110,25 @@ export class SqliteStore implements PlatformStore {
   }
 }
 
+/**
+ * 開一個「同一個檔裡有兩個角色的表」的 store —— **只給測試與示範**。
+ *
+ * 產品路徑沒有這種東西：系統庫走 `openSystemStore()`，工作區庫走 `storeFor()`，
+ * 兩者永遠是兩個連線、兩個檔案（`docs/規格草案-工作區資料庫.md` §2）。
+ * 但測試要驗的行為大半是「業務表怎麼寫」，一條 `:memory:` 兩套表最省事，
+ * 所以這裡刻意留一個方便入口，並在名字上就寫清楚它不是產品路徑。
+ */
 export async function openStore(path: string): Promise<PlatformStore> {
   const store = openRawStore(path);
-  await runMigrations(store);
+  await ensureSystemSchema(store);
+  await ensureWorkspaceSchema(store);
+  return store;
+}
+
+/** 開一個**工作區庫**（13 張表）。產品路徑由 `storeFor()` 呼叫，測試可以直接用。 */
+export async function openWorkspaceStore(path: string): Promise<PlatformStore> {
+  const store = openRawStore(path);
+  await ensureWorkspaceSchema(store);
   return store;
 }
 
@@ -140,67 +155,12 @@ export function openRawStore(path: string): PlatformStore {
   return new SqliteStore(db);
 }
 
-const SCHEMA_VERSION_KEY = "schema_version";
-
-/**
- * 版本記在 `sys_meta` 而不是 `PRAGMA user_version`。
- *
- * `PRAGMA` 只有 SQLite 認得，平台一旦可以改綁遠端資料庫就必須換成一般資料表。
- * 既有的 sqlite 檔仍以 `user_version` 記錄，所以第一次升級時要把它搬進
- * `sys_meta`，否則會重跑 v1〜v3 的 `ALTER TABLE` 而炸掉。
- */
-async function readVersion(store: PlatformStore): Promise<number> {
-  const row = await store.get<{ value: string }>(
-    "SELECT `value` FROM sys_meta WHERE `key` = ?",
-    SCHEMA_VERSION_KEY,
-  );
-  if (row) return Number(row.value) || 0;
-  if (store.driver !== "sqlite") return 0;
-  const legacy = await store.get<{ user_version: number }>("PRAGMA user_version");
-  return Number(legacy?.user_version ?? 0) || 0;
-}
-
-async function writeVersion(store: PlatformStore, version: number): Promise<void> {
-  // 刻意用 DELETE + INSERT，不用 `ON CONFLICT`：那是 SQLite／PostgreSQL 語法，
-  // MariaDB 要寫成 `ON DUPLICATE KEY UPDATE`。這一行不值得為它長出方言分支。
-  await store.run("DELETE FROM sys_meta WHERE `key` = ?", SCHEMA_VERSION_KEY);
-  await store.run("INSERT INTO sys_meta (`key`, `value`) VALUES (?, ?)", SCHEMA_VERSION_KEY, String(version));
-}
-
-export async function runMigrations(store: PlatformStore): Promise<void> {
-  await store.exec(`
-    CREATE TABLE IF NOT EXISTS sys_meta (
-      \`key\` VARCHAR(128) PRIMARY KEY,
-      \`value\` TEXT NOT NULL
-    );
-  `);
-  const tracked = await store.get<{ value: string }>(
-    "SELECT `value` FROM sys_meta WHERE `key` = ?",
-    SCHEMA_VERSION_KEY,
-  );
-  const current = await readVersion(store);
-  if (current >= MIGRATIONS.length) {
-    // 舊的 sqlite 檔只有 `PRAGMA user_version`，`sys_meta` 是空的。一定要在這裡
-    // 補寫一次，否則換庫時新資料庫會被當成 version 0 而重跑 v1〜v3 的
-    // `ALTER TABLE` —— 那會直接炸掉。
-    if (!tracked) await writeVersion(store, current);
-    return;
-  }
-  for (let i = current; i < MIGRATIONS.length; i += 1) {
-    const step = MIGRATIONS[i];
-    // 字串＝一段 SQL；函式＝需要讀資料才能決定的回填（見 `MigrationStep`）。
-    if (typeof step === "string") await store.exec(step);
-    else await step(store);
-    await writeVersion(store, i + 1);
-  }
-}
-
 const stores = new Map<string, PlatformStore>();
 
 export async function getStore(path: string): Promise<PlatformStore> {
   const existing = stores.get(path);
   if (existing) return existing;
-  const store = await openStore(path);
+  const store = await openWorkspaceStore(path);
   stores.set(path, store);
   return store;
 }

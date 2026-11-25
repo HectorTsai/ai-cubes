@@ -1,7 +1,6 @@
 import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import {
-  createWorkspace,
   deleteSession,
   getSessionUser,
   isBootstrapComplete,
@@ -12,7 +11,13 @@ import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { clearSessionCookie, setSessionCookie, SESSION_COOKIE } from "../middleware/session";
 import { loadPlatformSettings } from "../services/platform-settings";
-import { authIssueToken, authRegister, loadAuthCube, platformLogin } from "../services/platform-auth";
+import {
+  authIssueToken,
+  authRegister,
+  loadAuthCube,
+  platformLogin,
+  registerWorkspace,
+} from "../services/platform-auth";
 import { docsPage, landingPage, loginPage, registerPage } from "../views/public";
 
 function homeFor(role: string): string {
@@ -123,7 +128,10 @@ export function websiteRoutes(deps: Deps) {
     }
     try {
       const user = await authRegister(deps, { ...parsed.data, role: "developer" });
-      const workspace = await createWorkspace(deps.store, user.id, parsed.data.displayName);
+      const workspace = await registerWorkspace(deps, {
+        email: parsed.data.email,
+        displayName: parsed.data.displayName,
+      });
       const session = await authIssueToken(deps, {
         userId: user.id,
         ip: c.req.header("x-forwarded-for") ?? null,
@@ -147,7 +155,10 @@ export function websiteRoutes(deps: Deps) {
   router.post("/logout", async (c) => {
     const token = getCookie(c, SESSION_COOKIE);
     if (token) {
-      const user = await getSessionUser(deps.store, token);
+      const user = await getSessionUser(deps.system, {
+        auth: () => deps.workspaces.systemWorkspaceStore(),
+        workspace: (id) => deps.workspaces.forWorkspace(id),
+      }, token);
       await deleteSession(deps.store, token);
       if (user) {
         await writeAudit(deps.store, {

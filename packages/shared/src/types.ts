@@ -26,9 +26,9 @@ export function isCoreCubeType(type: string): type is CoreCubeType {
 }
 
 /**
- * 插槽識別碼（`sys_bindings.slot`、網址 `/admin/bindings/<key>` 的值）。
+ * 插槽識別碼（`bindings.slot`、網址 `/admin/bindings/<key>` 的值）。
  *
- * **插槽不是平台程式碼裡的常數**：定義存在資料庫（`sys_slots`），由市集資源
+ * **插槽不是平台程式碼裡的常數**：定義存在資料庫（`slots`），由市集資源
  * （`kind: "slot"`）安裝與更新，所以型別是開放的 `string`。想知道某個插槽要
  * 什麼，一律查 `getSlot()`／`listSlots()`（`packages/kernel/src/slots.ts`）。
  */
@@ -87,7 +87,7 @@ export interface SlotExtraLink {
 }
 
 /**
- * 插槽定義 —— **存在資料庫**（`sys_slots`），由市集資源安裝與更新。
+ * 插槽定義 —— **存在資料庫**（`slots`），由市集資源安裝與更新。
  *
  * 為什麼要進資料庫：插槽的 API 需求會變（今天 `audit` 要 `audit.entry@1`，
  * 明天可能要 `audit.entry@2`）。寫在程式碼裡的話，改一個 API 就得發一次平台
@@ -99,7 +99,7 @@ export interface SlotExtraLink {
  * 市集決定，管理員下載什麼就有什麼。
  */
 export interface SlotDefinition {
-  /** 穩定標識，也是 `sys_bindings.slot` 的值；換了等於換一個插槽。 */
+  /** 穩定標識，也是 `bindings.slot` 的值；換了等於換一個插槽。 */
   key: string;
   /** 給人看的中文主名，一律以「插槽」結尾（例：`人工智慧插槽`）。 */
   name: string;
@@ -356,8 +356,8 @@ export interface InstallationRecord {
  * 市集條目的資源種類（規劃書 §8.3）。
  *
  * Cube 是壓縮檔（`cube.json` + entry）；Skill / Assistant / Slot 不是 Cube
- * （規劃書 §2），以 JSON 形式隨市集發佈，由 Kernel 分流寫入 `sys_skills` /
- * `sys_assistants` / `sys_slots`。
+ * （規劃書 §2），以 JSON 形式隨市集發佈，由 Kernel 分流寫入 `skills` /
+ * `assistants` / `slots`。
  */
 export type MarketplaceResourceKind = "cube" | "skill" | "assistant" | "slot";
 

@@ -8,7 +8,7 @@ import {
   getAssistantBySlug,
   getCubeVersionByRef,
   getInstallation,
-  getSystemBinding,
+  getBinding,
   getSkill,
   getSkillBySlug,
   hashAssistantContent,
@@ -155,7 +155,7 @@ async function createCube(
 
 /** 載入平台 marketplace 插槽綁定的 Cube（契約：listCubes / fetchCube，fetchIcon 選填）。 */
 async function loadBoundMarketplace(deps: Deps): Promise<LoadedMarketplace | null> {
-  const binding = await getSystemBinding(deps.store, "marketplace");
+  const binding = await getBinding(deps.store, "marketplace");
   if (!binding?.installation_id) return null;
   const installation = await getInstallation(deps.store, binding.installation_id);
   if (!installation || installation.status !== "active") return null;
@@ -232,7 +232,7 @@ export async function loadMarketplace(deps: Deps): Promise<LoadedMarketplace | n
 }
 
 /**
- * 插槽**定義**的版本狀態：市集來源條目的版本 vs 已安裝的 `sys_slots.version`。
+ * 插槽**定義**的版本狀態：市集來源條目的版本 vs 已安裝的 `slots.version`。
  *
  * 為什麼要有這個型別：骨架頁的晶片原本一律寫「點一下更新定義」，可是大部分插槽
  * 的定義早就是最新版 —— 那句話會讓人以為有東西可以更新，點下去才跳出「已經是最新」。
@@ -264,7 +264,7 @@ export function definitionUpdateState(
 
 /** 已安裝的 Skill / Assistant 來源狀態（鍵＝市集條目 id）。 */
 export interface InstalledOfficialResource {
-  /** 資源自己的 id（`sys_skills.id` / `sys_assistants.id`），畫面連回它的頁面用。 */
+  /** 資源自己的 id（`skills.id` / `assistants.id`），畫面連回它的頁面用。 */
   id: string;
   /** 來源版本；`null`＝版本未記錄（本次改版前的舊資料，或本機建立的同名資源）。 */
   version: string | null;
@@ -379,9 +379,9 @@ export async function cubeInstallStates(
     slot: string | null;
   }>(
     `SELECT v.cube_id, v.version, i.workspace_id, b.slot
-       FROM sys_cube_installations i
-       JOIN sys_cube_versions v ON v.id = i.cube_version_id
-       LEFT JOIN sys_bindings b ON b.installation_id = i.id AND b.binding_mode = 'bound'`,
+       FROM cube_installations i
+       JOIN cube_versions v ON v.id = i.cube_version_id
+       LEFT JOIN bindings b ON b.installation_id = i.id AND b.binding_mode = 'bound'`,
   );
   const out: Record<string, InstalledCubeState & { workspaces: Set<string> }> = {};
   for (const row of rows) {
@@ -507,9 +507,9 @@ export interface DownloadOptions {
 
 /**
  * 依條目的 `kind` 分流：
- * - `cube`：檢查配額後解壓、驗證 manifest、寫入 `sys_cube_versions`；
- * - `skill` / `assistant`：市集封套的 `payload` 寫入 `sys_skills` / `sys_assistants`（不是 Cube）；
- * - `slot`：市集封套的 `payload`（插槽定義）寫入 `sys_slots`。八大核心插槽只能
+ * - `cube`：檢查配額後解壓、驗證 manifest、寫入 `cube_versions`；
+ * - `skill` / `assistant`：市集封套的 `payload` 寫入 `skills` / `assistants`（不是 Cube）；
+ * - `slot`：市集封套的 `payload`（插槽定義）寫入 `slots`。八大核心插槽只能
  *   由官方市集（`official.slot.*`）提供，換版本就是就地更新 —— 這是「插槽改版
  *   不用換平台版本」的落地點（規劃書 §4.1）。
  *

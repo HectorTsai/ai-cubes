@@ -20,7 +20,7 @@ import { bindSystemSlot } from "../services/test-support";
 /**
  * 平台登入＝系統工作區那個機器人的 auth-cube 會員（平台規劃書 §1.3）。
  *
- * `auth` 插槽還沒就緒時退回**本機管理員憑證**（setup 存進 `sys_users` 的
+ * `auth` 插槽還沒就緒時退回**本機管理員憑證**（setup 存進 `users` 的
  * argon2id），不是「所有人都變成管理員」——後者已經移除（原 `VIRTUAL_ADMIN`）。
  * 這裡走真的 HTTP 路徑，驗的是「洞關了、但人進得去」這兩件事同時成立。
  */

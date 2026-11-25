@@ -4,15 +4,18 @@ import { pathToFileURL } from "node:url";
 import { cubeDirFor } from "@aicubes/cube-loader";
 import {
   createSession,
+  getWorkspaceByOwner,
   createUser,
+  createWorkspace,
   findUserByEmail,
   getInstallation,
-  getSystemBinding,
+  getBinding,
   type InstallationView,
   type UserRow,
 } from "@aicubes/kernel";
 import { Errors } from "@aicubes/shared";
 import type { Role } from "@aicubes/shared";
+import type { WorkspaceRow } from "@aicubes/kernel";
 import type { Deps } from "../config";
 
 /** 帳號資料固定存 System SQLite；host 透過 ctx bridge 暴露給 auth cube。 */
@@ -105,6 +108,21 @@ function toAccountView(row: UserRow): AuthAccountView {
   };
 }
 
+/**
+ * 登入後 session 記的「當前工作區」。
+ *
+ * 平台只有一個登入，帳號都在**系統工作區**的 `users` 裡；開發者的授權單位是
+ * 他自己那一個工作區（`workspaces.owner_email`），系統管理員就是系統工作區本身。
+ * 找不到自己的（例如剛建帳號、工作區還沒建）先落到系統工作區，至少進得去總覽。
+ */
+async function loginWorkspaceId(deps: Deps, email: string): Promise<string> {
+  const own = await getWorkspaceByOwner(deps.system, email);
+  if (own) return own.id;
+  const system = await deps.workspaces.systemWorkspace();
+  if (!system) throw Errors.setupDisabled();
+  return system.id;
+}
+
 function buildCtx(deps: Deps, installation: InstallationView): AuthCubeCtx {
   return {
     id: installation.version.cubeId,
@@ -126,10 +144,16 @@ function buildCtx(deps: Deps, installation: InstallationView): AuthCubeCtx {
       },
     },
     sessions: {
-      issue(userId, meta) {
-        return createSession(
-          deps.store,
+      async issue(userId, meta) {
+        // 帳號在系統工作區的庫、session 在系統庫；`workspace_id` 是「當前工作區」。
+        const row = await deps.store.get<{ email: string }>(
+          "SELECT email FROM users WHERE id = ?",
           userId,
+        );
+        const workspaceId = await loginWorkspaceId(deps, row?.email ?? "");
+        return createSession(
+          deps.system,
+          { userId, workspaceId },
           { ip: meta.ip ?? null, userAgent: meta.userAgent ?? null },
           meta.ttlMs,
         );
@@ -151,7 +175,7 @@ function isAuthProvider(cube: unknown): cube is AuthProviderCube {
 
 /** 載入系統工作區的 `auth` 綁定；未綁定或非法時回傳 null。 */
 export async function loadAuthCube(deps: Deps): Promise<AuthProviderCube | null> {
-  const binding = await getSystemBinding(deps.store, "auth");
+  const binding = await getBinding(deps.store, "auth");
   if (!binding?.installation_id) return null;
   const installation = await getInstallation(deps.store, binding.installation_id);
   if (!installation || installation.status !== "active") return null;
@@ -221,14 +245,14 @@ export interface PlatformLoginResult {
  *
  * `loadAuthCube()` 回 `null` 代表「auth 插槽還沒有可用的實作」——可能是尚未
  * 綁定，也可能綁了但版本檔案不存在。這時**只**接受 `system_admin` 的本機
- * 憑證（`sys_users.password_hash`，setup 以 argon2id 寫入，格式與 official
+ * 憑證（`users.password_hash`，setup 以 argon2id 寫入，格式與 official
  * auth-local cube 相同）：
  *
  * - 不鎖死：換瀏覽器、清 cookie、auth cube 壞掉都還能進去修。
  * - 不開洞：要正確的密碼；且只認 `system_admin`，開發者一律走 auth cube
  *   （他們在本機沒有任何可用憑證）。
  *
- * 這不是第二套會員系統：帳號還是 `sys_users` 那幾列，只是「誰來驗密碼」在
+ * 這不是第二套會員系統：帳號還是 `users` 那幾列，只是「誰來驗密碼」在
  * auth 插槽就緒前後不同。
  */
 export async function platformLogin(
@@ -248,10 +272,11 @@ export async function platformLogin(
   if (!(await verifyLocalPassword(input.password, row.password_hash))) {
     throw Errors.unauthorized("Email 或密碼不正確");
   }
-  const session = await createSession(deps.store, row.id, {
-    ip: input.ip ?? null,
-    userAgent: input.userAgent ?? null,
-  });
+  const session = await createSession(
+    deps.system,
+    { userId: row.id, workspaceId: await loginWorkspaceId(deps, row.email) },
+    { ip: input.ip ?? null, userAgent: input.userAgent ?? null },
+  );
   return {
     user: {
       id: row.id,
@@ -293,4 +318,12 @@ export async function authIssueToken(
 ): Promise<AuthSessionResult> {
   const cube = await requireAuthCube(deps);
   return assertSession(await cube.issueToken(input));
+}
+
+/** 開發者註冊：只寫目錄那一列（系統庫）；他自己的資料庫等他綁。 */
+export async function registerWorkspace(
+  deps: Deps,
+  input: { email: string; displayName: string },
+): Promise<WorkspaceRow> {
+  return createWorkspace(deps.system, { ownerEmail: input.email, displayName: input.displayName });
 }

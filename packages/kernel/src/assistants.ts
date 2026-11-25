@@ -158,7 +158,7 @@ function mapAssistant(row: AssistantRow): AssistantRecord {
 }
 
 export async function listAssistants(store: PlatformStore): Promise<AssistantRecord[]> {
-  return (await store.all<AssistantRow>("SELECT * FROM sys_assistants ORDER BY name")).map(
+  return (await store.all<AssistantRow>("SELECT * FROM assistants ORDER BY name")).map(
     mapAssistant,
   );
 }
@@ -167,7 +167,7 @@ export async function getAssistant(
   store: PlatformStore,
   id: string,
 ): Promise<AssistantRecord | null> {
-  const row = await store.get<AssistantRow>("SELECT * FROM sys_assistants WHERE id = ?", id);
+  const row = await store.get<AssistantRow>("SELECT * FROM assistants WHERE id = ?", id);
   return row ? mapAssistant(row) : null;
 }
 
@@ -175,7 +175,7 @@ export async function getAssistantBySlug(
   store: PlatformStore,
   slug: string,
 ): Promise<AssistantRecord | null> {
-  const row = await store.get<AssistantRow>("SELECT * FROM sys_assistants WHERE slug = ?", slug);
+  const row = await store.get<AssistantRow>("SELECT * FROM assistants WHERE slug = ?", slug);
   return row ? mapAssistant(row) : null;
 }
 
@@ -209,7 +209,7 @@ export async function createAssistant(
   const id = newId("ast");
   const now = Date.now();
   await store.run(
-    `INSERT INTO sys_assistants
+    `INSERT INTO assistants
       (id, slug, name, description, system_prompt, scope_description, out_of_scope_reply,
        skill_slugs, use_tools, tool_names, allowed_modalities, max_input_bytes, max_messages,
        history_json, enabled, created_by, created_at, updated_at)
@@ -246,7 +246,7 @@ export async function updateAssistant(
   const duplicate = await getAssistantBySlug(store, input.slug);
   if (duplicate && duplicate.id !== id) throw Errors.badRequest("此 assistant slug 已存在");
   await store.run(
-    `UPDATE sys_assistants
+    `UPDATE assistants
         SET slug = ?, name = ?, description = ?, system_prompt = ?, scope_description = ?,
             out_of_scope_reply = ?, skill_slugs = ?, use_tools = ?, tool_names = ?,
             allowed_modalities = ?, max_input_bytes = ?, max_messages = ?, history_json = ?,
@@ -279,7 +279,7 @@ export async function setAssistantEnabled(
   enabled: boolean,
 ): Promise<void> {
   await store.run(
-    "UPDATE sys_assistants SET enabled = ?, updated_at = ? WHERE id = ?",
+    "UPDATE assistants SET enabled = ?, updated_at = ? WHERE id = ?",
     enabled ? 1 : 0,
     Date.now(),
     id,
@@ -290,7 +290,7 @@ export async function deleteAssistant(store: PlatformStore, id: string): Promise
   const existing = await getAssistant(store, id);
   if (!existing) throw Errors.notFound("assistant 不存在");
   // page 對應以 ON DELETE CASCADE 一併移除，避免留下指向不存在助手的設定。
-  await store.run("DELETE FROM sys_assistants WHERE id = ?", id);
+  await store.run("DELETE FROM assistants WHERE id = ?", id);
 }
 
 /**
@@ -356,7 +356,7 @@ export interface InstalledAssistant {
  * `history` 沒帶時沿用現值（不是打回 `none`）—— 市集 payload 省略這個欄位
  * 時，管理員在 `/assistants` 設定的對話歷史不該被清掉。
  *
- * 頁面對應（`sys_page_assistants`）不在這裡動：那是管理員的設定，更新內容
+ * 頁面對應（`page_assistants`）不在這裡動：那是管理員的設定，更新內容
  * 不該把「這個助手掛在哪一頁」也一起重置。
  */
 export async function installAssistant(
@@ -370,7 +370,7 @@ export async function installAssistant(
     const history = input.history ?? DEFAULT_ASSISTANT_HISTORY;
     const id = newId("ast");
     await store.run(
-      `INSERT INTO sys_assistants
+      `INSERT INTO assistants
         (id, slug, name, description, system_prompt, scope_description, out_of_scope_reply,
          skill_slugs, use_tools, tool_names, allowed_modalities, max_input_bytes, max_messages,
          history_json, enabled, source, source_version, source_hash, created_by, created_at,
@@ -402,7 +402,7 @@ export async function installAssistant(
   }
   const history = input.history ?? existing.history;
   await store.run(
-    `UPDATE sys_assistants
+    `UPDATE assistants
         SET name = ?, description = ?, system_prompt = ?, scope_description = ?,
             out_of_scope_reply = ?, skill_slugs = ?, use_tools = ?, tool_names = ?,
             allowed_modalities = ?, max_input_bytes = ?, max_messages = ?, history_json = ?,
@@ -445,7 +445,7 @@ export async function stampAssistantSource(
   hash: string | null,
 ): Promise<void> {
   await store.run(
-    `UPDATE sys_assistants
+    `UPDATE assistants
         SET source = ?, source_version = ?, source_hash = ?
       WHERE id = ?`,
     source.id,
@@ -508,7 +508,7 @@ export async function listPageAssistants(
 ): Promise<{ pageKey: string; assistantId: string }[]> {
   return (
     await store.all<{ page_key: string; assistant_id: string }>(
-      "SELECT page_key, assistant_id FROM sys_page_assistants ORDER BY page_key",
+      "SELECT page_key, assistant_id FROM page_assistants ORDER BY page_key",
     )
   ).map((row) => ({ pageKey: row.page_key, assistantId: row.assistant_id }));
 }
@@ -521,9 +521,9 @@ export async function setPageAssistant(
   const assistant = await getAssistant(store, assistantId);
   if (!assistant) throw Errors.notFound("assistant 不存在");
   // DELETE + INSERT 而不用 `ON CONFLICT`：跨資料庫可攜，不必長方言分支。
-  await store.run("DELETE FROM sys_page_assistants WHERE page_key = ?", pageKey);
+  await store.run("DELETE FROM page_assistants WHERE page_key = ?", pageKey);
   await store.run(
-    "INSERT INTO sys_page_assistants (page_key, assistant_id, updated_at) VALUES (?, ?, ?)",
+    "INSERT INTO page_assistants (page_key, assistant_id, updated_at) VALUES (?, ?, ?)",
     pageKey,
     assistantId,
     Date.now(),
@@ -531,7 +531,7 @@ export async function setPageAssistant(
 }
 
 export async function clearPageAssistant(store: PlatformStore, pageKey: string): Promise<void> {
-  await store.run("DELETE FROM sys_page_assistants WHERE page_key = ?", pageKey);
+  await store.run("DELETE FROM page_assistants WHERE page_key = ?", pageKey);
 }
 
 /**
@@ -547,7 +547,7 @@ export async function resolveAssistantForPage(
 ): Promise<AssistantRecord | null> {
   for (const key of pageKeyCandidates(pageKey)) {
     const row = await store.get<{ assistant_id: string }>(
-      "SELECT assistant_id FROM sys_page_assistants WHERE page_key = ?",
+      "SELECT assistant_id FROM page_assistants WHERE page_key = ?",
       key,
     );
     if (!row) continue;

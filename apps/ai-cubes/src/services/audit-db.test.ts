@@ -100,10 +100,10 @@ describe("official.audit.db（DB 稽核日誌）", () => {
 
   test("平台 migration 就建好表，cube 自己建也不會撞（IF NOT EXISTS）", async () => {
     const store = await openTestStore();
-    const row = await store.get<{ n: number }>("SELECT COUNT(*) AS n FROM sys_audit_db");
+    const row = await store.get<{ n: number }>("SELECT COUNT(*) AS n FROM audit_db");
     expect(Number(row?.n)).toBe(0);
     const cube = await openCube({ slots: { db: store } });
-    expect((await cube.describe()).table).toBe("sys_audit_db");
+    expect((await cube.describe()).table).toBe("audit_db");
   });
 
   test("append 回傳的 hash 就是存進去的那一筆，新紀錄排前面", async () => {

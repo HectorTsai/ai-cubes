@@ -4,6 +4,9 @@ import { dirname, join } from "node:path";
 export interface Paths {
   root: string;
   dataDir: string;
+  /** 系統庫：`data/platform.db`（5 張表，sqlite，不經 cube）。 */
+  platformDb: string;
+  /** 舊版平台資料庫檔名；只給測試當暫存檔用，產品路徑不再寫它。 */
   systemDb: string;
   cubesDir: string;
   packagesDir: string;
@@ -17,6 +20,7 @@ export function resolvePaths(root = process.env.AICUBES_ROOT || process.cwd()): 
   return {
     root,
     dataDir,
+    platformDb: join(dataDir, "platform.db"),
     systemDb: join(dataDir, "system.db"),
     cubesDir: join(dataDir, "cubes"),
     packagesDir: join(dataDir, "cubes", "packages"),

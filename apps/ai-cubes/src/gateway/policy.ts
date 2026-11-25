@@ -31,8 +31,8 @@ function fallbackEvaluate(input: { messages?: { content?: string }[] }): PolicyR
   return { decision: reasons.length ? "deny" : "allow", reasons };
 }
 
-async function loadPolicy(deps: Deps, workspaceId: string) {
-  const installation = await resolveSlot(deps.store, workspaceId, "policy");
+async function loadPolicy(deps: Deps) {
+  const installation = await resolveSlot(deps.store, "policy", await deps.workspaces.resolver());
   if (!installation) return null;
   const key = `${installation.id}@${installation.version.version}`;
   const cached = cache.get(key);
@@ -62,7 +62,7 @@ export async function evaluatePolicy(
   input: { messages: { role: string; content: string }[] },
 ): Promise<PolicyResult> {
   try {
-    const policy = await loadPolicy(deps, workspaceId);
+    const policy = await loadPolicy(deps);
     if (policy) {
       const result = policy.evaluate(input);
       const decision =

@@ -89,7 +89,7 @@ async function insertVersion(
     license: "internal",
   };
   await store.run(
-    `INSERT INTO sys_cube_versions
+    `INSERT INTO cube_versions
       (id, cube_id, version, type, name, manifest_json, zip_path, checksum, size_bytes, status, published_at, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', ?, ?)`,
     input.id,
@@ -209,7 +209,7 @@ describe("rebindPlatformCubeVersion", () => {
     await bindSystemSlot(store, { slot: "ai", installationId: platform.id });
 
     await store.run(
-      "INSERT INTO sys_users (id, email, display_name, password_hash, role, status, created_at) VALUES (?, ?, ?, ?, 'developer', 'active', ?)",
+      "INSERT INTO users (id, email, display_name, password_hash, role, status, created_at) VALUES (?, ?, ?, ?, 'developer', 'active', ?)",
       "usr_dev",
       "dev@example.com",
       "開發者",
@@ -217,7 +217,7 @@ describe("rebindPlatformCubeVersion", () => {
       Date.now(),
     );
     await store.run(
-      "INSERT INTO sys_workspaces (id, owner_id, name, slug, status, created_at) VALUES (?, ?, ?, ?, 'active', ?)",
+      "INSERT INTO workspaces (id, owner_id, name, slug, status, created_at) VALUES (?, ?, ?, ?, 'active', ?)",
       "ws_1",
       "usr_dev",
       "Dev",

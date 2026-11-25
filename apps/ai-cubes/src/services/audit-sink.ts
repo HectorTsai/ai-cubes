@@ -10,7 +10,7 @@
  * | --- | --- |
  * | `official.audit.jsonl`（預設） | 一天一檔的 JSONL，保留期到就刪檔 |
  * | 未來的 `export` / `secure` / `email` 版 | 換綁定即可，平台程式不動 |
- * | 沒有可用綁定 | **稽核停用**：不寫任何紀錄，也不退回 `sys_audit_logs` |
+ * | 沒有可用綁定 | **稽核停用**：不寫任何紀錄，也不退回 `audit_logs` |
  *
  * `audit` 是**選配插槽**，不在核心插槽裡，平台就緒檢查也不看它：沒裝
  * 就沒有稽核，平台照常跑。跟 `db` 的差別在這裡——沒有資料庫就沒有平台，
@@ -31,12 +31,11 @@ import {
   activeAuditSink,
   configureAuditSink,
   getInstallation,
-  getSystemBinding,
+  getBinding,
   getSetting,
   getSlot,
   listCubeVersions,
   setBinding,
-  setSystemBinding,
   setSetting,
   verifySlotCapability,
   writeAudit,
@@ -138,7 +137,7 @@ function shippedAuditVersion(deps: Deps): string | null {
  * 資源庫裡的預設 audit-cube：優先用「這次程式附帶的版本」，其次才拿已發佈的。
  *
  * 為什麼要有「附帶的版本」這一手：內建 cube 換版時（新設定欄位、新的 purge
- * 行為），舊版還留在 `sys_cube_versions` 裡，只挑第一筆就會永遠停在舊版。
+ * 行為），舊版還留在 `cube_versions` 裡，只挑第一筆就會永遠停在舊版。
  */
 async function findAuditVersion(deps: Deps): Promise<CubeVersionRecord | null> {
   const versions = await listCubeVersions(deps.store, { status: "published" });
@@ -174,7 +173,7 @@ export interface AuditBindingResult {
  * 舊紀錄照樣讀得到）。管理員手動換綁到**別顆** cube 時不會被動到。
  */
 export async function ensureAuditBinding(deps: Deps): Promise<AuditBindingResult | null> {
-  const existing = await getSystemBinding(deps.store, AUDIT_SLOT);
+  const existing = await getBinding(deps.store, AUDIT_SLOT);
 
   // 管理員在綁定頁明確選了「不使用任何 Cube」（`binding_mode = 'none'`）就尊重它：
   // 每次開機與 `reloadPlatformSlot()` 都不要再補回來，否則「解除綁定」等於沒發生。
@@ -220,11 +219,11 @@ export async function ensureAuditBinding(deps: Deps): Promise<AuditBindingResult
       config.dir = join(deps.config.paths.dataDir, "audit");
     }
     const installationId = await ensureSystemInstallation(deps, version, config);
-    await setSystemBinding(deps.store, {
-      slot: AUDIT_SLOT,
-      installationId,
-      bindingMode: "bound",
-    });
+    await setBinding(
+      deps.store,
+      { slot: AUDIT_SLOT, installationId, bindingMode: "bound" },
+      { system: true },
+    );
     console.log(
       `[audit] 預設 audit-cube 換版：${installation.version.version} → ${version.version}`,
     );
@@ -235,11 +234,11 @@ export async function ensureAuditBinding(deps: Deps): Promise<AuditBindingResult
 
   const config = { dir: join(deps.config.paths.dataDir, "audit") };
   const installationId = await ensureSystemInstallation(deps, version, config);
-  await setSystemBinding(deps.store, {
-    slot: AUDIT_SLOT,
-    installationId,
-    bindingMode: "bound",
-  });
+  await setBinding(
+    deps.store,
+    { slot: AUDIT_SLOT, installationId, bindingMode: "bound" },
+    { system: true },
+  );
   return { installationId, created: true };
 }
 
@@ -351,7 +350,7 @@ export async function auditSinkStatus(store: PlatformStore): Promise<AuditSinkSt
     };
   }
   const info = await auditSinkInfo();
-  const binding = await getSystemBinding(store, AUDIT_SLOT);
+  const binding = await getBinding(store, AUDIT_SLOT);
   const installation = binding?.installation_id
     ? await getInstallation(store, binding.installation_id)
     : null;
@@ -370,7 +369,7 @@ export async function auditSinkStatus(store: PlatformStore): Promise<AuditSinkSt
  * 依 `audit` 插槽的綁定載入 audit-cube，並註冊成目前的 sink。
  *
  * 回 `null` 代表「這次沒有可用的 audit-cube」，呼叫端應讓平台退回
- * `sys_audit_logs`（`configureAuditSink(null)`）。
+ * `audit_logs`（`configureAuditSink(null)`）。
  */
 export async function openAuditSink(deps: Deps): Promise<OpenedAuditSink | null> {
   let binding;
@@ -461,7 +460,7 @@ export interface AuditMigrationResult {
 }
 
 /**
- * 把 `sys_audit_logs` 的舊紀錄搬進 sink（只搬一次）。
+ * 把 `audit_logs` 的舊紀錄搬進 sink（只搬一次）。
  *
  * **hash 會重算**：鏈是「每筆串前一筆」，換了儲存後端就是換了一條鏈。
  * 搬完寫一筆 `audit.migrate` 說明斷點在哪，這樣看得到「什麼時候換的」。
@@ -475,7 +474,7 @@ export async function migrateAuditToSink(
   }
 
   const rows = await deps.store.all<AuditRow>(
-    "SELECT * FROM sys_audit_logs ORDER BY ts ASC, id ASC",
+    "SELECT * FROM audit_logs ORDER BY ts ASC, id ASC",
   );
   for (const row of rows) {
     await sink.append({
@@ -492,7 +491,7 @@ export async function migrateAuditToSink(
   }
 
   if (rows.length > 0) {
-    await deps.store.run("DELETE FROM sys_audit_logs");
+    await deps.store.run("DELETE FROM audit_logs");
   }
   await setSetting(deps.store, AUDIT_MIGRATED_KEY, true);
 
@@ -503,7 +502,7 @@ export async function migrateAuditToSink(
       action: "audit.migrate",
       resource: "audit",
       result: "ok",
-      detail: { count: rows.length, source: "sys_audit_logs" },
+      detail: { count: rows.length, source: "audit_logs" },
     });
   }
 

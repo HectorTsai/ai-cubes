@@ -50,7 +50,7 @@ const USER: SessionUser = {
   workspaceSlug: null,
 };
 
-/** `sys_slots` 裡「已安裝的 ai 插槽」長什麼樣子（正式流程由市集安裝）。 */
+/** `slots` 裡「已安裝的 ai 插槽」長什麼樣子（正式流程由市集安裝）。 */
 const AI_SLOT: SlotDefinition = {
   key: "ai",
   name: "人工智慧插槽",
@@ -176,7 +176,7 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
   /** 這個 installation 現在存下來的設定（`config_json`）。 */
   async function storedConfig(): Promise<Record<string, unknown>> {
     const row = await store.get<{ config_json: string }>(
-      "SELECT config_json FROM sys_cube_installations WHERE id = ?",
+      "SELECT config_json FROM cube_installations WHERE id = ?",
       installationId,
     );
     return JSON.parse(row!.config_json) as Record<string, unknown>;
@@ -205,7 +205,7 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
     expect(res.headers.get("cache-control")).toBe("no-store");
   });
 
-  test("存檔會把表單上的金鑰寫進 sys_secrets（畫面說存好＝真的存好）", async () => {
+  test("存檔會把表單上的金鑰寫進 secrets（畫面說存好＝真的存好）", async () => {
     const res = await app.request("/bindings/ai/settings", {
       method: "POST",
       body: new URLSearchParams({
@@ -221,14 +221,14 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
     expect(await storedApiKey()).toBe("sk-saved-for-real");
     // 設定也要一起更新（只存金鑰不存端點等於存半套）。
     const config = (await deps.store.get<{ config_json: string }>(
-      "SELECT config_json FROM sys_cube_installations WHERE id = ?",
+      "SELECT config_json FROM cube_installations WHERE id = ?",
       installationId,
     ))!.config_json;
     expect(JSON.parse(config)).toMatchObject({ baseUrl, model: "mock-1", temperature: 0.5 });
   });
 
   test("沒有金鑰就存檔：不可以回「設定已儲存」，要說插槽會一直是待設定", async () => {
-    await store.run("DELETE FROM sys_secrets WHERE owner_id = ?", installationId);
+    await store.run("DELETE FROM secrets WHERE owner_id = ?", installationId);
     expect(await storedApiKey()).toBeNull();
 
     const res = await app.request("/bindings/ai/settings", {
@@ -249,7 +249,7 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
     expect(await storedApiKey()).toBeNull();
     // 端點與模型仍然存進去（只缺金鑰，不該把整份設定丟掉）。
     const config = (await deps.store.get<{ config_json: string }>(
-      "SELECT config_json FROM sys_cube_installations WHERE id = ?",
+      "SELECT config_json FROM cube_installations WHERE id = ?",
       installationId,
     ))!.config_json;
     expect(JSON.parse(config)).toMatchObject({ baseUrl, model: "mock-1" });

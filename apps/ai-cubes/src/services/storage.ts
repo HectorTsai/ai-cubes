@@ -17,10 +17,10 @@ export function quotaBytes(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_QUOTA_BYTES;
 }
 
-/** 目前佔用量：sys_cube_versions 中所有已安裝版本的 zip 大小總和。 */
+/** 目前佔用量：cube_versions 中所有已安裝版本的 zip 大小總和。 */
 export async function usedBytes(store: PlatformStore): Promise<number> {
   const row = await store.get<{ n: number }>(
-    "SELECT COALESCE(SUM(size_bytes), 0) AS n FROM sys_cube_versions",
+    "SELECT COALESCE(SUM(size_bytes), 0) AS n FROM cube_versions",
   );
   return Number(row?.n ?? 0);
 }
@@ -67,8 +67,8 @@ export async function assertMarketplaceCoverage(
 /** 該版本是否被任何 platform / workspace 綁定使用中。 */
 export async function isVersionBound(store: PlatformStore, versionId: string): Promise<boolean> {
   const row = await store.get<{ n: number }>(
-    `SELECT 1 AS n FROM sys_bindings b
-       JOIN sys_cube_installations i ON i.id = b.installation_id
+    `SELECT 1 AS n FROM bindings b
+       JOIN cube_installations i ON i.id = b.installation_id
       WHERE i.cube_version_id = ? LIMIT 1`,
     versionId,
   );
@@ -92,7 +92,7 @@ function removeVersionFiles(deps: Deps, cubeId: string, version: string): void {
 
 /**
  * 刪除單一版本：含其所有 installation、secrets 與實體檔案。
- * 刪除前（含交易內）重查 sys_bindings，確認當下無任何綁定才執行。
+ * 刪除前（含交易內）重查 bindings，確認當下無任何綁定才執行。
  */
 export async function deleteVersion(deps: Deps, versionId: string): Promise<void> {
   const version = await getCubeVersion(deps.store, versionId);
@@ -105,12 +105,12 @@ export async function deleteVersion(deps: Deps, versionId: string): Promise<void
     // 競態防護：交易內再查一次綁定狀態。
     if (await isVersionBound(tx, version.id)) throw Errors.storageVersionInUse(ref);
     await tx.run(
-      `DELETE FROM sys_secrets WHERE owner_type = 'installation'
-        AND owner_id IN (SELECT id FROM sys_cube_installations WHERE cube_version_id = ?)`,
+      `DELETE FROM secrets WHERE owner_type = 'installation'
+        AND owner_id IN (SELECT id FROM cube_installations WHERE cube_version_id = ?)`,
       version.id,
     );
-    await tx.run("DELETE FROM sys_cube_installations WHERE cube_version_id = ?", version.id);
-    await tx.run("DELETE FROM sys_cube_versions WHERE id = ?", version.id);
+    await tx.run("DELETE FROM cube_installations WHERE cube_version_id = ?", version.id);
+    await tx.run("DELETE FROM cube_versions WHERE id = ?", version.id);
   });
 
   removeVersionFiles(deps, version.cubeId, version.version);

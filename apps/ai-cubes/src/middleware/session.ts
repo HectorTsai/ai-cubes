@@ -33,7 +33,7 @@ export interface AppEnv {
 }
 
 /**
- * 身分**只**來自 `sys_sessions`（cookie → token hash → user）。
+ * 身分**只**來自 `sessions`（cookie → token hash → user）。
  *
  * 這裡刻意沒有任何「沒有身分就當管理員」的逃生門：那種設計等於讓任何未帶
  * cookie 的請求（無痕、`curl`、掃描器）都變成 `system_admin`。尚未 setup 時
@@ -44,9 +44,19 @@ export interface AppEnv {
 export function sessionMiddleware(deps: Deps) {
   return async (c: Context<AppEnv>, next: () => Promise<void>) => {
     const token = getCookie(c, SESSION_COOKIE);
-    const user = token ? await getSessionUser(deps.store, token) : null;
+    // 兩段：系統庫讀 session → 系統工作區的庫讀 user（`docs/規格草案-工作區資料庫.md` §3.2）。
+    const user = token
+      ? await getSessionUser(deps.system, {
+          auth: () => deps.workspaces.systemWorkspaceStore(),
+          workspace: (id) => deps.workspaces.forWorkspace(id),
+        }, token)
+      : null;
     c.set("user", user);
-    await next();
+    // 之後每一處 `deps.store` 都落在**這個請求看的那個工作區**的庫。沒有登入
+    // （`/`、`/login`、`/setup`）就維持「系統工作區」——開機動作也是那個意思。
+    await deps.workspaces.run(user?.workspaceId ?? null, async () => {
+      await next();
+    });
   };
 }
 
@@ -64,7 +74,7 @@ export function requireAdmin(c: Context<AppEnv>): SessionUser {
 
 /**
  * API Keys、用量、綁定等資源都掛在 Workspace 上，與角色無關
- * （`sys_api_keys.workspace_id NOT NULL`）；管理員也有自己的 Workspace，
+ * （`api_keys.workspace_id NOT NULL`）；管理員也有自己的 Workspace，
  * 因此這裡只檢查「已登入且有 Workspace」，不分 system_admin / developer。
  */
 export function requireWorkspaceUser(c: Context<AppEnv>): SessionUser & { workspaceId: string } {

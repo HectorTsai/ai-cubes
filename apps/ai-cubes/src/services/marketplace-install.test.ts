@@ -460,7 +460,7 @@ describe("officialResourceStatesFrom", () => {
     const store = await openStore(paths.systemDb);
     try {
       await store.run(
-        `INSERT INTO sys_skills
+        `INSERT INTO skills
           (id, slug, name, description, content, enabled, source, source_version, source_hash,
            created_by, created_at, updated_at)
          VALUES (?, ?, ?, '', ?, 1, ?, ?, NULL, NULL, 0, 0)`,

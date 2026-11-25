@@ -151,7 +151,7 @@ export async function installCubeFromZip(
   const checksumHex = checksum(bytes);
   const now = Date.now();
   await store.run(
-    `INSERT INTO sys_cube_versions
+    `INSERT INTO cube_versions
       (id, cube_id, version, type, name, manifest_json, zip_path, checksum, size_bytes, status, published_at, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     versionId,
