@@ -30,7 +30,7 @@ import { installCubeFromDir } from "@aicubes/cube-loader";
 import type { AppConfig, Deps } from "../config";
 import { ensureSystemInstallation } from "./bootstrap";
 import { isKnownTarget, runScheduledJob, splitTarget } from "./schedule-jobs";
-import { bindSystemSlot, seedSystemWorkspace } from "./test-support";
+import { bindSystemSlot, seedSystemWorkspace, testDeps } from "./test-support";
 
 describe("splitTarget", () => {
   test("拆成插槽與動作", () => {
@@ -123,20 +123,17 @@ describe("runScheduledJob：插槽動作路徑", () => {
     ensureDirs(paths);
     const masterKey = getMasterKey(paths.masterKeyFile);
     store = await openStore(paths.systemDb);
-    deps = {
-      store,
-      config: {
-        port: 0,
-        hostname: "127.0.0.1",
-        publicUrl: "http://localhost:7000",
-        internalPort: 0,
-        nodeId: "test",
-        paths,
-        masterKey,
-        apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),
-        masterKeyFile: paths.masterKeyFile,
-      } as AppConfig,
-    };
+    deps = testDeps(store, {
+      port: 0,
+      hostname: "127.0.0.1",
+      publicUrl: "http://localhost:7000",
+      internalPort: 0,
+      nodeId: "test",
+      paths,
+      masterKey,
+      apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),
+      masterKeyFile: paths.masterKeyFile,
+    } as AppConfig);
     marker = join(root, "ran.json");
 
     // 插槽定義：選配插槽（`core: false`），型別 worker-cube。

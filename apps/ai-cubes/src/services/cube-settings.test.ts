@@ -13,6 +13,7 @@ import { ensureDirs, openStore, resolvePaths } from "@aicubes/kernel";
 import type { InstallationView, PlatformStore } from "@aicubes/kernel";
 import type { AppConfig, Deps } from "../config";
 import { runCubeOptions, runCubeProbe, settingsCapabilities } from "./cube-settings";
+import { testDeps } from "./test-support";
 
 const ENTRY = "dist/index.js";
 
@@ -30,7 +31,6 @@ function installation(
   const version = input.version ?? "1.0.0";
   return {
     id: "inst_test",
-    workspaceId: null,
     cubeVersionId: `cv_${cubeId}_${version}`,
     config: { host: "127.0.0.1" },
     status: "active",
@@ -73,7 +73,7 @@ describe("cube-settings", () => {
     ensureDirs(paths);
     cubesDir = paths.cubesDir;
     store = await openStore(paths.systemDb);
-    deps = { store, config: { paths } as unknown as AppConfig };
+    deps = testDeps(store, { paths } as unknown as AppConfig);
   });
 
   afterEach(async () => {

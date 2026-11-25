@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
-  bootstrapSystemAdmin,
   configureAuditSink,
   countAudit,
   createApiKey,
@@ -12,17 +11,17 @@ import {
   encryptSecret,
   ensureDirs,
   ensureJwtKey,
+  findUserByEmail,
+  getBinding,
   getMasterKey,
-  getSystemBinding,
   listAudit,
   listCubeVersions,
   openStore,
   resolvePaths,
-  setBinding,
   upsertInstallationSecret,
   verifyBoundScope,
 } from "@aicubes/kernel";
-import type { AuditSink, PlatformStore } from "@aicubes/kernel";
+import type { AuditSink, InstallationView, PlatformStore } from "@aicubes/kernel";
 import { seedOfficialCubes } from "@aicubes/cube-loader";
 import {
   clearPageAssistant,
@@ -36,7 +35,14 @@ import type { AppConfig, Deps } from "../config";
 import { executeRun } from "../gateway/execute";
 import { ensureSystemInstallation, ensureOfficialSlots, isPlatformReady } from "../services/bootstrap";
 import { listSlots } from "@aicubes/kernel";
-import { bindSystemSlot } from "../services/test-support";
+import {
+  bindSystemSlot,
+  seedSystemWorkspace,
+  SYSTEM_WORKSPACE_ID,
+  testDeps,
+  testResolver,
+} from "../services/test-support";
+import { dbInstallationView } from "../services/workspace-store";
 
 /** 專案根目錄；`cubes/official` 於此。檔案位於 apps/ai-cubes/src/gateway。 */
 const PROJECT_ROOT = join(import.meta.dir, "../../../..");
@@ -221,11 +227,20 @@ describe("executeRun 平台就緒閘門", () => {
       apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),
       masterKeyFile: paths.masterKeyFile,
     } as AppConfig;
-    const deps: Deps = { store, config };
+    const deps: Deps = testDeps(store, config);
+    // 閘門測的是「就緒前擋下」：先鋪一個真的工作區與金鑰，才走得到閘門
+    // （不存在的 key 會在 `resolveActor()` 就回 401）。
+    expect(await seedSystemWorkspace(store)).toBe(SYSTEM_WORKSPACE_ID);
+    const key = await createApiKey(
+      store,
+      "admin@test.local",
+      { name: "gate", scopes: ["runs:create"] },
+      config.apiKeyPepper,
+    );
 
     try {
       await executeRun(deps, {
-        apiKey: "sk_live_missing",
+        apiKey: key.plain,
         request: { input: { messages: [{ role: "user", content: "hi" }] }, stream: false },
       });
       throw new Error("should have thrown");
@@ -283,19 +298,30 @@ describe("executeRun 執行路徑 e2e", () => {
     store = await openStore(paths.systemDb);
     await ensureJwtKey(store, masterKey, paths.jwtPublicPem);
 
+    // `db` 插槽的綁定不在 `bindings`，而是系統庫的 `workspaces.db_pointer`；
+    // 應用層翻成 `resolver.db` 交進來（規劃書 §3），所以這個 e2e 自己合成一條。
+    let dbView: InstallationView | null = null;
+    const base = testDeps(store, {
+      port: 0,
+      hostname: "127.0.0.1",
+      publicUrl: "http://localhost:7000",
+      internalPort: 0,
+      nodeId: "test",
+      paths,
+      masterKey,
+      apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),
+      masterKeyFile: paths.masterKeyFile,
+    } as AppConfig);
     deps = {
-      store,
-      config: {
-        port: 0,
-        hostname: "127.0.0.1",
-        publicUrl: "http://localhost:7000",
-        internalPort: 0,
-        nodeId: "test",
-        paths,
-        masterKey,
-        apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),
-        masterKeyFile: paths.masterKeyFile,
-      } as AppConfig,
+      ...base,
+      workspaces: {
+        ...base.workspaces,
+        resolver: async () => ({
+          ...testResolver(store),
+          workspaceId: SYSTEM_WORKSPACE_ID,
+          db: dbView,
+        }),
+      },
     };
 
     server = startMockOpenAi();
@@ -312,19 +338,32 @@ describe("executeRun 執行路徑 e2e", () => {
     const coreSlots = (await listSlots(store, { core: true })).map((slot) => slot.definition);
     expect(coreSlots.length).toBe(SLOT_TYPE_KEYS.length);
 
-    // 系統管理員＋工作區要先建：平台安裝與平台綁定都掛在「系統工作區」底下
-    // （平台就是第一個工作區，migration 12 之後沒有 platform scope）。
-    const { user, workspace } = await bootstrapSystemAdmin(store, {
-      email: "admin@example.com",
-      displayName: "Admin",
-      passwordHash: "not-used",
-    });
+    // 系統管理員＋系統工作區要先建：平台安裝與平台綁定都掛在「系統工作區」底下
+    // （平台就是第一個工作區）。
+    await seedSystemWorkspace(store);
+    const user = (await findUserByEmail(store, "admin@test.local"))!;
 
     const versions = await listCubeVersions(store, { status: "published" });
 
     for (const slot of coreSlots) {
       const version = versions.find((candidate) => candidate.type === slot.cubeType);
       if (!version) throw new Error(`缺少官方 ${slot.key} cube`);
+      if (slot.key === "db") {
+        // `db` 只存在 `workspaces.db_pointer`（＝這裡的 `resolver.db`），
+        // `bindings` 不會有這一列，`cube_installations` 也沒有它的資料列。
+        dbView = dbInstallationView(
+          SYSTEM_WORKSPACE_ID,
+          {
+            kind: "cube",
+            cubeId: version.cubeId,
+            version: version.version,
+            entry: version.manifest.entry ?? "dist/index.js",
+            config: (version.manifest.defaultConfig as Record<string, unknown> | undefined) ?? {},
+          },
+          version.manifest,
+        );
+        continue;
+      }
       const installationId = await ensureSystemInstallation(
         deps,
         version,
@@ -337,10 +376,10 @@ describe("executeRun 執行路徑 e2e", () => {
         developerAccess: slot.inheritable ? "fallback" : "off",
       });
     }
-    await verifyBoundScope(store, null);
-    expect(await isPlatformReady(store)).toBe(true);
+    await verifyBoundScope(store, await deps.workspaces.resolver());
+    expect(await isPlatformReady(store, await deps.workspaces.resolver())).toBe(true);
 
-    const aiInstallationId = (await getSystemBinding(store, "ai"))!.installation_id!;
+    const aiInstallationId = (await getBinding(store, "ai"))!.installation_id!;
     await upsertInstallationSecret(
       store,
       aiInstallationId,
@@ -364,8 +403,7 @@ describe("executeRun 執行路徑 e2e", () => {
     apiKey = (
       await createApiKey(
         store,
-        workspace.id,
-        user.id,
+        user.email,
         { name: "e2e", scopes: ["runs:create"] },
         deps.config.apiKeyPepper,
       )

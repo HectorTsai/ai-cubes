@@ -454,57 +454,10 @@ function parseDetail(raw: string | null): Record<string, string | number | boole
   }
 }
 
-export interface AuditMigrationResult {
-  migrated: number;
-  skipped: boolean;
-}
-
 /**
- * 把 `audit_logs` 的舊紀錄搬進 sink（只搬一次）。
+ * 舊的 `audit_logs` 已經不存在了（`docs/規格草案-工作區資料庫.md` §7：內部測試
+ * 階段沒有資料要保，改 schema 就刪庫重來），所以搬遷這一步**拿掉了**。
  *
- * **hash 會重算**：鏈是「每筆串前一筆」，換了儲存後端就是換了一條鏈。
- * 搬完寫一筆 `audit.migrate` 說明斷點在哪，這樣看得到「什麼時候換的」。
+ * 留著它反而是風險：每次開機都會 `SELECT * FROM audit_logs`，而那張表在全新的
+ * 工作區庫裡不存在 —— 綁了 audit 插槽的平台會在啟動時炸掉。
  */
-export async function migrateAuditToSink(
-  deps: Deps,
-  sink: AuditSink,
-): Promise<AuditMigrationResult> {
-  if (await getSetting(deps.store, AUDIT_MIGRATED_KEY, false)) {
-    return { migrated: 0, skipped: true };
-  }
-
-  const rows = await deps.store.all<AuditRow>(
-    "SELECT * FROM audit_logs ORDER BY ts ASC, id ASC",
-  );
-  for (const row of rows) {
-    await sink.append({
-      id: row.id,
-      ts: row.ts,
-      actorType: row.actor_type,
-      actorId: row.actor_id,
-      workspaceId: row.workspace_id,
-      action: row.action,
-      resource: row.resource,
-      result: row.result as AuditResult,
-      detail: parseDetail(row.detail_json),
-    });
-  }
-
-  if (rows.length > 0) {
-    await deps.store.run("DELETE FROM audit_logs");
-  }
-  await setSetting(deps.store, AUDIT_MIGRATED_KEY, true);
-
-  if (rows.length > 0) {
-    // 搬完才寫這筆：它會是新鏈的第一筆「新事件」，斷點很清楚。
-    await writeAudit(deps.store, {
-      actorType: "system",
-      action: "audit.migrate",
-      resource: "audit",
-      result: "ok",
-      detail: { count: rows.length, source: "audit_logs" },
-    });
-  }
-
-  return { migrated: rows.length, skipped: false };
-}

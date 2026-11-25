@@ -154,23 +154,26 @@ async function fixture() {
     passwordHash: "x",
     role: "developer",
   });
-  const workspace = await createWorkspace(store, user.id, "Dev");
+  const workspace = await createWorkspace(store, {
+    ownerEmail: user.email,
+    displayName: "Dev",
+  });
   return { store, user, workspace };
 }
 
 describe("revokeApiKey", () => {
-  test("只能撤銷自己工作區的 key，重複撤銷回報失敗", async () => {
-    const { store, user, workspace } = await fixture();
+  test("撤銷一次成功，重複撤銷回報失敗", async () => {
+    // 一個 store 就是一個工作區，所以「撤銷別人的 key」在新模型裡不存在
+    // —— 你連那個庫都打不開。剩下要釘的是「同一支 key 只能撤銷一次」。
+    const { store, user } = await fixture();
     const { row } = await createApiKey(
       store,
-      workspace.id,
-      user.id,
+      user.email,
       { name: "k", scopes: ["runs:create"] },
       Buffer.from("pepper"),
     );
-    expect(await revokeApiKey(store, "ws_other", row.id)).toBe(false);
-    expect(await revokeApiKey(store, workspace.id, row.id)).toBe(true);
-    expect(await revokeApiKey(store, workspace.id, row.id)).toBe(false);
+    expect(await revokeApiKey(store, row.id)).toBe(true);
+    expect(await revokeApiKey(store, row.id)).toBe(false);
     await store.close();
   });
 });

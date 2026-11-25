@@ -26,6 +26,7 @@ import {
 import type { AssistantRecord, PlatformStore, SkillRecord } from "@aicubes/kernel";
 import type { MarketplaceCubeEntry } from "@aicubes/shared";
 import type { AppConfig, Deps } from "../config";
+import { testDeps } from "./test-support";
 import {
   downloadMarketplaceEntry,
   loadOfficialResourceStates,
@@ -123,7 +124,7 @@ describe("下載 Skill：版本與就地更新", () => {
     const paths = resolvePaths(root);
     ensureDirs(paths);
     store = await openStore(paths.systemDb);
-    deps = { store, config: { paths } as unknown as AppConfig };
+    deps = testDeps(store, { paths } as unknown as AppConfig);
   });
 
   afterEach(async () => {
@@ -321,7 +322,7 @@ describe("下載 Assistant：不動頁面對應與啟用狀態", () => {
     const paths = resolvePaths(root);
     ensureDirs(paths);
     store = await openStore(paths.systemDb);
-    deps = { store, config: { paths } as unknown as AppConfig };
+    deps = testDeps(store, { paths } as unknown as AppConfig);
   });
 
   afterEach(async () => {
@@ -471,7 +472,9 @@ describe("officialResourceStatesFrom", () => {
         "skill.tone-formal",
         "1.0.0",
       );
-      const states = await loadOfficialResourceStates({ store, config: { paths } as unknown as AppConfig });
+      const states = await loadOfficialResourceStates(
+        testDeps(store, { paths } as unknown as AppConfig),
+      );
       expect(states.installed["skill.tone-formal"]).toEqual({
         id: "skill_1",
         version: "1.0.0",

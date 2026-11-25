@@ -13,9 +13,10 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   createInstallation,
   ensureDirs,
+  getBinding,
+  getCubeVersion,
   getInstallation,
   getInstallationSecret,
-  getSystemBinding,
   installSlot,
   openStore,
   resolvePaths,
@@ -26,7 +27,13 @@ import type { PlatformStore } from "@aicubes/kernel";
 import type { AppConfig, Deps } from "../config";
 import type { SlotDefinition } from "@aicubes/shared";
 import { applySlotUpdates, slotStatuses } from "./bootstrap";
-import { bindSystemSlot, systemInstallation } from "./test-support";
+import {
+  bindSystemSlot,
+  seedSystemWorkspace,
+  testDeps,
+  testResolver,
+} from "./test-support";
+import { dbInstallationView } from "./workspace-store";
 
 const AI_SLOT: SlotDefinition = {
   key: "ai",
@@ -107,7 +114,7 @@ describe("綁定版本更新", () => {
     const paths = resolvePaths(root);
     ensureDirs(paths);
     store = await openStore(paths.systemDb);
-    deps = { store, config: { paths } as unknown as AppConfig };
+    deps = testDeps(store, { paths } as unknown as AppConfig);
     for (const definition of [AI_SLOT, DB_SLOT]) {
       await installSlot(store, {
         resourceId: `official.slot.${definition.key}`,
@@ -127,11 +134,7 @@ describe("綁定版本更新", () => {
     versionId: string,
     config: Record<string, unknown> = {},
   ): Promise<string> {
-    const installation = await createInstallation(store, {
-      workspaceId: null,
-      versionId,
-      config,
-    });
+    const installation = await createInstallation(store, { versionId, config });
     await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
     return installation.id;
   }
@@ -141,7 +144,7 @@ describe("綁定版本更新", () => {
     await insertVersion(store, { id: "cv_ai_110", cubeId: "official.ai.demo", version: "1.1.0" });
     await bindAi("cv_ai_100", { baseUrl: "https://mine.example", model: "mine" });
 
-    const [ai] = await slotStatuses(store);
+    const [ai] = await slotStatuses(store, testResolver(store));
     expect(ai.update).toEqual({
       slot: "ai",
       name: "人工智慧插槽",
@@ -156,7 +159,7 @@ describe("綁定版本更新", () => {
   test("已經是最新版就不提示", async () => {
     await insertVersion(store, { id: "cv_ai_100", cubeId: "official.ai.demo", version: "1.0.0" });
     await bindAi("cv_ai_100");
-    const [ai] = await slotStatuses(store);
+    const [ai] = await slotStatuses(store, testResolver(store));
     expect(ai.update).toBeNull();
   });
 
@@ -172,7 +175,7 @@ describe("綁定版本更新", () => {
     await insertVersion(store, { id: "cv_ai_110", cubeId: "official.ai.demo", version: "1.1.0" });
     await bindAi("cv_ai_100");
 
-    const [ai] = await slotStatuses(store);
+    const [ai] = await slotStatuses(store, testResolver(store));
     expect(ai.update?.toVersion).toBe("1.1.0");
   });
 
@@ -207,7 +210,7 @@ describe("綁定版本更新", () => {
       },
     ]);
 
-    const binding = await getSystemBinding(store, "ai");
+    const binding = await getBinding(store, "ai");
     const installation = await getInstallation(store, binding!.installation_id!);
     expect(installation!.version.version).toBe("1.1.0");
     // 舊設定蓋在預設值上：使用者填的不丟、新版本新增的欄位有預設。
@@ -221,7 +224,10 @@ describe("綁定版本更新", () => {
       (await getInstallationSecret(store, installation!.id, "OPENAI_API_KEY"))?.valueEnc,
     ).toBe("enc-secret");
     // 更新後就沒有「有新版」了。
-    expect((await slotStatuses(store)).find((status) => status.slot === "ai")!.update).toBeNull();
+    expect(
+      (await slotStatuses(store, testResolver(store))).find((status) => status.slot === "ai")!
+        .update,
+    ).toBeNull();
   });
 
   test("db 插槽偵測得到，但不會被一鍵更新（要搬資料＋重啟）", async () => {
@@ -237,22 +243,41 @@ describe("綁定版本更新", () => {
       version: "1.1.0",
       type: "db-cube",
     });
-    const installation = await createInstallation(store, {
-      workspaceId: null,
-      versionId: "cv_db_100",
-    });
-    await bindSystemSlot(store, { slot: "db", installationId: installation.id });
+    // `db` 的綁定不是 `bindings` 的一列，也沒有 `cube_installations` 的資料列：
+    // 它是系統庫的 `workspaces.db_pointer`，由應用層合成安裝視圖交給插槽解析
+    // （規劃書 §3、`services/workspace-store.ts:dbInstallationView()`）。
+    const dbVersion = (await getCubeVersion(store, "cv_db_100"))!;
+    const workspaceId = await seedSystemWorkspace(store);
+    const dbView = dbInstallationView(
+      workspaceId,
+      {
+        kind: "cube",
+        cubeId: dbVersion.cubeId,
+        version: dbVersion.version,
+        entry: dbVersion.manifest.entry ?? "dist/index.js",
+        config: {},
+      },
+      dbVersion.manifest,
+    );
+    const resolver = { ...testResolver(store), workspaceId, db: dbView };
+    const dbDeps: Deps = {
+      ...deps,
+      workspaces: { ...deps.workspaces, resolver: async () => resolver },
+    };
 
-    const db = (await slotStatuses(store)).find((status) => status.slot === "db")!;
+    // 注意：`slotStatuses()` 目前會用 `getInstallation(detail.installation.id)` 重查，
+    // 合成出來的 db 安裝查不到（`cube_installations` 沒有那一列），所以這條在
+    // `services/bootstrap.ts:222` 修好之前是紅的 —— 不是測試鋪錯資料。
+    const db = (await slotStatuses(store, resolver)).find((status) => status.slot === "db")!;
     expect(db.update?.toVersion).toBe("1.1.0");
     expect(db.update?.blockedReason).toContain("資料庫插槽");
 
-    const results = await applySlotUpdates(deps);
+    const results = await applySlotUpdates(dbDeps);
     expect(results).toHaveLength(1);
     expect(results[0].ok).toBe(false);
     expect(results[0].reason).toContain("資料庫插槽");
-    const binding = await getSystemBinding(store, "db");
-    expect(binding?.installation_id).toBe(installation.id);
+    // 被擋下就不能偷偷寫一條 `bindings`（正式流程裡 db 根本不會有那一列）。
+    expect(await getBinding(store, "db")).toBeNull();
   });
 
   test("只更新指定插槽（單一插槽按鈕）", async () => {
@@ -261,7 +286,7 @@ describe("綁定版本更新", () => {
     await bindAi("cv_ai_100");
 
     expect(await applySlotUpdates(deps, { slots: ["db"] })).toEqual([]);
-    const binding = await getSystemBinding(store, "ai");
+    const binding = await getBinding(store, "ai");
     const before = await getInstallation(store, binding!.installation_id!);
     expect(before!.version.version).toBe("1.0.0");
 

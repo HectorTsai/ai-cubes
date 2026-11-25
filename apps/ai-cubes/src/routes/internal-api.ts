@@ -189,6 +189,13 @@ export async function handleInternalRun(
     return jsonError(503, "internal.cube_missing", "cube entry file is not present");
   }
 
+  // 工具在宿主執行，要讀的是**這個租戶**的庫。HTTP 進來的那條路沒有 ALS
+  // 上下文（`deps.store` 會落到系統工作區），所以這裡明確把租戶的庫拿出來。
+  const tenantStore = await deps.workspaces.forWorkspace(claims.tenant);
+  if (!tenantStore) {
+    return jsonError(503, "internal.workspace_db_missing", "tenant workspace has no database");
+  }
+
   usedJti.set(claims.jti, claims.exp * 1000);
   activeRuns.count += 1;
 
@@ -253,14 +260,14 @@ export async function handleInternalRun(
         if (!id || !name) return;
         const outcome = await runToolCall(
           {
-            store: deps.store,
+            store: tenantStore,
             workspaceId: claims.tenant,
             resolver: await deps.workspaces.resolver(),
             runId: plan.runId,
           },
           { name, args: request.args, allowed: claims.allow.tools },
         );
-        await writeAudit(deps.store, {
+        await writeAudit(tenantStore, {
           actorType: "agent",
           actorId: plan.agent.id,
           workspaceId: claims.tenant,

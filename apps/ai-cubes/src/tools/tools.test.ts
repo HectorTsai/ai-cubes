@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { ensureDirs, openStore, resolvePaths } from "@aicubes/kernel";
 import type { PlatformStore } from "@aicubes/kernel";
 import { getTool, listToolSpecs, runToolCall } from ".";
-import { bindSystemSlot, seedSystemWorkspace } from "../services/test-support";
+import { bindSystemSlot, seedSystemWorkspace, testResolver } from "../services/test-support";
 import { capToolContent, TOOL_RESULT_MAX_BYTES } from "./types";
 import { validateToolArgs } from "./validate";
 
@@ -80,7 +80,12 @@ describe("runToolCall（宿主端唯一執行入口）", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  const ctx = () => ({ store, workspaceId: "ws_test", runId: "run_test" });
+  const ctx = () => ({
+    store,
+    workspaceId: "ws_test",
+    resolver: testResolver(store),
+    runId: "run_test",
+  });
 
   test("清單裡有一顆唯讀工具，且規格帶得出去", () => {
     const specs = listToolSpecs();
@@ -120,11 +125,14 @@ describe("runToolCall（宿主端唯一執行入口）", () => {
 
   test("系統工作區：講「這就是平台本身」＋綁定頁是 /bindings", async () => {
     const systemId = await seedSystemWorkspace(store);
-    const outcome = await runToolCall({ store, workspaceId: systemId, runId: "run_sys" }, {
-      name: "workspace_status",
-      args: { include: "slots" },
-      allowed: ["workspace_status"],
-    });
+    const outcome = await runToolCall(
+      { store, workspaceId: systemId, resolver: testResolver(store), runId: "run_sys" },
+      {
+        name: "workspace_status",
+        args: { include: "slots" },
+        allowed: ["workspace_status"],
+      },
+    );
     expect(outcome.ok).toBe(true);
     expect(outcome.content).toContain("這是系統工作區（＝平台本身）");
     expect(outcome.content).toContain("綁定頁：/bindings");

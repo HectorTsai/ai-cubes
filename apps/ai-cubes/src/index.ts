@@ -4,7 +4,7 @@ import { createApp, createInternalApp } from "./app";
 import { loadConfig } from "./config";
 import type { Deps } from "./config";
 import { createStoreProxy, openWorkspaceStores } from "./services/workspace-store";
-import { migrateAuditToSink, openAuditSink } from "./services/audit-sink";
+import { openAuditSink } from "./services/audit-sink";
 import { adoptLegacyOfficialResources, ensureOfficialSlots } from "./services/bootstrap";
 import { loadPlatformSettings } from "./services/platform-settings";
 import { openScheduleSource } from "./services/schedule-source";
@@ -88,15 +88,6 @@ if (!systemWorkspace || !systemStore) {
     const audit = await openAuditSink(deps);
     if (audit) {
       console.log(`[ai-cubes] audit sink: ${audit.cubeId}@${audit.version}`);
-      try {
-        const migration = await migrateAuditToSink(deps, audit.sink);
-        if (migration.migrated > 0) {
-          console.log(`[ai-cubes] migrated ${migration.migrated} legacy audit record(s) into the sink`);
-        }
-      } catch (error) {
-        // 搬不過去就算了：稽核照寫，舊資料留在表裡，下次開機再試（遷移標記沒設）。
-        console.error("[ai-cubes] 舊稽核紀錄搬移失敗，平台照常啟動：", error);
-      }
     } else {
       console.warn(
         "[ai-cubes] audit 插槽未綁定，平台不會記錄稽核（可在 /bindings/audit 綁定一顆 audit-cube）",
@@ -130,5 +121,12 @@ console.log(`[ai-cubes] internal http://127.0.0.1:${config.internalPort}`);
 // `schedule` 插槽（核心）：載入綁定的 schedule-cube，之後每分鐘由引擎問一次
 // 「有沒有到期的工作」。沒有綁定時引擎照樣跑，問不到工作就不做事 —— 綁定之後
 // 下一個 tick 自動接上（換綁定／改設定會走 `reloadPlatformSlot`）。
-await openScheduleSource(deps);
-startScheduleEngine(deps);
+//
+// 它跟其他平台東西一樣屬於**系統工作區**，所以還沒有工作區（尚未 setup）時
+// 不能啟動：那時 `deps.store` 解析不到任何庫。
+if (systemWorkspace && systemStore) {
+  await workspaces.run(systemWorkspace.id, async () => {
+    await openScheduleSource(deps);
+  });
+  startScheduleEngine(deps);
+}

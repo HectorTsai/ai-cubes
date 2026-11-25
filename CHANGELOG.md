@@ -8,6 +8,25 @@
 
 ## [Unreleased]
 
+### 變更：平台拆成「系統庫／工作區庫」兩個資料庫角色（平台 v8.10／應用層 v1.46）
+
+**破壞性變更：升級＝刪掉 `data/` 重跑 `/setup`，沒有 migration。** 原本「所有資料都在 `db` 插槽那一顆 db-cube」的模型，拆成兩個角色（規格：`docs/規格草案-工作區資料庫.md`）：
+
+| | 系統庫 | 工作區庫 |
+| --- | --- | --- |
+| 位置 | `data/platform.db`（sqlite，`bun:sqlite` 直接開） | 該工作區 `db` 插槽綁定的 db-cube（BYO，例如 `official.db.mariadb`） |
+| 表 | 5 張：`meta`／`workspaces`／`settings`／`jwt_keys`／`sessions` | 13 張：`users`／`bindings`／`cube_versions`／`cube_installations`／`slots`／`skills`／`assistants`／`page_assistants`／`secrets`／`runs`／`usage_records`／`api_keys`／`agent_nodes` |
+
+- **表名全部去掉 `sys_` 前綴**（`sys_users`→`users`、`sys_bindings`→`bindings`、`sys_cube_versions`→`cube_versions`……），兩邊沒有任何一張表重名；工作區庫的 schema 版本記在系統庫的 `workspaces.schema_version`，工作區庫自己沒有 `meta`。
+- **`workspaces` 沒有 `owner_id`**：改成 `owner_email` 文字欄（跨庫沒有外鍵）；`kind = 'platform'` 的那一列就是系統工作區，`getSystemWorkspace()` 查它、不再 JOIN `users`（`packages/kernel/src/auth.ts:148`）。
+- **`bindings` 沒有 `workspace_id`／`scope`／`scope_key`／`id`**，主鍵是 `slot`；`binding_mode` 只有 `bound`／`none`。插槽繼承改成跨庫三態（平台 §4.5）：`developer_access` 的 `fallback`／`only`／`off` 只在系統工作區那一列有意義；`db` 插槽的答案永遠是系統庫的 `workspaces.db_pointer`，`bindings` 不會有 `db` 這一列（`apps/ai-cubes/src/services/workspace-db.ts:8-10`）。
+- **`data/platform.json` 作廢**，`data/system.db` 不再是產品路徑（只剩測試暫存檔）；**`official.db.sqlite` 下架**，不再出現在市集與 setup 選項，setup 只列 `cubes/official/*` 裡 `type: "db-cube"` 的（目前是 `official.db.mariadb`，`apps/ai-cubes/src/services/builtin-db-cubes.ts:35`）。系統庫的 sqlite **不是 cube**、不可綁、AI 看不到。
+- **沒有 migration 鏈**：`packages/kernel/src/migrations.ts` 已刪除，啟動只跑 `ensureSystemSchema()`（`packages/kernel/src/schema.ts:315`）與各工作區的 `ensureWorkspaceSchema()`（`packages/kernel/src/schema.ts:329`），兩者都是 `CREATE TABLE IF NOT EXISTS`。改 schema 就刪庫重來。
+- **setup 一頁**（`/setup`）：站台名稱＋管理員＋資料庫一次送出，依序開庫→建表→系統庫插 `workspaces`→寫管理員到該庫的 `users`→寫 `db_pointer`→發 session→匯入插槽定義與官方資源；失敗時刪掉系統庫那一列、回 `/setup`（`apps/ai-cubes/src/routes/setup.ts:50`）。沒有 `pending_admin`、沒有第二次登入。
+- **執行路徑**：`請求 → cookie → sessions（系統庫）→ user（系統工作區庫）→ forWorkspace(workspace_id)`；應用層 `deps.store` 是**代理**，只有系統庫的東西（`sessions`／`workspaces`／`settings`／`jwt_keys`）明寫 `deps.system`。
+- **API Key 認證**改為逐一問每個工作區的庫（`findApiKey()`，`apps/ai-cubes/src/services/api-key-auth.ts:23`）；跨工作區用量彙總移除（`usageSummaryAll()`／`usageByWorkspace()`），用量頁只講這一個工作區，全平台數字之後併進「總覽」。
+- 文件：平台規劃書 **v8.10**（§2／§3／§4.5／§7）、應用層規劃書 **v1.46**（§3／§6）。
+
 ### 變更：`/admin` 收斂成只剩系統設定與稽核（應用層 v1.45／平台 v8.9）
 
 `/admin` 底下原本還有資源庫、市集、骨架、Skill、Assistant —— 但它們都不是「平台自己的設定」，

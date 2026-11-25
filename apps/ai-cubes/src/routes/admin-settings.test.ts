@@ -35,7 +35,7 @@ import type { AppConfig, Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { ensureSystemInstallation } from "../services/bootstrap";
 import { adminRoutes } from "./admin";
-import { bindSystemSlot, seedSystemWorkspace } from "../services/test-support";
+import { bindSystemSlot, seedSystemWorkspace, testDeps } from "../services/test-support";
 
 /** 專案根目錄；官方 cubes 在 `cubes/official`。檔案位於 apps/ai-cubes/src/routes。 */
 const PROJECT_ROOT = join(import.meta.dir, "../../../..");
@@ -119,20 +119,17 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
     ensureDirs(paths);
     const masterKey = getMasterKey(paths.masterKeyFile);
     store = await openStore(paths.systemDb);
-    deps = {
-      store,
-      config: {
-        port: 0,
-        hostname: "127.0.0.1",
-        publicUrl: "http://localhost:7000",
-        internalPort: 0,
-        nodeId: "test",
-        paths,
-        masterKey,
-        apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),
-        masterKeyFile: paths.masterKeyFile,
-      } as AppConfig,
-    };
+    deps = testDeps(store, {
+      port: 0,
+      hostname: "127.0.0.1",
+      publicUrl: "http://localhost:7000",
+      internalPort: 0,
+      nodeId: "test",
+      paths,
+      masterKey,
+      apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),
+      masterKeyFile: paths.masterKeyFile,
+    } as AppConfig);
 
     await seedSystemWorkspace(store);
     await seedOfficialCubes(store, paths, PROJECT_ROOT);

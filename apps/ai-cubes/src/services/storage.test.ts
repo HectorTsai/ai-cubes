@@ -2,7 +2,13 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { createInstallation, ensureDirs, openStore, resolvePaths, setBinding } from "@aicubes/kernel";
+import {
+  createInstallation,
+  deleteBinding,
+  ensureDirs,
+  openStore,
+  resolvePaths,
+} from "@aicubes/kernel";
 import type { PlatformStore } from "@aicubes/kernel";
 import type { AppConfig, Deps } from "../config";
 import {
@@ -16,7 +22,7 @@ import {
   safeDeleteCandidates,
   usedBytes,
 } from "./storage";
-import { bindSystemSlot, systemInstallation } from "./test-support";
+import { bindSystemSlot, testDeps } from "./test-support";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -61,7 +67,7 @@ describe("storage 配額與清理", () => {
     const paths = resolvePaths(root);
     ensureDirs(paths);
     store = await openStore(paths.systemDb);
-    deps = { store, config: { paths } as unknown as AppConfig };
+    deps = testDeps(store, { paths } as unknown as AppConfig);
   });
 
   afterEach(async () => {
@@ -134,7 +140,7 @@ describe("storage 配額與清理", () => {
     const versionId = await insertVersion(store, { id: "cv_a", cubeId: "a", version: "1.0.0" });
     expect(await isVersionBound(store, versionId)).toBe(false);
 
-    const installation = await createInstallation(store, { workspaceId: null, versionId });
+    const installation = await createInstallation(store, { versionId });
     await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
     expect(await isVersionBound(store, versionId)).toBe(true);
   });
@@ -148,7 +154,7 @@ describe("storage 配額與清理", () => {
     const zipPath = join(paths.packagesDir, "a@1.0.0.zip");
     writeFileSync(zipPath, "zip");
 
-    const installation = await createInstallation(store, { workspaceId: null, versionId });
+    const installation = await createInstallation(store, { versionId });
     await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
 
     try {
@@ -158,11 +164,8 @@ describe("storage 配額與清理", () => {
       expect((error as { code?: string }).code).toBe("storage.version_in_use");
     }
 
-    await bindSystemSlot(store, {
-      slot: "ai",
-      installationId: null,
-      bindingMode: "inherit",
-    });
+    // 解除綁定＝刪掉那一列（恢復繼承）；`none` 是「明確不要」，語意不同。
+    await deleteBinding(store, "ai");
     await deleteVersion(deps, versionId);
 
     expect(await store.get("SELECT id FROM cube_versions WHERE id = ?", versionId)).toBeNull();
@@ -202,7 +205,7 @@ describe("storage 配額與清理", () => {
       createdAt: Date.now() - 40 * DAY_MS,
     });
     await insertVersion(store, { id: "cv_old_110", cubeId: "old", version: "1.1.0" });
-    const installation = await createInstallation(store, { workspaceId: null, versionId });
+    const installation = await createInstallation(store, { versionId });
     await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
 
     const result = await cleanupUnusedVersions(deps);
@@ -247,7 +250,7 @@ describe("安全刪除舊版", () => {
     const paths = resolvePaths(root);
     ensureDirs(paths);
     store = await openStore(paths.systemDb);
-    deps = { store, config: { paths } as unknown as AppConfig };
+    deps = testDeps(store, { paths } as unknown as AppConfig);
   });
 
   afterEach(async () => {
@@ -270,20 +273,14 @@ describe("安全刪除舊版", () => {
   test("綁定中的舊版不會被選中，解除綁定後才會", async () => {
     await insertVersion(store, { id: "cv_ai_100", cubeId: "ai", version: "1.0.0" });
     await insertVersion(store, { id: "cv_ai_110", cubeId: "ai", version: "1.1.0" });
-    const installation = await createInstallation(store, {
-      workspaceId: null,
-      versionId: "cv_ai_100",
-    });
+    const installation = await createInstallation(store, { versionId: "cv_ai_100" });
     await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
 
     expect(await safeDeleteCandidates(deps)).toEqual([]);
     expect(await deleteUnusedOldVersions(deps)).toEqual({ deleted: [], skipped: [], freedBytes: 0 });
 
-    await bindSystemSlot(store, {
-      slot: "ai",
-      installationId: null,
-      bindingMode: "inherit",
-    });
+    // 解除綁定＝刪掉那一列（恢復繼承）；`none` 是「明確不要」，語意不同。
+    await deleteBinding(store, "ai");
     const result = await deleteUnusedOldVersions(deps);
     expect(result.deleted).toEqual(["ai@1.0.0"]);
     expect(result.freedBytes).toBe(1024);

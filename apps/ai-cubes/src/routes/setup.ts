@@ -13,6 +13,7 @@ import {
   getSetting,
   setSetting,
 } from "@aicubes/kernel";
+import { seedOfficialCubes } from "@aicubes/cube-loader";
 import { PLATFORM_SETTING_KEYS, registerSchema } from "@aicubes/shared";
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
@@ -151,6 +152,10 @@ export function setupRoutes(deps: Deps) {
 
       // 7. 其餘「平台自己的東西」都在這個工作區的庫裡：預設助手、插槽定義、官方資源。
       await deps.workspaces.run(workspace.id, async () => {
+        // 官方 Cube 先進資源庫：沒有它們，接下來連「要綁哪一顆」都選不出來。
+        // 開機時也會跑一次（`seedOfficialCubes()` 冪等），但第一次 setup 之前那段
+        // 是跳過的（那時還沒有工作區），所以在這裡補上。
+        await seedOfficialCubes(deps.store, deps.config.paths, deps.config.paths.root);
         const seeded = await seedDefaultAssistant(deps.store, user.id);
         if (!(await resolveAssistantForPage(deps.store, "/"))) {
           await setPageAssistant(deps.store, "/", seeded.id);
@@ -158,7 +163,9 @@ export function setupRoutes(deps: Deps) {
         await ensureOfficialSlots(deps);
         await bootstrapOfficialResources(deps);
       });
-      deps.workspaces.invalidate(workspace.id);
+      // 系統工作區那一列是**快取**的（`systemRow`）：不清掉，同一個 process 的
+      // 下一個請求還是「尚未 setup」，會把剛登入的人踢出去。
+      deps.workspaces.invalidate();
     } catch (error) {
       // 失敗就退回「沒有平台」的狀態：目錄列刪掉，下一次 POST 重新來。
       await deps.system.run("DELETE FROM workspaces WHERE id = ?", workspace.id);

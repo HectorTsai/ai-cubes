@@ -15,6 +15,7 @@ import {
 import type { PlatformStore } from "@aicubes/kernel";
 import type { AppConfig, Deps } from "../config";
 import { createApp } from "../app";
+import { testDeps } from "../services/test-support";
 
 /**
  * `/bindings` 是**同一個入口、兩種人**（應用層規劃書 §3）：
@@ -40,20 +41,17 @@ describe("GET /bindings 依角色分流", () => {
     ensureDirs(paths);
     const masterKey = getMasterKey(paths.masterKeyFile);
     store = await openStore(paths.systemDb);
-    deps = {
-      store,
-      config: {
-        port: 0,
-        hostname: "127.0.0.1",
-        publicUrl: "http://localhost:7000",
-        internalPort: 0,
-        nodeId: "test",
-        paths,
-        masterKey,
-        apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),
-        masterKeyFile: paths.masterKeyFile,
-      } as AppConfig,
-    };
+    deps = testDeps(store, {
+      port: 0,
+      hostname: "127.0.0.1",
+      publicUrl: "http://localhost:7000",
+      internalPort: 0,
+      nodeId: "test",
+      paths,
+      masterKey,
+      apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),
+      masterKeyFile: paths.masterKeyFile,
+    } as AppConfig);
     app = createApp(deps);
 
     const admin = await createUser(store, {
@@ -62,7 +60,10 @@ describe("GET /bindings 依角色分流", () => {
       passwordHash: "x",
       role: "system_admin",
     });
-    await createWorkspace(store, admin.id, "管理員");
+    const adminWorkspace = await createWorkspace(store, {
+      ownerEmail: admin.email,
+      displayName: "管理員",
+    });
 
     const dev = await createUser(store, {
       email: "dev@example.com",
@@ -70,10 +71,17 @@ describe("GET /bindings 依角色分流", () => {
       passwordHash: "x",
       role: "developer",
     });
-    await createWorkspace(store, dev.id, "開發者");
+    const devWorkspace = await createWorkspace(store, {
+      ownerEmail: dev.email,
+      displayName: "開發者",
+    });
 
-    adminCookie = `cf_session=${(await createSession(store, admin.id, {})).token}`;
-    devCookie = `cf_session=${(await createSession(store, dev.id, {})).token}`;
+    adminCookie = `cf_session=${
+      (await createSession(store, { userId: admin.id, workspaceId: adminWorkspace.id }, {})).token
+    }`;
+    devCookie = `cf_session=${
+      (await createSession(store, { userId: dev.id, workspaceId: devWorkspace.id }, {})).token
+    }`;
   });
 
   afterAll(async () => {

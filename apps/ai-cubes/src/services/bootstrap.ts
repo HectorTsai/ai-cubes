@@ -219,7 +219,10 @@ export async function slotStatuses(
       let update: SlotUpdate | null = null;
 
       if (installationId) {
-        const installation = await getInstallation(store, installationId);
+        // 直接用解析出來的那一份，不要拿 id 回資料庫重查：`db` 插槽的安裝是
+        // 應用層從 `workspaces.db_pointer` **合成**的（`db_<workspaceId>`），
+        // `cube_installations` 裡沒有那一列，重查只會得到「安裝已不存在」。
+        const installation = detail.installation;
         if (!installation) {
           error = "綁定指向的安裝已不存在";
         } else {
@@ -426,11 +429,19 @@ export async function applySlotUpdates(
  * **一個插槽定義都沒有時一律不算就緒**：那代表插槽還沒從市集安裝，平台連
  * 「要綁哪幾個」都還不知道，不能因為「空集合全部通過」就放行。
  */
-export async function isPlatformReady(store: PlatformStore): Promise<boolean> {
+export async function isPlatformReady(
+  store: PlatformStore,
+  resolver: SlotResolver,
+): Promise<boolean> {
   const core = await listSlots(store, { core: true });
   if (core.length === 0) return false;
-  const bindings = await Promise.all(core.map((slot) => getBinding(store, slot.definition.key)));
-  return bindings.every((binding) => Boolean(binding));
+  // 走 `resolveSlotDetail()` 而不是直接看 `bindings`：`db` 插槽的答案在系統庫的
+  // `workspaces.db_pointer`（`bindings` 沒有那一列），只看綁定表會永遠 false。
+  for (const { definition } of core) {
+    const detail = await resolveSlotDetail(store, definition.key, resolver);
+    if (!detail.installation) return false;
+  }
+  return true;
 }
 
 export interface ResourceBootstrapResult {

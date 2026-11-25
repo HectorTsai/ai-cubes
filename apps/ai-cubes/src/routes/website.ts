@@ -29,14 +29,14 @@ export function websiteRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
   router.get("/", async (c) => {
-    if (!(await isBootstrapComplete(deps.store))) return c.redirect("/setup");
+    if (!(await isBootstrapComplete(deps.system))) return c.redirect("/setup");
     return c.html(landingPage());
   });
 
   router.get("/docs", (c) => c.html(docsPage(c.get("user"))));
 
   router.get("/login", async (c) => {
-    if (!(await isBootstrapComplete(deps.store))) return c.redirect("/setup");
+    if (!(await isBootstrapComplete(deps.system))) return c.redirect("/setup");
     const user = c.get("user");
     if (user) return c.redirect(homeFor(user.role));
     // auth 插槽還沒就緒 → 本機管理員登入（`platformLogin()` 的 local 分支）。
@@ -44,17 +44,17 @@ export function websiteRoutes(deps: Deps) {
     if (!(await loadAuthCube(deps))) {
       return c.html(loginPage(undefined, { allowRegister: false, localAuth: true }));
     }
-    const settings = await loadPlatformSettings(deps.store);
+    const settings = await loadPlatformSettings(deps.system);
     return c.html(loginPage(undefined, { allowRegister: settings.registration }));
   });
 
   router.post("/login", async (c) => {
-    if (!(await isBootstrapComplete(deps.store))) return c.redirect("/setup");
+    if (!(await isBootstrapComplete(deps.system))) return c.redirect("/setup");
     const localAuth = !(await loadAuthCube(deps));
     const retry = async (message: string, status: 400 | 401) => {
       const allowRegister = localAuth
         ? false
-        : (await loadPlatformSettings(deps.store)).registration;
+        : (await loadPlatformSettings(deps.system)).registration;
       return c.html(loginPage(message, { allowRegister, localAuth }), status);
     };
     const body = await c.req.parseBody();
@@ -86,13 +86,13 @@ export function websiteRoutes(deps: Deps) {
   });
 
   router.get("/register", async (c) => {
-    if (!(await isBootstrapComplete(deps.store))) return c.redirect("/setup");
+    if (!(await isBootstrapComplete(deps.system))) return c.redirect("/setup");
     if (!(await loadAuthCube(deps))) {
       return errorPage(403, "尚未綁定 auth 插槽，目前不開放註冊。請先由系統管理員綁定 auth。");
     }
     const user = c.get("user");
     if (user) return c.redirect(homeFor(user.role));
-    const settings = await loadPlatformSettings(deps.store);
+    const settings = await loadPlatformSettings(deps.system);
     // 關掉註冊不是 404：這是管理員的選擇，直接說明白，不讓人以為網址打錯。
     if (!settings.registration) {
       return c.html(loginPage("這個站台目前不開放註冊，請聯絡管理員。"), 403);
@@ -101,11 +101,11 @@ export function websiteRoutes(deps: Deps) {
   });
 
   router.post("/register", async (c) => {
-    if (!(await isBootstrapComplete(deps.store))) return c.redirect("/setup");
+    if (!(await isBootstrapComplete(deps.system))) return c.redirect("/setup");
     if (!(await loadAuthCube(deps))) {
       return errorPage(403, "尚未綁定 auth 插槽，目前不開放註冊。請先由系統管理員綁定 auth。");
     }
-    const settings = await loadPlatformSettings(deps.store);
+    const settings = await loadPlatformSettings(deps.system);
     if (!settings.registration) {
       return c.html(loginPage("這個站台目前不開放註冊，請聯絡管理員。"), 403);
     }

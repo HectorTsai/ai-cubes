@@ -28,6 +28,21 @@ export interface BuiltinDbCube {
   defaultConfig: Record<string, unknown>;
 }
 
+/**
+ * 已經下架的 db-cube：**目錄還在**（舊資料與 cube 自己的測試還會用到它的檔案），
+ * 但 setup 平常不提供 —— 「平台不允許用 sqlite」是產品決定，不是還沒做
+ * （`docs/規格草案-工作區資料庫.md` §2.6）。
+ *
+ * 只有設了 `AICUBES_ALLOW_SQLITE_DB=1` 才看得到它：那是給**開發與測試**用的
+ * 逃生門（跑不起 MariaDB 時要有東西能驗整條 setup 流程），產品安裝不該有人
+ * 去設它，而預設值就是「看不到」。
+ */
+const RETIRED_DB_CUBES = new Set(["official.db.sqlite"]);
+
+function allowRetired(): boolean {
+  return process.env.AICUBES_ALLOW_SQLITE_DB === "1";
+}
+
 function officialDir(paths: Paths, slug: string): string {
   return join(paths.root, "cubes", "official", slug);
 }
@@ -47,6 +62,7 @@ export function listBuiltinDbCubes(paths: Paths): BuiltinDbCube[] {
       continue;
     }
     if (manifest.type !== "db-cube") continue;
+    if (RETIRED_DB_CUBES.has(manifest.id) && !allowRetired()) continue;
 
     let fields: ConfigField[] = [];
     if (manifest.configSchema) {

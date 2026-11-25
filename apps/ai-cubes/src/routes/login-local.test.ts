@@ -1,21 +1,22 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
-  bootstrapSystemAdmin,
   createUser,
   createWorkspace,
   deriveSubkey,
   ensureDirs,
   getMasterKey,
+  markBootstrapComplete,
   openStore,
   resolvePaths,
 } from "@aicubes/kernel";
 import type { PlatformStore } from "@aicubes/kernel";
 import type { AppConfig, Deps } from "../config";
 import { createApp } from "../app";
-import { bindSystemSlot } from "../services/test-support";
+import { createStoreProxy, openWorkspaceStores } from "../services/workspace-store";
+import { bindSystemSlot, testDeps } from "../services/test-support";
 
 /**
  * 平台登入＝系統工作區那個機器人的 auth-cube 會員（平台規劃書 §1.3）。
@@ -37,20 +38,17 @@ describe("平台登入：auth 就緒前用本機管理員憑證", () => {
     ensureDirs(paths);
     const masterKey = getMasterKey(paths.masterKeyFile);
     store = await openStore(paths.systemDb);
-    deps = {
-      store,
-      config: {
-        port: 0,
-        hostname: "127.0.0.1",
-        publicUrl: "http://localhost:7000",
-        internalPort: 0,
-        nodeId: "test",
-        paths,
-        masterKey,
-        apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),
-        masterKeyFile: paths.masterKeyFile,
-      } as AppConfig,
-    };
+    deps = testDeps(store, {
+      port: 0,
+      hostname: "127.0.0.1",
+      publicUrl: "http://localhost:7000",
+      internalPort: 0,
+      nodeId: "test",
+      paths,
+      masterKey,
+      apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),
+      masterKeyFile: paths.masterKeyFile,
+    } as AppConfig);
     app = createApp(deps);
   });
 
@@ -83,11 +81,20 @@ describe("平台登入：auth 就緒前用本機管理員憑證", () => {
       memoryCost: 65536,
       timeCost: 3,
     });
-    await bootstrapSystemAdmin(store, {
+    // 新模型沒有 `bootstrapSystemAdmin()`：setup 就是「系統庫建目錄列、
+    // 工作區庫建管理員、標記 bootstrap 完成」這三步（`routes/setup.ts`）。
+    await createUser(store, {
       email: "admin@example.com",
       displayName: "管理員",
       passwordHash,
+      role: "system_admin",
     });
+    await createWorkspace(store, {
+      ownerEmail: "admin@example.com",
+      displayName: "管理員",
+      kind: "platform",
+    });
+    await markBootstrapComplete(store);
     expect((await app.request("/admin/settings")).status).toBe(401);
     expect((await app.request("/bindings")).status).toBe(401);
   });
@@ -126,7 +133,7 @@ describe("平台登入：auth 就緒前用本機管理員憑證", () => {
       passwordHash,
       role: "developer",
     });
-    await createWorkspace(store, dev.id, "開發者");
+    await createWorkspace(store, { ownerEmail: dev.email, displayName: "開發者" });
 
     const res = await login("dev@example.com", "dev-password-8");
     expect(res.status).toBe(401);
@@ -147,18 +154,29 @@ describe("平台登入：auth 就緒前用本機管理員憑證", () => {
  * `VIRTUAL_ADMIN` 後管理員建完帳號就被鎖在 `/bindings` 外面。
  */
 describe("POST /setup 直接簽發 session", () => {
+  const PROJECT_ROOT = join(import.meta.dir, "../../../..");
   let root: string;
-  let store: PlatformStore;
+  let workspaces: Awaited<ReturnType<typeof openWorkspaceStores>>;
   let app: ReturnType<typeof createApp>;
 
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), "aicubes-setup-cookie-"));
     const paths = resolvePaths(root);
     ensureDirs(paths);
+    // `/setup` 現在真的去開一個 db-cube，而且要把官方插槽／資源從市集裝進來；
+    // 暫存資料根裡沒有這兩份（<2MB），從專案根複製。
+    cpSync(join(PROJECT_ROOT, "cubes"), join(paths.root, "cubes"), { recursive: true });
+    cpSync(join(PROJECT_ROOT, "data", "marketplace"), join(paths.dataDir, "marketplace"), {
+      recursive: true,
+    });
     const masterKey = getMasterKey(paths.masterKeyFile);
-    store = await openStore(paths.systemDb);
+    // 這個測試必須走**正式的兩個資料庫角色**（系統庫＋工作區庫）：`/setup`
+    // 自己就是「開一個新工作區庫」的那支流程，單一測試庫假不出這個狀態。
+    workspaces = await openWorkspaceStores(paths);
     const deps: Deps = {
-      store,
+      store: createStoreProxy(workspaces),
+      system: workspaces.system,
+      workspaces,
       config: {
         port: 0,
         hostname: "127.0.0.1",
@@ -175,18 +193,25 @@ describe("POST /setup 直接簽發 session", () => {
   });
 
   afterAll(async () => {
-    await store?.close();
+    await workspaces?.close();
     rmSync(root, { recursive: true, force: true });
   });
 
   test("初始化完成就帶 cookie，不用再登入就能進 /bindings", async () => {
+    // 這條測試要驗的是「setup 會直接發 session」，不是「哪一顆 db-cube 能用」。
+    // 跑測試時沒有 MariaDB，所以打開那個**只給開發與測試**的逃生門，讓 setup
+    // 也能選內建的 sqlite cube（產品預設看不到它，見 `builtin-db-cubes.ts`）。
+    process.env.AICUBES_ALLOW_SQLITE_DB = "1";
     const res = await app.request("/setup", {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
+        siteName: "測試站台",
         displayName: "系統管理員",
         email: "root@example.com",
         password: "setup-password-8",
+        dbCube: "official.db.sqlite",
+        "config.path": join(root, "data", "workspace.db"),
       }).toString(),
     });
     expect(res.status).toBe(302);

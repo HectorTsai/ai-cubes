@@ -31,7 +31,7 @@
   },
   "owner": "Ai-Cubes",
   "license": "internal",
-  "description": "把稽核寫進資料庫插槽裡那顆資料庫的 sys_audit_db 表（SQLite 與 MariaDB 都吃同一份 SQL）。這顆 Cube 依賴資料庫插槽：平台要先把資料庫插槽綁好才能選用它，缺綁定時綁定頁會直接拒絕並說明要綁哪一個插槽。表在第一次載入時自己建立，換綁平台資料庫時這張表會跟著平台資料一起搬（platform-tables）。保留天數與每頁筆數是這顆 Cube 自己的設定（config.schema.json）。",
+  "description": "把稽核寫進資料庫插槽裡那顆資料庫的 audit_db 表（SQLite 與 MariaDB 都吃同一份 SQL）。這顆 Cube 依賴資料庫插槽：平台要先把資料庫插槽綁好才能選用它，缺綁定時綁定頁會直接拒絕並說明要綁哪一個插槽。表在第一次載入時自己建立，換綁平台資料庫時這張表會跟著平台資料一起搬（platform-tables）。保留天數與每頁筆數是這顆 Cube 自己的設定（config.schema.json）。",
   "defaultConfig": {
     "retentionDays": 180,
     "pageSize": 200

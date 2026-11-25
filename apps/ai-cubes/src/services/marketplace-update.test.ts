@@ -27,7 +27,7 @@ import type { PlatformStore } from "@aicubes/kernel";
 import type { SlotDefinition } from "@aicubes/shared";
 import type { AppConfig, Deps } from "../config";
 import { rebindPlatformCubeVersion } from "./marketplace-update";
-import { bindSystemSlot, systemInstallation } from "./test-support";
+import { bindSystemSlot, testDeps } from "./test-support";
 
 const AI_SLOT: SlotDefinition = {
   key: "ai",
@@ -117,7 +117,7 @@ describe("rebindPlatformCubeVersion", () => {
     const paths = resolvePaths(root);
     ensureDirs(paths);
     store = await openStore(paths.systemDb);
-    deps = { store, config: { paths } as unknown as AppConfig };
+    deps = testDeps(store, { paths } as unknown as AppConfig);
     await installSlot(store, { resourceId: "official.slot.ai", version: "1.1.0", definition: AI_SLOT });
     await installSlot(store, { resourceId: "official.slot.db", version: "1.1.0", definition: DB_SLOT });
   });
@@ -131,7 +131,6 @@ describe("rebindPlatformCubeVersion", () => {
     const oldId = await insertVersion(store, { id: "cv_ai_100", version: "1.0.0" });
     const newId = await insertVersion(store, { id: "cv_ai_110", version: "1.1.0" });
     const installation = await createInstallation(store, {
-      workspaceId: null,
       versionId: oldId,
       config: { baseUrl: "http://ai.local", model: "mock-1" },
       status: "active",
@@ -155,7 +154,6 @@ describe("rebindPlatformCubeVersion", () => {
     const oldId = await insertVersion(store, { id: "cv_ai_100", version: "1.0.0" });
     await insertVersion(store, { id: "cv_ai_200", version: "2.0.0", provides: [] });
     const installation = await createInstallation(store, {
-      workspaceId: null,
       versionId: oldId,
       status: "active",
     });
@@ -171,71 +169,20 @@ describe("rebindPlatformCubeVersion", () => {
     expect(after.version.id).toBe(oldId);
   });
 
-  test("db 插槽不自動換：保留舊版並叫管理員去資料庫插槽頁", async () => {
-    const oldId = await insertVersion(store, {
-      id: "cv_db_100",
-      version: "1.0.0",
-      type: "db-cube",
-      provides: [{ capability: "db.platform", version: "1.0" }],
-    });
-    await insertVersion(store, {
-      id: "cv_db_110",
-      version: "1.1.0",
-      type: "db-cube",
-      provides: [{ capability: "db.platform", version: "1.0" }],
-    });
-    const installation = await createInstallation(store, {
-      workspaceId: null,
-      versionId: oldId,
-      status: "active",
-    });
-    await bindSystemSlot(store, { slot: "db", installationId: installation.id });
-
-    const result = await rebindPlatformCubeVersion(deps, CUBE_ID, "1.1.0");
-
-    expect(result.rebound).toEqual([]);
-    expect(result.skipped[0]?.reason).toContain("資料庫插槽");
-    expect((await getInstallation(store, installation.id))!.version.id).toBe(oldId);
-  });
-
-  test("工作區安裝不動，只回報還有幾個工作區在用", async () => {
+  test("只換綁定的那一個 installation，同一個庫裡其他安裝不動", async () => {
     const oldId = await insertVersion(store, { id: "cv_ai_100", version: "1.0.0" });
     const newId = await insertVersion(store, { id: "cv_ai_110", version: "1.1.0" });
-    const platform = await createInstallation(store, {
-      workspaceId: null,
-      versionId: oldId,
-      status: "active",
-    });
-    await bindSystemSlot(store, { slot: "ai", installationId: platform.id });
-
-    await store.run(
-      "INSERT INTO users (id, email, display_name, password_hash, role, status, created_at) VALUES (?, ?, ?, ?, 'developer', 'active', ?)",
-      "usr_dev",
-      "dev@example.com",
-      "開發者",
-      "x",
-      Date.now(),
-    );
-    await store.run(
-      "INSERT INTO workspaces (id, owner_id, name, slug, status, created_at) VALUES (?, ?, ?, ?, 'active', ?)",
-      "ws_1",
-      "usr_dev",
-      "Dev",
-      "dev",
-      Date.now(),
-    );
-    const workspaceInstall = await createInstallation(store, {
-      workspaceId: "ws_1",
-      versionId: oldId,
-      status: "active",
-    });
+    const bound = await createInstallation(store, { versionId: oldId, status: "active" });
+    await bindSystemSlot(store, { slot: "ai", installationId: bound.id });
+    // 沒綁定的舊版安裝：換版只動 `bindings` 指到的那一個，不掃全部安裝。
+    const untouched = await createInstallation(store, { versionId: oldId, status: "active" });
 
     const result = await rebindPlatformCubeVersion(deps, CUBE_ID, "1.1.0");
 
-    expect(result.rebound).toHaveLength(1);
-    expect(result.workspaceInstalls).toBe(1);
-    // 平台換到新版；工作區還在舊版（那是使用者自己的設定）。
-    expect((await getInstallation(store, platform.id))!.version.id).toBe(newId);
-    expect((await getInstallation(store, workspaceInstall.id))!.version.id).toBe(oldId);
+    expect(result.rebound).toEqual([{ slot: "ai", from: "1.0.0", to: "1.1.0" }]);
+    // 這個 store 就是系統工作區自己，沒有「別的工作區在舊版」可回報。
+    expect(result.workspaceInstalls).toBe(0);
+    expect((await getInstallation(store, bound.id))!.version.id).toBe(newId);
+    expect((await getInstallation(store, untouched.id))!.version.id).toBe(oldId);
   });
 });

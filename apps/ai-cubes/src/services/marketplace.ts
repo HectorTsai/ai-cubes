@@ -217,9 +217,13 @@ async function loadBundledMarketplace(deps: Deps): Promise<LoadedMarketplace | n
     const dir = cubeDirFor(deps.config.paths, version.cubeId, version.version);
     const entryPath = join(dir, version.manifest.entry);
     if (!existsSync(entryPath)) continue;
-    const cube = await createCube(`bundled:${version.id}`, entryPath, {
+    const config = resolveRegistryDir(deps, version.manifest.defaultConfig ?? {});
+    // 快取鍵要帶設定：同一個版本在**不同資料庫**裡可能有不同的 `registryDir`
+    // （每個 root 一份 registry）。只按版本 id 快取，第二次就會拿到第一次那個
+    // 行程設定的市集 cube ——測試裡兩個暫存 root 交替跑就會踩到。
+    const cube = await createCube(`bundled:${version.id}:${String(config.registryDir ?? "")}`, entryPath, {
       id: version.cubeId,
-      config: resolveRegistryDir(deps, version.manifest.defaultConfig ?? {}),
+      config,
       log: (...args: unknown[]) => console.log("[marketplace:bundled]", ...args),
     });
     if (cube) return { installation: null, cube, source: "bundled" };

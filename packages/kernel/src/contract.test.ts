@@ -5,12 +5,14 @@ import type { PlatformStore } from "./platform-store";
 import type { InstallationView } from "./cubes";
 import {
   createInstallation,
+  deleteBinding,
+  getBinding,
   getInstallation,
-  getSystemBinding,
-  getWorkspaceBinding,
   resolveSlot,
+  resolveSlotDetail,
   setBinding,
 } from "./cubes";
+import type { SlotResolver } from "./cubes";
 import {
   PLATFORM_API_VERSION,
   missingRequiredSlots,
@@ -20,13 +22,7 @@ import {
   verifyContract,
   verifySlotCapability,
 } from "./contract";
-import {
-  bootstrapSystemAdmin,
-  createUser,
-  createWorkspace,
-  getSystemWorkspace,
-  isSystemWorkspace,
-} from "./auth";
+import { createUser, createWorkspace, getSystemWorkspace, isSystemWorkspace } from "./auth";
 import type { AssistantInput } from "./assistants";
 import { createAssistant, listPageAssistants, setPageAssistant } from "./assistants";
 import { getSlot, installSlot } from "./slots";
@@ -42,12 +38,22 @@ import type { SlotDefinition } from "@aicubes/shared";
 async function systemWorkspaceId(store: PlatformStore): Promise<string> {
   const existing = await getSystemWorkspace(store);
   if (existing) return existing.id;
-  const { workspace } = await bootstrapSystemAdmin(store, {
-    email: "admin@test.local",
+  await store.run(
+    `INSERT INTO users (id, email, display_name, password_hash, role, status, created_at)
+     VALUES ('usr_admin', 'admin@test.local', '系統管理員', 'x', 'system_admin', 'active', ?)`,
+    Date.now(),
+  );
+  const workspace = await createWorkspace(store, {
+    ownerEmail: "admin@test.local",
     displayName: "系統管理員",
-    passwordHash: "not-a-real-hash",
+    kind: "platform",
   });
   return workspace.id;
+}
+
+/** 這一個 store 的插槽解析器：它就是系統工作區。 */
+function testResolver(store: PlatformStore): SlotResolver {
+  return { isSystem: true, systemStore: store, db: null };
 }
 
 /** 平台安裝＝系統工作區擁有的安裝實例。 */
@@ -56,18 +62,17 @@ async function platformInstallation(
   versionId: string,
   config?: Record<string, unknown>,
 ) {
-  return createInstallation(store, { workspaceId: await systemWorkspaceId(store), versionId, config });
+  await systemWorkspaceId(store);
+  return createInstallation(store, { versionId, config });
 }
 
 /** 一個真的開發者工作區（安裝表的 workspace_id 有 FK，不能拿假 id 塞）。 */
 async function developerWorkspace(store: PlatformStore): Promise<string> {
-  const user = await createUser(store, {
-    email: "dev@test.local",
+  const workspace = await createWorkspace(store, {
+    ownerEmail: "dev@test.local",
     displayName: "開發者",
-    passwordHash: "not-a-real-hash",
-    role: "developer",
   });
-  return (await createWorkspace(store, user.id, "開發者")).id;
+  return workspace.id;
 }
 
 /** 平台綁定＝系統工作區的綁定。 */
@@ -80,7 +85,8 @@ async function bindSystem(
     developerAccess?: DeveloperAccess;
   },
 ) {
-  return setBinding(store, { ...input, workspaceId: await systemWorkspaceId(store) });
+  await systemWorkspaceId(store);
+  return setBinding(store, input, { system: true });
 }
 
 /**
@@ -172,7 +178,6 @@ function manifest(overrides: Partial<CubeManifest> = {}): CubeManifest {
 function installationWith(cubeManifest: CubeManifest): InstallationView {
   return {
     id: "inst_test",
-    workspaceId: null,
     cubeVersionId: "cv_test",
     config: {},
     status: "unverified",
@@ -367,7 +372,7 @@ describe("插槽 API 契約（slots.capabilities）", () => {
       provides: [],
       requiresSlots: ["db"],
     });
-    const result = await verifyAgainstScope(store, installationWith(fakeAudit), null);
+    const result = await verifyAgainstScope(store, installationWith(fakeAudit), testResolver(store));
     expect(result.ok).toBe(false);
     expect(result.reasons.some((reason) => reason.includes("audit.entry"))).toBe(true);
     await store.close();
@@ -389,18 +394,29 @@ describe("requiresSlots（Cube 互相參照）", () => {
       requiresSlots: ["db"],
     });
 
-  async function boundPlatformDb(store: PlatformStore) {
+  /**
+   * 「db 插槽綁好了」在這一版是**系統庫的指標**，不是 `bindings` 那一列
+   * （見 `docs/規格草案-工作區資料庫.md` §3）。所以這裡回的是給 resolver 用的
+   * 安裝視圖，呼叫端再傳進 `testResolver()`。
+   */
+  async function boundPlatformDb(store: PlatformStore): Promise<InstallationView> {
     await installTestSlots(store);
     const versionId = await insertVersion(store, manifest({ id: "official.db", type: "db-cube" }));
     const installation = await platformInstallation(store, versionId);
-    await bindSystem(store, { slot: "db", installationId: installation.id });
-    return installation;
+    const view = await getInstallation(store, installation.id);
+    if (!view) throw new Error("安裝視圖建不起來");
+    return view;
+  }
+
+  /** 帶著 db 指標的解析器（系統工作區自己）。 */
+  function resolverWithDb(store: PlatformStore, installation: InstallationView) {
+    return { isSystem: true, systemStore: store, db: installation } as const;
   }
 
   test("插槽沒綁定時列出要綁哪一個（不是能力代號）", async () => {
     const store = await openStore(":memory:");
     await installTestSlots(store);
-    const result = await verifyAgainstScope(store, installationWith(auditDb()), null);
+    const result = await verifyAgainstScope(store, installationWith(auditDb()), testResolver(store));
     expect(result.ok).toBe(false);
     expect(result.reasons.some((reason) => reason.includes("需要先綁定 db 插槽"))).toBe(true);
     await store.close();
@@ -408,18 +424,23 @@ describe("requiresSlots（Cube 互相參照）", () => {
 
   test("插槽綁好之後預檢通過", async () => {
     const store = await openStore(":memory:");
-    await boundPlatformDb(store);
-    const result = await verifyAgainstScope(store, installationWith(auditDb()), null);
+    const dbInstallation = await boundPlatformDb(store);
+    const result = await verifyAgainstScope(
+      store,
+      installationWith(auditDb()),
+      resolverWithDb(store, dbInstallation),
+    );
     expect(result.ok).toBe(true);
     expect(result.reasons).toEqual([]);
     await store.close();
   });
 
-  test("工作區不會因為平台綁了 db 就繼承（db 不可繼承）", async () => {
+  test("開發者工作區沒有 db 指標時，需要 db 的 Cube 過不了預檢", async () => {
     const store = await openStore(":memory:");
     await boundPlatformDb(store);
-    const probe: InstallationView = { ...installationWith(auditDb()), workspaceId: "ws_test" };
-    const result = await verifyAgainstScope(store, probe, "ws_test");
+    const probe: InstallationView = installationWith(auditDb());
+    // 開發者那一側的 resolver 沒有 db（每個工作區各自一份指標）。
+    const result = await verifyAgainstScope(store, probe, testResolver(store));
     expect(result.ok).toBe(false);
     expect(result.reasons.some((reason) => reason.includes("db"))).toBe(true);
     await store.close();
@@ -429,9 +450,9 @@ describe("requiresSlots（Cube 互相參照）", () => {
     const store = await openStore(":memory:");
     await installTestSlots(store);
     const own = manifest({ id: "official.audit.self", type: "audit-cube", requiresSlots: ["audit"] });
-    expect(await missingRequiredSlots(store, own, null)).toEqual([]);
+    expect(await missingRequiredSlots(store, own, testResolver(store))).toEqual([]);
     const other = manifest({ id: "official.audit.db", type: "audit-cube", requiresSlots: ["db"] });
-    expect(await missingRequiredSlots(store, other, null)).toEqual([
+    expect(await missingRequiredSlots(store, other, testResolver(store))).toEqual([
       { slot: "db", installed: true },
     ]);
     await store.close();
@@ -440,10 +461,10 @@ describe("requiresSlots（Cube 互相參照）", () => {
   test("插槽定義沒安裝時講的是「先安裝」而不是「先綁定」", async () => {
     const store = await openStore(":memory:");
     const other = manifest({ id: "official.audit.db", type: "audit-cube", requiresSlots: ["db"] });
-    expect(await missingRequiredSlots(store, other, null)).toEqual([
+    expect(await missingRequiredSlots(store, other, testResolver(store))).toEqual([
       { slot: "db", installed: false },
     ]);
-    const result = await verifyAgainstScope(store, installationWith(other), null);
+    const result = await verifyAgainstScope(store, installationWith(other), testResolver(store));
     expect(result.reasons.some((reason) => reason.includes("需要先安裝 db 插槽"))).toBe(true);
     await store.close();
   });
@@ -467,7 +488,7 @@ describe("verifyBoundInstallation", () => {
     await bindSystem(store, { slot: "ai", installationId: aiInst.id });
     await bindSystem(store, { slot: "agent", installationId: agentInst.id });
 
-    const result = await verifyBoundInstallation(store, agentInst.id);
+    const result = await verifyBoundInstallation(store, agentInst.id, testResolver(store));
     expect(result.ok).toBe(true);
     expect((await getInstallation(store, agentInst.id))?.status).toBe("active");
     await store.close();
@@ -482,7 +503,7 @@ describe("verifyBoundInstallation", () => {
     const agentInst = await platformInstallation(store, agentVersion);
     await bindSystem(store, { slot: "agent", installationId: agentInst.id });
 
-    const result = await verifyBoundInstallation(store, agentInst.id);
+    const result = await verifyBoundInstallation(store, agentInst.id, testResolver(store));
     expect(result.ok).toBe(false);
     expect((await getInstallation(store, agentInst.id))?.status).toBe("unverified");
     await store.close();
@@ -499,14 +520,13 @@ describe("verifyBoundInstallation", () => {
 
     const probe: InstallationView = {
       id: "pending",
-      workspaceId: null,
       cubeVersionId: agentVersion,
       config: {},
       status: "unverified",
       isolationLevel: "worker",
       version: (await getInstallation(store, agentInst.id))!.version,
     };
-    const result = await verifyAgainstScope(store, probe, null);
+    const result = await verifyAgainstScope(store, probe, testResolver(store));
     expect(result.ok).toBe(false);
     expect(await getInstallation(store, "pending")).toBeNull();
     expect((await getInstallation(store, agentInst.id))?.status).toBe("unverified");
@@ -514,10 +534,15 @@ describe("verifyBoundInstallation", () => {
   });
 });
 
-describe("resolveSlot 綁定解析順序（§4.4）", () => {
-  const WS = "ws_test";
-
-  async function boundPlatformAi(store: PlatformStore, developerAccess: DeveloperAccess) {
+/**
+ * 插槽解析（§4.4／§4.1）。
+ *
+ * **跨工作區的繼承不在這裡測**：一個 store 就是一個工作區，繼承要兩個庫。
+ * 那一組（`fallback`／`only`／`off`／`none`）在 `inherit.test.ts`，用兩個
+ * `:memory:` 庫真的跨庫讀。這裡只釘「同一個庫裡」的規則。
+ */
+describe("resolveSlot 綁定解析（同一個工作區內）", () => {
+  async function boundAi(store: PlatformStore, developerAccess: DeveloperAccess = "off") {
     // 能不能開放繼承由插槽定義決定，所以要先裝定義（ai 是 inheritable: true）。
     await installTestSlots(store);
     const versionId = await insertVersion(
@@ -533,97 +558,35 @@ describe("resolveSlot 綁定解析順序（§4.4）", () => {
     return installation;
   }
 
-  test("workspace 未綁定時繼承系統綁定（developer_access = fallback）", async () => {
+  test("自己綁了就用自己的", async () => {
     const store = await openStore(":memory:");
-    const platform = await boundPlatformAi(store, "fallback");
-    expect((await resolveSlot(store, WS, "ai"))?.id).toBe(platform.id);
+    const installation = await boundAi(store);
+    expect((await resolveSlot(store, "ai", testResolver(store)))?.id).toBe(installation.id);
     await store.close();
   });
 
-  test("developer_access = off 時 workspace 拿不到", async () => {
-    const store = await openStore(":memory:");
-    await boundPlatformAi(store, "off");
-    expect(await resolveSlot(store, WS, "ai")).toBeNull();
-    await store.close();
-  });
-
-  test("workspace none 阻斷平台 fallback", async () => {
-    const store = await openStore(":memory:");
-    await boundPlatformAi(store, "fallback");
-    await setBinding(store, {
-      workspaceId: WS,
-      slot: "ai",
-      installationId: null,
-      bindingMode: "none",
-    });
-    expect(await resolveSlot(store, WS, "ai")).toBeNull();
-    await store.close();
-  });
-
-  test("workspace bound 指向他人 installation 時不 fallback 回平台", async () => {
-    const store = await openStore(":memory:");
-    const platform = await boundPlatformAi(store, "fallback");
-    await setBinding(store, {
-      workspaceId: WS,
-      slot: "ai",
-      installationId: platform.id,
-    });
-    expect(await resolveSlot(store, WS, "ai")).toBeNull();
-    await store.close();
-  });
-
-  test("developer_access = only：開發者拿到系統安裝，且不能自己綁", async () => {
-    const store = await openStore(":memory:");
-    const systemInstallation = await boundPlatformAi(store, "only");
-    const dev = await developerWorkspace(store);
-
-    expect((await resolveSlot(store, dev, "ai"))?.id).toBe(systemInstallation.id);
-    await expect(
-      setBinding(store, { workspaceId: dev, slot: "ai", installationId: systemInstallation.id }),
-    ).rejects.toThrow();
-
-    await store.close();
-  });
-
-  test("only 之後，開發者原本自綁的那條列會被忽略", async () => {
-    const store = await openStore(":memory:");
-    const systemInstallation = await boundPlatformAi(store, "fallback");
-    const dev = await developerWorkspace(store);
-    const devVersion = await insertVersion(
-      store,
-      manifest({ id: "official.ai.dev", type: "ai-cube", provides: [capability("ai.provider", "1.0")] }),
-    );
-    const own = await createInstallation(store, { workspaceId: dev, versionId: devVersion });
-    await setBinding(store, { workspaceId: dev, slot: "ai", installationId: own.id });
-    expect((await resolveSlot(store, dev, "ai"))?.id).toBe(own.id);
-
-    // 管理員改成「只能用系統那一顆」：舊的開發者綁定列刻意不刪，解析時要忽略。
-    await bindSystem(store, {
-      slot: "ai",
-      installationId: systemInstallation.id,
-      developerAccess: "only",
-    });
-    expect((await resolveSlot(store, dev, "ai"))?.id).toBe(systemInstallation.id);
-
-    await store.close();
-  });
-
-  test("系統工作區自己看得到不可繼承的插槽（db）", async () => {
+  test("`binding_mode = none` 一律解析不到（含系統工作區自己）", async () => {
     const store = await openStore(":memory:");
     await installTestSlots(store);
-    const versionId = await insertVersion(store, manifest({ id: "official.db", type: "db-cube" }));
-    const installation = await platformInstallation(store, versionId);
-    await bindSystem(store, { slot: "db", installationId: installation.id });
-
-    const system = await systemWorkspaceId(store);
-    expect((await resolveSlot(store, system, "db"))?.id).toBe(installation.id);
-    // 開發者沒有自綁、db 又不可繼承 → 解析不到。
-    expect(await resolveSlot(store, await developerWorkspace(store), "db")).toBeNull();
-
+    await bindSystem(store, { slot: "ai", installationId: null, bindingMode: "none" });
+    expect(await resolveSlot(store, "ai", testResolver(store))).toBeNull();
     await store.close();
   });
 
-  test("db 插槽不可開放繼承", async () => {
+  test("開發者政策只能寫在系統工作區的綁定上", async () => {
+    const store = await openStore(":memory:");
+    await installTestSlots(store);
+    await expect(
+      setBinding(
+        store,
+        { slot: "ai", installationId: null, bindingMode: "none", developerAccess: "fallback" },
+        { system: false },
+      ),
+    ).rejects.toThrow();
+    await store.close();
+  });
+
+  test("不可繼承的插槽不能開放給開發者（db）", async () => {
     const store = await openStore(":memory:");
     await installTestSlots(store);
     const versionId = await insertVersion(store, manifest({ id: "official.db", type: "db-cube" }));
@@ -635,6 +598,31 @@ describe("resolveSlot 綁定解析順序（§4.4）", () => {
         developerAccess: "fallback",
       }),
     ).rejects.toThrow();
+    await store.close();
+  });
+
+  test("db 插槽的答案來自系統庫的指標，不是這個庫的綁定列", async () => {
+    const store = await openStore(":memory:");
+    await installTestSlots(store);
+    // 沒有指標 → 解析不到，即使插槽定義存在。
+    expect(await resolveSlot(store, "db", testResolver(store))).toBeNull();
+    // 有指標 → 就是它（`bindings` 表裡不需要、也不應該有 db 這一列）。
+    const synthesis = {
+      id: "db_ws",
+      cubeVersionId: "official.db.mariadb@1.0.0",
+      config: {},
+      status: "active" as const,
+      isolationLevel: "worker" as const,
+      version: installationWith(manifest({ id: "official.db.mariadb", type: "db-cube" })).version,
+    };
+    const detail = await resolveSlotDetail(store, "db", {
+      isSystem: true,
+      systemStore: store,
+      db: synthesis,
+    });
+    expect(detail.installation?.id).toBe("db_ws");
+    expect(detail.source).toBe("own");
+    expect(await getBinding(store, "db")).toBeNull();
     await store.close();
   });
 });

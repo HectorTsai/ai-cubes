@@ -4,7 +4,7 @@
  * ## 這個 Cube 的角色
  *
  * `official.audit.jsonl` 把紀錄寫在檔案（一天一檔），這顆則寫進資料庫的一張
- * 表（`sys_audit_db`）。兩顆都實作同一份稽核契約（`audit.entry@1.0`），平台
+ * 表（`audit_db`）。兩顆都實作同一份稽核契約（`audit.entry@1.0`），平台
  * 不知道差別在哪；管理員在 `/admin/bindings/audit` 換綁定就是換儲存後端。
  *
  * 什麼時候會想換成這顆：希望稽核跟平台資料一起備份、或平台資料庫本來就是
@@ -27,7 +27,7 @@
  * - `query(filter)` —— 回 `{ rows, total }`；新的在前。`total` 是符合條件的
  *   **全部**筆數，平台用它算頁數。
  * - `actions(filter)` —— 出現過的動作名稱（篩選提示用）。
- * - `purge({ beforeTs })` —— `DELETE FROM sys_audit_db WHERE ts < beforeTs`，
+ * - `purge({ beforeTs })` —— `DELETE FROM audit_db WHERE ts < beforeTs`，
  *   回 `{ deleted, cutoff, retentionDays }`。沒給 `beforeTs` 就用這顆 Cube 的
  *   `retentionDays` 算：保留期是它的設定，不是平台的。
  * - `describe()` / `close()`。
@@ -52,7 +52,7 @@
 import { createHash } from "node:crypto";
 
 /** 這顆 Cube 專用的表；平台換庫時會跟著搬（`packages/kernel/src/platform-tables.ts`）。 */
-const TABLE = "sys_audit_db";
+const TABLE = "audit_db";
 
 /** 一筆記錄的欄位白名單；不在名單裡的鍵直接丟掉（規劃書 §4.6）。 */
 const DETAIL_KEYS = new Set([
@@ -105,7 +105,7 @@ const DEFAULT_PAGE_SIZE = 200;
  * 的資料庫」（沒有跑過平台 migration 的庫）也能自己長出表來。
  */
 const CREATE_TABLE = `
-CREATE TABLE IF NOT EXISTS sys_audit_db (
+CREATE TABLE IF NOT EXISTS audit_db (
   seq BIGINT NOT NULL,
   id VARCHAR(64) PRIMARY KEY,
   ts BIGINT NOT NULL,
@@ -118,8 +118,8 @@ CREATE TABLE IF NOT EXISTS sys_audit_db (
   detail_json TEXT NOT NULL DEFAULT '{}',
   hash VARCHAR(64) NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_audit_db_seq ON sys_audit_db(seq);
-CREATE INDEX IF NOT EXISTS idx_audit_db_ts ON sys_audit_db(ts);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_audit_db_seq ON audit_db(seq);
+CREATE INDEX IF NOT EXISTS idx_audit_db_ts ON audit_db(ts);
 `;
 
 function intIn(value, fallback, min, max) {

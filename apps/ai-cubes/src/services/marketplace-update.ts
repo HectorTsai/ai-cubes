@@ -19,6 +19,7 @@
 import {
   getInstallation,
   getCubeVersionByRef,
+  listWorkspaces,
   listInstallationSecrets,
   setInstallationVersion,
   verifyAgainstScope,
@@ -56,11 +57,10 @@ export async function rebindPlatformCubeVersion(
   const rows = await deps.store.all<{
     slot: string;
     installation_id: string | null;
-    workspace_id: string | null;
     version_id: string;
     version: string;
   }>(
-    `SELECT b.slot, i.id AS installation_id, i.workspace_id, v.id AS version_id, v.version AS version
+    `SELECT b.slot, i.id AS installation_id, v.id AS version_id, v.version AS version
        FROM bindings b
        JOIN cube_installations i ON i.id = b.installation_id
        JOIN cube_versions v ON v.id = i.cube_version_id
@@ -68,9 +68,11 @@ export async function rebindPlatformCubeVersion(
     cubeId,
   );
 
+  // 一個 store 就是一個工作區，所以這裡看到的綁定都屬於**這個**庫（管理員在
+  // 系統工作區按更新時，改的就是平台自己的安裝）。別的工作區的安裝不在這個庫裡，
+  // 也就不會被動到。
   for (const row of rows) {
-    // 工作區的安裝不代為更新：管理員按更新不該改到某個開發者正在用的版本。
-    if (row.workspace_id !== null || !row.installation_id) continue;
+    if (!row.installation_id) continue;
     if (row.version === version) continue;
 
     const installation = await getInstallation(deps.store, row.installation_id);
@@ -139,15 +141,25 @@ export async function rebindPlatformCubeVersion(
     result.rebound.push({ slot: row.slot, from: row.version, to: version });
   }
 
-  // 只算「還不是這個版本」的工作區安裝：已是新版的不用提醒。
-  const workspaces = await deps.store.all<{ workspace_id: string }>(
-    `SELECT DISTINCT i.workspace_id
-       FROM cube_installations i
-       JOIN cube_versions v ON v.id = i.cube_version_id
-      WHERE v.cube_id = ? AND i.workspace_id IS NOT NULL AND v.version <> ?`,
-    cubeId,
-    version,
-  );
-  result.workspaceInstalls = workspaces.length;
+  // 「還有幾個**其他**工作區的安裝停在舊版」：一個工作區一個庫，所以只能逐一
+  // 去問（`forWorkspace()` 有連線快取）。自己這一個不算 —— 它剛剛就是被更新的
+  // 那一個。
+  const self = await deps.workspaces.currentId();
+  let stale = 0;
+  for (const workspace of await listWorkspaces(deps.system)) {
+    if (workspace.id === self || !workspace.db_pointer) continue;
+    const store = await deps.workspaces.forWorkspace(workspace.id);
+    if (!store) continue;
+    const row = await store.get<{ n: number }>(
+      `SELECT COUNT(*) AS n
+         FROM cube_installations i
+         JOIN cube_versions v ON v.id = i.cube_version_id
+        WHERE v.cube_id = ? AND v.version <> ?`,
+      cubeId,
+      version,
+    );
+    stale += Number(row?.n ?? 0);
+  }
+  result.workspaceInstalls = stale;
   return result;
 }

@@ -98,12 +98,17 @@ describe("official.audit.db（DB 稽核日誌）", () => {
     await expect(openCube({ slots: { db: {} } })).rejects.toThrow(/資料庫插槽/);
   });
 
-  test("平台 migration 就建好表，cube 自己建也不會撞（IF NOT EXISTS）", async () => {
+  test("表由 cube 自己建（不再由平台 schema 代建），重開也不會撞", async () => {
+    // 稽核 sink 的表是**這顆 cube 自己的**，不屬於 13 張工作區表
+    // （`packages/kernel/src/schema.ts`）。平台只負責把資料庫插槽給它。
     const store = await openTestStore();
-    const row = await store.get<{ n: number }>("SELECT COUNT(*) AS n FROM audit_db");
-    expect(Number(row?.n)).toBe(0);
     const cube = await openCube({ slots: { db: store } });
     expect((await cube.describe()).table).toBe("audit_db");
+    const row = await store.get<{ n: number }>("SELECT COUNT(*) AS n FROM audit_db");
+    expect(Number(row?.n)).toBe(0);
+    // 第二顆 instance 對同一個庫再開一次：`IF NOT EXISTS` 不能炸。
+    const again = await openCube({ slots: { db: store } });
+    expect((await again.describe()).table).toBe("audit_db");
   });
 
   test("append 回傳的 hash 就是存進去的那一筆，新紀錄排前面", async () => {

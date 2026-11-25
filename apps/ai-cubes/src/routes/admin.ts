@@ -456,7 +456,7 @@ export function adminRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
   router.get("/overview", async (c) => {
-    if (!(await isBootstrapComplete(deps.store))) return c.redirect("/setup");
+    if (!(await isBootstrapComplete(deps.system))) return c.redirect("/setup");
     const user = requireAdmin(c);
     return c.html(
       adminDashboard({
@@ -472,7 +472,7 @@ export function adminRoutes(deps: Deps) {
         },
         runs: await recentRuns(deps.store, 8),
         slots: await slotStatuses(deps.store, await deps.workspaces.resolver()),
-        ready: await isPlatformReady(deps.store),
+        ready: await isPlatformReady(deps.store, await deps.workspaces.resolver()),
         health: await cubeHealth(deps.store),
         errors: await errorCodeBreakdown(deps.store),
       }),
@@ -2503,7 +2503,7 @@ export function adminRoutes(deps: Deps) {
     const auditStatus = await auditSinkStatus(deps.store);
     // 自動清理是排程插槽驅動的：沒綁定就什麼都不會跑，卡片必須講出來。
     const schedule = await scheduleStatus(deps.store);
-    const settings = await loadPlatformSettings(deps.store);
+    const settings = await loadPlatformSettings(deps.system);
     // 預設助手就是頁面對應的 `/`（`pageKeyCandidates()` 的最後一層）；
     // 系統設定只**顯示**它是誰，改要在 /assistants 改。
     const defaultAssistant = await resolveAssistantForPage(deps.store, "/");
