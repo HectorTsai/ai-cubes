@@ -149,11 +149,11 @@ describe("系統設定：分頁", () => {
     expect(registration.slice(0, 120)).not.toContain("checked");
   });
 
-  test("預設助手只顯示、不提供下拉：改要在 /admin/assistants 的「頁面 → 助手」", () => {
+  test("預設助手只顯示、不提供下拉：改要在 /assistants 的「頁面 → 助手」", () => {
     const html = page({ tab: "site", defaultAssistant: { slug: "page-helper", name: "頁面助手" } });
     expect(html).toContain("預設助手（頁面對應");
     expect(html).toContain("頁面助手");
-    expect(html).toContain('href="/admin/assistants"');
+    expect(html).toContain('href="/assistants"');
     // 系統設定不再有「選一個預設助手」的控件（那會變成第二個真相）。
     expect(html).not.toContain('name="defaultAssistantSlug"');
   });
@@ -162,6 +162,6 @@ describe("系統設定：分頁", () => {
     const html = page({ tab: "site", defaultAssistant: null });
     expect(html).toContain("還沒有設定預設助手");
     expect(html).toContain("頁面對應");
-    expect(html).toContain('href="/admin/assistants"');
+    expect(html).toContain('href="/assistants"');
   });
 });

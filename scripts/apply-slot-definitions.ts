@@ -4,7 +4,7 @@
  * 為什麼需要這支：`ensureOfficialSlots()` 在**開機**時只帶 `onlyIfEmpty: true`，
  * 已有定義就整批跳過。所以改了 `cubes/resources/official/slot.*.json` 又跑了
  * `bun run build:cubes` 之後，執行中的平台不會自己換定義——要嘛到
- * `/admin/skeleton` 按「定義更新」，要嘛跑這支（管理員維運用）。
+ * `/skeleton` 按「定義更新」，要嘛跑這支（管理員維運用）。
  *
  * 用法：先停服務再跑（避免與執行中的程序同時寫 DB）。
  *   bun scripts/apply-slot-definitions.ts

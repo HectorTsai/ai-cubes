@@ -66,7 +66,7 @@ describe("資源庫：安全刪除舊版", () => {
     expect(html).toContain("安全刪除舊版");
     expect(html).toContain("可刪 1 個");
     expect(html).toContain("official.ai.demo@1.0.0");
-    expect(html).toContain('action="/admin/cubes/safe-delete"');
+    expect(html).toContain('action="/cubes/safe-delete"');
     // 刪除不可逆：確認對話框不能省，也不能只寫「確定嗎」。
     expect(html).toContain("confirm(");
     expect(html).toContain("無法復原");
@@ -75,14 +75,14 @@ describe("資源庫：安全刪除舊版", () => {
   test("沒有候選時整張卡收起來，不留按不下去的按鈕", () => {
     const html = page({ safeDelete: { refs: [], bytes: 0 } });
     expect(html).not.toContain("安全刪除舊版");
-    expect(html).not.toContain('action="/admin/cubes/safe-delete"');
+    expect(html).not.toContain('action="/cubes/safe-delete"');
   });
 
   test("每一列仍然可以單獨刪除（綁定中的不給刪）", () => {
     const html = page({ boundVersionIds: ["cv_official.ai.demo_1.0.0"] });
-    expect(html).toContain('action="/admin/cubes/cv_official.ai.demo_1.1.0/delete"');
+    expect(html).toContain('action="/cubes/cv_official.ai.demo_1.1.0/delete"');
     // 1.0.0 被綁定：沒有刪除表單，只有 disabled 的按鈕與原因。
-    expect(html).not.toContain('action="/admin/cubes/cv_official.ai.demo_1.0.0/delete"');
+    expect(html).not.toContain('action="/cubes/cv_official.ai.demo_1.0.0/delete"');
     expect(html).toContain("正被綁定使用");
   });
 });

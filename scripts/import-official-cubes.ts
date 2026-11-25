@@ -83,4 +83,4 @@ for (const { id, bytes } of zips) {
 }
 
 console.log(`\n[done] 共 ${zips.length} 個 cube 已導入 store。`);
-console.log(`      前往 /admin/bindings 綁定到各插槽。`);
+console.log(`      前往 /bindings 綁定到各插槽。`);

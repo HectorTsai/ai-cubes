@@ -120,10 +120,10 @@ describe("內嵌對話面板（助手試聊）", () => {
   test("打指定的端點、不查頁面脈絡、帶欽點的助手", () => {
     const html = inlineChatPanel({
       assistant: "order-helper",
-      endpoint: "/admin/assistants/ast_1/chat",
+      endpoint: "/assistants/ast_1/chat",
       greeting: "這是試聊。",
     });
-    expect(html).toContain("/admin/assistants/ast_1/chat");
+    expect(html).toContain("/assistants/ast_1/chat");
     expect(html).toContain("&quot;assistant&quot;:&quot;order-helper&quot;");
     expect(html).toContain("&quot;context&quot;:false");
     expect(html).toContain("試聊");

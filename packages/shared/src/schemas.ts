@@ -152,7 +152,7 @@ export const apiKeyCreateSchema = z
  */
 export const pageModelSchema = z
   .object({
-    /** 這一頁的路徑（動態段可以是實際值，例如 `/admin/assistants/ast_a1`）。 */
+    /** 這一頁的路徑（動態段可以是實際值，例如 `/assistants/ast_a1`）。 */
     path: z.string().min(1).max(200),
     /** 頁面標題，與 `pageHeader()` 上的一模一樣。 */
     title: z.string().min(1).max(120),

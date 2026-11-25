@@ -124,7 +124,6 @@ import {
   adminSkillEditPage,
   adminSkillsPage,
   adminSlotPage,
-  adminUsersPage,
 } from "../views/admin";
 import { adminSkeletonPage } from "../views/skeleton";
 import type { SkeletonForcePrompt, SkeletonSlot } from "../views/skeleton";
@@ -456,7 +455,7 @@ function parseDeveloperAccess(
 export function adminRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
-  router.get("/admin", async (c) => {
+  router.get("/overview", async (c) => {
     if (!(await isBootstrapComplete(deps.store))) return c.redirect("/setup");
     const user = requireAdmin(c);
     return c.html(
@@ -480,53 +479,7 @@ export function adminRoutes(deps: Deps) {
     );
   });
 
-  router.get("/admin/users", async (c) => {
-    const user = requireAdmin(c);
-    const users = await deps.store.all<{
-      id: string;
-      email: string;
-      display_name: string;
-      role: string;
-      status: string;
-      created_at: number;
-      last_login_at: number | null;
-      workspace_slug: string | null;
-    }>(
-      `SELECT u.id, u.email, u.display_name, u.role, u.status, u.created_at, u.last_login_at,
-              w.slug AS workspace_slug
-         FROM sys_users u
-         LEFT JOIN sys_workspaces w ON w.owner_id = u.id
-        ORDER BY u.created_at DESC`,
-    );
-    return c.html(adminUsersPage({ user, users }));
-  });
-
-  router.post("/admin/users/:id/status", async (c) => {
-    const user = requireAdmin(c);
-    const body = await c.req.parseBody();
-    const status = String(body.status ?? "");
-    if (status !== "active" && status !== "suspended") throw Errors.badRequest("狀態不正確");
-    const target = await deps.store.get<{ id: string; role: string }>(
-      "SELECT id, role FROM sys_users WHERE id = ?",
-      c.req.param("id"),
-    );
-    if (!target) throw Errors.notFound("使用者不存在");
-    if (target.role === "system_admin" && status === "suspended") {
-      throw Errors.forbidden("不能停權系統管理員");
-    }
-    await deps.store.run("UPDATE sys_users SET status = ? WHERE id = ?", status, target.id);
-    await writeAudit(deps.store, {
-      actorType: "user",
-      actorId: user.id,
-      action: "user.status",
-      resource: target.id,
-      result: "ok",
-      detail: { status },
-    });
-    return c.redirect("/admin/users");
-  });
-
-  router.get("/admin/cubes", async (c) => {
+  router.get("/cubes", async (c) => {
     const user = requireAdmin(c);
     const versions = await listCubeVersions(deps.store);
     const boundVersionIds: string[] = [];
@@ -554,7 +507,7 @@ export function adminRoutes(deps: Deps) {
 
   // 「安全刪除」：只刪未綁定、且同一個 Cube 已有更新已發佈版本的舊版。
   // 規則寫在 `deleteUnusedOldVersions()`；這裡只負責稽核與回報。
-  router.post("/admin/cubes/safe-delete", async (c) => {
+  router.post("/cubes/safe-delete", async (c) => {
     const user = requireAdmin(c);
     try {
       const result = await deleteUnusedOldVersions(deps);
@@ -570,7 +523,7 @@ export function adminRoutes(deps: Deps) {
       }
       if (result.deleted.length === 0) {
         return c.redirect(
-          `/admin/cubes?ok=${encodeURIComponent(
+          `/cubes?ok=${encodeURIComponent(
             result.skipped.length > 0
               ? "沒有刪除任何版本：符合條件的舊版在確認期間被綁定了，請重新整理後再看一次。"
               : "目前沒有可安全刪除的舊版。",
@@ -580,27 +533,27 @@ export function adminRoutes(deps: Deps) {
       const skipped =
         result.skipped.length > 0 ? `，${result.skipped.length} 個因為仍被綁定而保留` : "";
       return c.redirect(
-        `/admin/cubes?ok=${encodeURIComponent(
+        `/cubes?ok=${encodeURIComponent(
           `已安全刪除 ${result.deleted.length} 個舊版，釋放 ${(result.freedBytes / 1024).toFixed(1)} KB${skipped}`,
         )}`,
       );
     } catch (error) {
       const message = error instanceof AppError ? error.message : (error as Error).message;
-      return c.redirect(`/admin/cubes?error=${encodeURIComponent(`安全刪除失敗：${message}`)}`);
+      return c.redirect(`/cubes?error=${encodeURIComponent(`安全刪除失敗：${message}`)}`);
     }
   });
 
-  router.post("/admin/cubes/upload", async (c) => {
+  router.post("/cubes/upload", async (c) => {
     const user = requireAdmin(c);
     let body: Record<string, string | File>;
     try {
       body = (await c.req.parseBody()) as Record<string, string | File>;
     } catch (error) {
-      return c.redirect(`/admin/cubes?error=${encodeURIComponent((error as Error).message)}`);
+      return c.redirect(`/cubes?error=${encodeURIComponent((error as Error).message)}`);
     }
     const file = body.package;
     if (!file || typeof file === "string") {
-      return c.redirect(`/admin/cubes?error=${encodeURIComponent("請選擇 zip 檔案")}`);
+      return c.redirect(`/cubes?error=${encodeURIComponent("請選擇 zip 檔案")}`);
     }
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -617,14 +570,14 @@ export function adminRoutes(deps: Deps) {
         detail: { checksum: version.checksum },
       });
       return c.redirect(
-        `/admin/cubes?ok=${encodeURIComponent(`已發布 ${version.cubeId}@${version.version}`)}`,
+        `/cubes?ok=${encodeURIComponent(`已發布 ${version.cubeId}@${version.version}`)}`,
       );
     } catch (error) {
-      return c.redirect(`/admin/cubes?error=${encodeURIComponent((error as Error).message)}`);
+      return c.redirect(`/cubes?error=${encodeURIComponent((error as Error).message)}`);
     }
   });
 
-  router.post("/admin/cubes/:id/status", async (c) => {
+  router.post("/cubes/:id/status", async (c) => {
     const user = requireAdmin(c);
     const body = await c.req.parseBody();
     const status = String(body.status ?? "");
@@ -638,7 +591,7 @@ export function adminRoutes(deps: Deps) {
       try {
         await assertMarketplaceCoverage(deps.store, version, "unpublish");
       } catch (error) {
-        return c.redirect(`/admin/cubes?error=${encodeURIComponent((error as Error).message)}`);
+        return c.redirect(`/cubes?error=${encodeURIComponent((error as Error).message)}`);
       }
     }
     await deps.store.run(
@@ -654,10 +607,10 @@ export function adminRoutes(deps: Deps) {
       result: "ok",
       detail: { status },
     });
-    return c.redirect("/admin/cubes");
+    return c.redirect("/cubes");
   });
 
-  router.post("/admin/cubes/:id/delete", async (c) => {
+  router.post("/cubes/:id/delete", async (c) => {
     const user = requireAdmin(c);
     const version = await getCubeVersion(deps.store, c.req.param("id"));
     if (!version) throw Errors.notFound("Cube 版本不存在");
@@ -666,7 +619,7 @@ export function adminRoutes(deps: Deps) {
       await deleteVersion(deps, version.id);
     } catch (error) {
       const message = error instanceof AppError ? error.message : (error as Error).message;
-      return c.redirect(`/admin/cubes?error=${encodeURIComponent(message)}`);
+      return c.redirect(`/cubes?error=${encodeURIComponent(message)}`);
     }
     await writeAudit(deps.store, {
       actorType: "user",
@@ -676,7 +629,7 @@ export function adminRoutes(deps: Deps) {
       result: "ok",
       detail: { sizeBytes: version.sizeBytes },
     });
-    return c.redirect(`/admin/cubes?ok=${encodeURIComponent(`已刪除 ${ref}`)}`);
+    return c.redirect(`/cubes?ok=${encodeURIComponent(`已刪除 ${ref}`)}`);
   });
 
   router.get("/bindings", async (c) => {
@@ -1687,7 +1640,7 @@ export function adminRoutes(deps: Deps) {
     return c.json({ options: result.options });
   });
 
-  router.get("/admin/marketplace", async (c) => {
+  router.get("/marketplace", async (c) => {
     const user = requireAdmin(c);
     let error: string | null = c.req.query("error") ?? null;
     const loaded = await loadMarketplace(deps);
@@ -1737,7 +1690,7 @@ export function adminRoutes(deps: Deps) {
     );
   });
 
-  router.post("/admin/marketplace/:id/download", async (c) => {
+  router.post("/marketplace/:id/download", async (c) => {
     const user = requireAdmin(c);
     const loaded = await loadMarketplace(deps);
     if (!loaded) throw Errors.badRequest("尚未綁定可用的 marketplace Cube");
@@ -1827,7 +1780,7 @@ export function adminRoutes(deps: Deps) {
           : `已更新 ${outcome.kind}：${outcome.ref}（${previous ?? "版本未記錄"} → v${outcome.version}）`;
       }
       return c.redirect(
-        `/admin/marketplace?${verifyNote ? "error" : "ok"}=${encodeURIComponent(message)}`,
+        `/marketplace?${verifyNote ? "error" : "ok"}=${encodeURIComponent(message)}`,
       );
     } catch (cause) {
       const message = cause instanceof AppError ? cause.message : (cause as Error).message;
@@ -1843,7 +1796,7 @@ export function adminRoutes(deps: Deps) {
         },
       });
       return c.redirect(
-        `/admin/marketplace?error=${encodeURIComponent(`下載失敗：${message}`)}`,
+        `/marketplace?error=${encodeURIComponent(`下載失敗：${message}`)}`,
       );
     }
   });
@@ -1861,12 +1814,19 @@ export function adminRoutes(deps: Deps) {
   ): Promise<string | null> {
     const kind = entry.kind ?? "cube";
     if (kind === "cube") {
+      // 「已綁定」限定系統工作區那條（＝平台自己綁的）。v1.42 把平台綁定從
+      // `scope_key='platform'` 搬到系統工作區的 `workspace:<id>` 之後，這裡原本
+      // 直接比對 'platform' 就永遠查不到，會退回下面「裝過的最高版本」——
+      // 於是改過插槽定義卻還在用舊版時，市集頁顯示的版本是錯的。
+      // 判定方式沿用 `getSystemBinding()`：綁定列 → 工作區 → 擁有者是 system_admin。
       const bound = await deps.store.get<{ version: string }>(
         `SELECT v.version
            FROM sys_bindings b
            JOIN sys_cube_installations i ON i.id = b.installation_id
            JOIN sys_cube_versions v ON v.id = i.cube_version_id
-          WHERE b.scope_key = 'platform' AND b.binding_mode = 'bound' AND v.cube_id = ?
+           JOIN sys_workspaces w ON w.id = b.workspace_id
+           JOIN sys_users u ON u.id = w.owner_id
+          WHERE u.role = 'system_admin' AND b.binding_mode = 'bound' AND v.cube_id = ?
           ORDER BY v.created_at DESC LIMIT 1`,
         entry.id,
       );
@@ -1904,7 +1864,7 @@ export function adminRoutes(deps: Deps) {
    * 這裡把差異重算一次並畫成確認卡 —— 重算而不是把原因塞進 query string，是因為
    * 那句話會很長（缺哪些 API、現在綁的是哪個版本），塞網址會被截斷也很難讀。
    */
-  router.get("/admin/skeleton", async (c) => {
+  router.get("/skeleton", async (c) => {
     const user = requireAdmin(c);
     const forceKey = (c.req.query("force") ?? "").trim();
     // 市集只載入一次：畫晶片狀態要用，`?force=` 的確認卡也要用（同一份快照）。
@@ -1946,13 +1906,13 @@ export function adminRoutes(deps: Deps) {
    * 才問人，而 `ai`／`db`／`auth` 三個連問都不問 —— 它們空了平台就沒有入口可以修
    * （見 `DEFINITION_UNBIND_FORBIDDEN`）。
    */
-  router.post("/admin/slots/update", async (c) => {
+  router.post("/skeleton/slots/update", async (c) => {
     const user = requireAdmin(c);
     const body = await c.req.parseBody();
     const slotKey = String(body.slot ?? "").trim();
     const force = String(body.force ?? "") === "1";
     const back = (kind: "ok" | "error", message: string) =>
-      c.redirect(`/admin/skeleton?${kind}=${encodeURIComponent(message)}`);
+      c.redirect(`/skeleton?${kind}=${encodeURIComponent(message)}`);
 
     if (!slotKey) return back("error", "沒有指定要更新哪一個插槽。");
     const report = await inspectDefinitionUpdate(deps, slotKey);
@@ -1960,7 +1920,7 @@ export function adminRoutes(deps: Deps) {
       const outcome = describeNotReady(report);
       // 「已經是最新」用視窗（`?notice=`），其餘仍是一條 flash。
       if (outcome.dialog) {
-        return c.redirect(`/admin/skeleton?notice=${encodeURIComponent(outcome.message)}`);
+        return c.redirect(`/skeleton?notice=${encodeURIComponent(outcome.message)}`);
       }
       return back(outcome.kind, outcome.message);
     }
@@ -1976,11 +1936,11 @@ export function adminRoutes(deps: Deps) {
     }
     if (incompatible && !force) {
       // 不直接動手：先把「會解綁」講清楚，讓管理員自己按那一顆。
-      return c.redirect(`/admin/skeleton?force=${encodeURIComponent(slotKey)}`);
+      return c.redirect(`/skeleton?force=${encodeURIComponent(slotKey)}`);
     }
     // 降級一樣要先問：市集保留舊版是為了「有問題裝回去」，不是要平台偷偷降版。
     if (report.direction === "down" && !force) {
-      return c.redirect(`/admin/skeleton?force=${encodeURIComponent(slotKey)}`);
+      return c.redirect(`/skeleton?force=${encodeURIComponent(slotKey)}`);
     }
 
     // 先換定義、再解綁：順序反過來的話，中間那一刻 `sys_slots` 還是舊定義，
@@ -2008,10 +1968,10 @@ export function adminRoutes(deps: Deps) {
 
     let unbound = false;
     if (incompatible) {
-      await deps.store.run(
-        "DELETE FROM sys_bindings WHERE scope_key = 'platform' AND slot = ?",
-        slotKey,
-      );
+      // `deleteSystemBinding()` 走的是系統工作區的 `workspace:<id>`。原本寫死
+      // `scope_key='platform'` 在 v1.42 之後刪到 0 列，但下面照樣把 `unbound`
+      // 設成 true 並回報「已解除綁定」——畫面說解掉了，DB 其實還綁著。
+      await deleteSystemBinding(deps.store, slotKey);
       // 讓執行中的 sink 跟資料庫一致；稽核插槽不會被補回去（新定義驗不過，
       // `ensureAuditBinding()` 會選擇停用稽核，而不是綁一顆不合規的 Cube）。
       await reloadPlatformSlot(deps, slotKey);
@@ -2063,7 +2023,7 @@ export function adminRoutes(deps: Deps) {
    * （平台與工作區那幾條）再刪定義。跳過這一步的話，管理員得先去插槽頁解綁、再回來
    * 刪，而插槽頁的「移除插槽」按鈕本身也被同一條規則擋著，變成兩邊互踢。
    */
-  router.post("/admin/slots/:key/delete", async (c) => {
+  router.post("/skeleton/slots/:key/delete", async (c) => {
     const user = requireAdmin(c);
     const key = c.req.param("key");
     const body = await c.req.parseBody();
@@ -2074,7 +2034,7 @@ export function adminRoutes(deps: Deps) {
       const message = `${installed.definition.name} 是核心插槽，不能移除。`;
       return c.redirect(
         force
-          ? `/admin/skeleton?error=${encodeURIComponent(message)}`
+          ? `/skeleton?error=${encodeURIComponent(message)}`
           : `/bindings/${key}?tab=bind&error=${encodeURIComponent(message)}`,
       );
     }
@@ -2110,8 +2070,8 @@ export function adminRoutes(deps: Deps) {
     }`;
     return c.redirect(
       force
-        ? `/admin/skeleton?ok=${encodeURIComponent(message)}`
-        : `/admin/marketplace?ok=${encodeURIComponent(message)}`,
+        ? `/skeleton?ok=${encodeURIComponent(message)}`
+        : `/marketplace?ok=${encodeURIComponent(message)}`,
     );
   });
 
@@ -2132,7 +2092,39 @@ export function adminRoutes(deps: Deps) {
   router.get("/admin/ai", (c) => c.redirect("/bindings/ai?tab=config"));
   router.post("/admin/ai", (c) => c.redirect("/bindings/ai?tab=config"));
 
-  router.get("/admin/assistants", async (c) => {
+  // `/admin` 收斂（應用層規劃書 §3，v1.45）：**底下只剩系統設定與稽核**。
+  // 資源庫、市集、骨架、Skill、Assistant 都是「預設機器人」的事，路徑不該再掛在
+  // 平台命名空間底下 —— 跟 `/bindings` 一樣搬到頂層。總覽（唯一一個 `/admin` 本身
+  // 的頁面）改成 `/overview`，因為 `/admin` 現在是純導頁。
+  router.get("/admin", (c) => c.redirect("/overview"));
+  router.get("/admin/cubes", (c) => c.redirect("/cubes"));
+  router.post("/admin/cubes/upload", (c) => c.redirect("/cubes"));
+  router.post("/admin/cubes/safe-delete", (c) => c.redirect("/cubes"));
+  router.post("/admin/cubes/:id/status", (c) => c.redirect("/cubes"));
+  router.post("/admin/cubes/:id/delete", (c) => c.redirect("/cubes"));
+  router.get("/admin/marketplace", (c) => c.redirect("/marketplace"));
+  router.post("/admin/marketplace/:id/download", (c) => c.redirect("/marketplace"));
+  router.get("/admin/skeleton", (c) => c.redirect("/skeleton"));
+  router.post("/admin/slots/update", (c) => c.redirect("/skeleton"));
+  router.post("/admin/slots/:key/delete", (c) => c.redirect("/skeleton"));
+  router.get("/admin/skills", (c) => c.redirect("/skills"));
+  router.get("/admin/skills/:id", (c) => c.redirect(`/skills/${c.req.param("id")}`));
+  router.post("/admin/skills", (c) => c.redirect("/skills"));
+  router.post("/admin/skills/:id", (c) => c.redirect(`/skills/${c.req.param("id")}`));
+  router.post("/admin/skills/:id/restore", (c) => c.redirect(`/skills/${c.req.param("id")}`));
+  router.post("/admin/skills/:id/toggle", (c) => c.redirect("/skills"));
+  router.get("/admin/assistants", (c) => c.redirect("/assistants"));
+  router.get("/admin/assistants/:id", (c) => c.redirect(`/assistants/${c.req.param("id")}`));
+  router.post("/admin/assistants", (c) => c.redirect("/assistants"));
+  router.post("/admin/assistants/pages", (c) => c.redirect("/assistants"));
+  router.post("/admin/assistants/pages/delete", (c) => c.redirect("/assistants"));
+  router.post("/admin/assistants/:id", (c) => c.redirect(`/assistants/${c.req.param("id")}`));
+  router.post("/admin/assistants/:id/restore", (c) => c.redirect(`/assistants/${c.req.param("id")}`));
+  router.post("/admin/assistants/:id/toggle", (c) => c.redirect("/assistants"));
+  router.post("/admin/assistants/:id/delete", (c) => c.redirect("/assistants"));
+  router.post("/admin/assistants/:id/chat", (c) => c.redirect(`/assistants/${c.req.param("id")}`));
+
+  router.get("/assistants", async (c) => {
     const user = requireAdmin(c);
     const [assistants, pages, resourceStates] = await Promise.all([
       listAssistants(deps.store),
@@ -2151,12 +2143,12 @@ export function adminRoutes(deps: Deps) {
     );
   });
 
-  router.post("/admin/assistants", async (c) => {
+  router.post("/assistants", async (c) => {
     const user = requireAdmin(c);
     const parsed = assistantSchema.safeParse(parseAssistantForm(await c.req.formData()));
     if (!parsed.success) {
       return c.redirect(
-        `/admin/assistants?error=${encodeURIComponent(parsed.error.issues[0]?.message ?? "輸入不正確")}`,
+        `/assistants?error=${encodeURIComponent(parsed.error.issues[0]?.message ?? "輸入不正確")}`,
       );
     }
     const assistant = await createAssistant(deps.store, parsed.data, user.id);
@@ -2168,11 +2160,11 @@ export function adminRoutes(deps: Deps) {
       result: "ok",
       detail: { assistant: assistant.slug, enabled: assistant.enabled },
     });
-    return c.redirect(`/admin/assistants?ok=${encodeURIComponent(`已建立 ${assistant.name}`)}`);
+    return c.redirect(`/assistants?ok=${encodeURIComponent(`已建立 ${assistant.name}`)}`);
   });
 
-  // 頁面對應必須排在 /admin/assistants/:id 之前，否則 "pages" 會被當成 id。
-  router.post("/admin/assistants/pages", async (c) => {
+  // 頁面對應必須排在 /assistants/:id 之前，否則 "pages" 會被當成 id。
+  router.post("/assistants/pages", async (c) => {
     const user = requireAdmin(c);
     const body = await c.req.parseBody();
     const parsed = pageAssistantSchema.safeParse({
@@ -2181,7 +2173,7 @@ export function adminRoutes(deps: Deps) {
     });
     if (!parsed.success) {
       return c.redirect(
-        `/admin/assistants?error=${encodeURIComponent(parsed.error.issues[0]?.message ?? "輸入不正確")}`,
+        `/assistants?error=${encodeURIComponent(parsed.error.issues[0]?.message ?? "輸入不正確")}`,
       );
     }
     // `/` 是預設；舊寫法 `*` 也收斂成 `/`，避免表單貼上舊值就多一條死對應。
@@ -2190,7 +2182,7 @@ export function adminRoutes(deps: Deps) {
       (item) => item.slug === parsed.data.assistantSlug,
     );
     if (!assistant) {
-      return c.redirect(`/admin/assistants?error=${encodeURIComponent("選擇的助手不存在")}`);
+      return c.redirect(`/assistants?error=${encodeURIComponent("選擇的助手不存在")}`);
     }
     await setPageAssistant(deps.store, pageKey, assistant.id);
     await writeAudit(deps.store, {
@@ -2202,11 +2194,11 @@ export function adminRoutes(deps: Deps) {
       detail: { assistant: assistant.slug },
     });
     return c.redirect(
-      `/admin/assistants?ok=${encodeURIComponent(`已設定 ${pageKey} → ${assistant.name}`)}`,
+      `/assistants?ok=${encodeURIComponent(`已設定 ${pageKey} → ${assistant.name}`)}`,
     );
   });
 
-  router.post("/admin/assistants/pages/delete", async (c) => {
+  router.post("/assistants/pages/delete", async (c) => {
     const user = requireAdmin(c);
     const body = await c.req.parseBody();
     const raw = String(body.pageKey ?? "").trim();
@@ -2220,10 +2212,10 @@ export function adminRoutes(deps: Deps) {
       resource: pageKey,
       result: "ok",
     });
-    return c.redirect("/admin/assistants");
+    return c.redirect("/assistants");
   });
 
-  router.get("/admin/assistants/:id", async (c) => {
+  router.get("/assistants/:id", async (c) => {
     const user = requireAdmin(c);
     const assistant = await getAssistant(deps.store, c.req.param("id"));
     if (!assistant) throw Errors.notFound("assistant 不存在");
@@ -2238,13 +2230,13 @@ export function adminRoutes(deps: Deps) {
     );
   });
 
-  router.post("/admin/assistants/:id", async (c) => {
+  router.post("/assistants/:id", async (c) => {
     const user = requireAdmin(c);
     const id = c.req.param("id");
     const parsed = assistantSchema.safeParse(parseAssistantForm(await c.req.formData()));
     if (!parsed.success) {
       return c.redirect(
-        `/admin/assistants/${id}?error=${encodeURIComponent(parsed.error.issues[0]?.message ?? "輸入不正確")}`,
+        `/assistants/${id}?error=${encodeURIComponent(parsed.error.issues[0]?.message ?? "輸入不正確")}`,
       );
     }
     const assistant = await updateAssistant(deps.store, id, parsed.data);
@@ -2256,10 +2248,10 @@ export function adminRoutes(deps: Deps) {
       result: "ok",
       detail: { assistant: assistant.slug, enabled: assistant.enabled },
     });
-    return c.redirect(`/admin/assistants?ok=${encodeURIComponent(`已更新 ${assistant.name}`)}`);
+    return c.redirect(`/assistants?ok=${encodeURIComponent(`已更新 ${assistant.name}`)}`);
   });
 
-  router.post("/admin/assistants/:id/restore", async (c) => {
+  router.post("/assistants/:id/restore", async (c) => {
     const user = requireAdmin(c);
     const assistant = await getAssistant(deps.store, c.req.param("id"));
     if (!assistant) throw Errors.notFound("assistant 不存在");
@@ -2275,14 +2267,14 @@ export function adminRoutes(deps: Deps) {
       });
       const note = result.exact ? "" : "（市集已沒有分叉當時那一版，改裝目前版本）";
       return c.redirect(
-        `/admin/assistants?ok=${encodeURIComponent(`已還原「${assistant.name}」到市集版 v${result.version}${note}`)}`,
+        `/assistants?ok=${encodeURIComponent(`已還原「${assistant.name}」到市集版 v${result.version}${note}`)}`,
       );
     } catch (error) {
-      return c.redirect(`/admin/assistants?error=${encodeURIComponent((error as Error).message)}`);
+      return c.redirect(`/assistants?error=${encodeURIComponent((error as Error).message)}`);
     }
   });
 
-  router.post("/admin/assistants/:id/toggle", async (c) => {
+  router.post("/assistants/:id/toggle", async (c) => {
     const user = requireAdmin(c);
     const assistant = await getAssistant(deps.store, c.req.param("id"));
     if (!assistant) throw Errors.notFound("assistant 不存在");
@@ -2295,10 +2287,10 @@ export function adminRoutes(deps: Deps) {
       result: "ok",
       detail: { assistant: assistant.slug, enabled: !assistant.enabled },
     });
-    return c.redirect("/admin/assistants");
+    return c.redirect("/assistants");
   });
 
-  router.post("/admin/assistants/:id/delete", async (c) => {
+  router.post("/assistants/:id/delete", async (c) => {
     const user = requireAdmin(c);
     const assistant = await getAssistant(deps.store, c.req.param("id"));
     if (!assistant) throw Errors.notFound("assistant 不存在");
@@ -2311,7 +2303,7 @@ export function adminRoutes(deps: Deps) {
       result: "ok",
       detail: { assistant: assistant.slug },
     });
-    return c.redirect(`/admin/assistants?ok=${encodeURIComponent(`已刪除 ${assistant.name}`)}`);
+    return c.redirect(`/assistants?ok=${encodeURIComponent(`已刪除 ${assistant.name}`)}`);
   });
 
   /**
@@ -2322,7 +2314,7 @@ export function adminRoutes(deps: Deps) {
    * 東西就不是正式對話會發生的事。要管理員身分，且一定要有自己的 Workspace
    * （`executeRun` 用它解析插槽與記帳）。
    */
-  router.post("/admin/assistants/:id/chat", async (c) => {
+  router.post("/assistants/:id/chat", async (c) => {
     const user = requireAdmin(c);
     if (!user.workspaceId) throw Errors.forbidden("這個帳號沒有工作區，無法試聊");
     const assistant = await getAssistant(deps.store, c.req.param("id"));
@@ -2345,7 +2337,7 @@ export function adminRoutes(deps: Deps) {
     return result.response;
   });
 
-  router.get("/admin/skills", async (c) => {
+  router.get("/skills", async (c) => {
     const user = requireAdmin(c);
     const [skills, resourceStates] = await Promise.all([
       listSkills(deps.store),
@@ -2362,14 +2354,14 @@ export function adminRoutes(deps: Deps) {
     );
   });
 
-  router.post("/admin/skills", async (c) => {
+  router.post("/skills", async (c) => {
     const user = requireAdmin(c);
     const body = (await c.req.parseBody()) as Record<string, string | File>;
     let skill;
     try {
       skill = await createSkill(deps.store, skillFromBody(body), user.id);
     } catch (error) {
-      return c.redirect(`/admin/skills?error=${encodeURIComponent((error as Error).message)}`);
+      return c.redirect(`/skills?error=${encodeURIComponent((error as Error).message)}`);
     }
     await writeAudit(deps.store, {
       actorType: "user",
@@ -2379,10 +2371,10 @@ export function adminRoutes(deps: Deps) {
       result: "ok",
       detail: { enabled: skill.enabled },
     });
-    return c.redirect(`/admin/skills?ok=${encodeURIComponent(`已新增 ${skill.name}`)}`);
+    return c.redirect(`/skills?ok=${encodeURIComponent(`已新增 ${skill.name}`)}`);
   });
 
-  router.get("/admin/skills/:id", async (c) => {
+  router.get("/skills/:id", async (c) => {
     const user = requireAdmin(c);
     const skill = await getSkill(deps.store, c.req.param("id"));
     if (!skill) throw Errors.notFound("Skill 不存在");
@@ -2391,7 +2383,7 @@ export function adminRoutes(deps: Deps) {
     );
   });
 
-  router.post("/admin/skills/:id", async (c) => {
+  router.post("/skills/:id", async (c) => {
     const user = requireAdmin(c);
     const skill = await getSkill(deps.store, c.req.param("id"));
     if (!skill) throw Errors.notFound("Skill 不存在");
@@ -2406,7 +2398,7 @@ export function adminRoutes(deps: Deps) {
         result: "ok",
         detail: { enabled: updated.enabled },
       });
-      return c.redirect(`/admin/skills?ok=${encodeURIComponent(`已更新 ${updated.name}`)}`);
+      return c.redirect(`/skills?ok=${encodeURIComponent(`已更新 ${updated.name}`)}`);
     } catch (error) {
       return c.html(
         adminSkillEditPage({ user, skill, error: (error as Error).message }),
@@ -2421,7 +2413,7 @@ export function adminRoutes(deps: Deps) {
    * 這是分叉之後唯一的回頭路：市集卡片不會覆寫分叉，`restoreResourceFromMarketplace`
    * 也不接受「分叉後直接更新」。還原完 `source_hash` 重新對上，市集卡片就又能更新。
    */
-  router.post("/admin/skills/:id/restore", async (c) => {
+  router.post("/skills/:id/restore", async (c) => {
     const user = requireAdmin(c);
     const skill = await getSkill(deps.store, c.req.param("id"));
     if (!skill) throw Errors.notFound("Skill 不存在");
@@ -2437,14 +2429,14 @@ export function adminRoutes(deps: Deps) {
       });
       const note = result.exact ? "" : "（市集已沒有分叉當時那一版，改裝目前版本）";
       return c.redirect(
-        `/admin/skills?ok=${encodeURIComponent(`已還原「${skill.name}」到市集版 v${result.version}${note}`)}`,
+        `/skills?ok=${encodeURIComponent(`已還原「${skill.name}」到市集版 v${result.version}${note}`)}`,
       );
     } catch (error) {
-      return c.redirect(`/admin/skills?error=${encodeURIComponent((error as Error).message)}`);
+      return c.redirect(`/skills?error=${encodeURIComponent((error as Error).message)}`);
     }
   });
 
-  router.post("/admin/skills/:id/toggle", async (c) => {
+  router.post("/skills/:id/toggle", async (c) => {
     const user = requireAdmin(c);
     const skill = await getSkill(deps.store, c.req.param("id"));
     if (!skill) throw Errors.notFound("Skill 不存在");
@@ -2457,7 +2449,7 @@ export function adminRoutes(deps: Deps) {
       result: "ok",
       detail: { enabled: !skill.enabled },
     });
-    return c.redirect("/admin/skills");
+    return c.redirect("/skills");
   });
 
   router.get("/admin/audit", async (c) => {
@@ -2506,7 +2498,7 @@ export function adminRoutes(deps: Deps) {
     const schedule = await scheduleStatus(deps.store);
     const settings = await loadPlatformSettings(deps.store);
     // 預設助手就是頁面對應的 `/`（`pageKeyCandidates()` 的最後一層）；
-    // 系統設定只**顯示**它是誰，改要在 /admin/assistants 改。
+    // 系統設定只**顯示**它是誰，改要在 /assistants 改。
     const defaultAssistant = await resolveAssistantForPage(deps.store, "/");
     const requestedTab = c.req.query("tab");
     const tab = requestedTab === "storage" ? "storage" : requestedTab === "audit" ? "audit" : "site";

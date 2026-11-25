@@ -407,8 +407,8 @@ describe("插槽連結：一插槽一頁", () => {
       expect(svg).toContain(`href="/bindings/${slot.slot}"`);
     }
     // 左右手仍是原有的管理頁，不會被當成插槽。
-    expect(svg).toContain('href="/admin/skills"');
-    expect(svg).toContain('href="/admin/assistants"');
+    expect(svg).toContain('href="/skills"');
+    expect(svg).toContain('href="/assistants"');
   });
 
   test("`handLink: false` 時手照畫，只是不包連結（骨架頁用）", () => {
@@ -417,8 +417,8 @@ describe("插槽連結：一插槽一頁", () => {
     expect(svg).toContain("part part-handLeft");
     expect(svg).toContain("part part-handRight");
     // 但不再包成連結：點下去不會跳頁、不進 Tab 順序、沒有 hover。
-    expect(svg).not.toContain('href="/admin/skills"');
-    expect(svg).not.toContain('href="/admin/assistants"');
+    expect(svg).not.toContain('href="/skills"');
+    expect(svg).not.toContain('href="/assistants"');
     // 插槽部位照舊有連結。
     expect(svg).toContain('href="/bindings/ai"');
   });
@@ -501,7 +501,7 @@ describe("插槽設定頁", () => {
   test("核心插槽沒有「移除插槽」，選配插槽才有", () => {
     for (const slot of ALL_SLOTS) {
       const html = slotPage(slot.slot, { tab: "bind" });
-      expect(html.includes(`action="/admin/slots/${slot.slot}/delete"`)).toBe(!slot.core);
+      expect(html.includes(`action="/skeleton/slots/${slot.slot}/delete"`)).toBe(!slot.core);
     }
   });
 
@@ -733,7 +733,7 @@ describe("市集已安裝判定", () => {
     expect(html).toContain("稽核插槽");
     expect(html).not.toContain("OpenAI 相容模型");
     // 其他分類還是有入口（切回去不必按上一頁）。
-    expect(html).toContain("/admin/marketplace?type=ai-cube");
+    expect(html).toContain("/marketplace?type=ai-cube");
 
     const all = page([slot, ai]);
     expect(all).toContain("OpenAI 相容模型");
@@ -753,7 +753,7 @@ describe("市集已安裝判定", () => {
     expect(first).toContain("資源09");
     expect(first).not.toContain("資源10");
     expect(first).toContain("第 1 / 2 頁");
-    expect(first).toContain("/admin/marketplace?page=2");
+    expect(first).toContain("/marketplace?page=2");
 
     const second = page(many, [], {}, { page: 2 });
     expect(second).toContain("資源10");

@@ -16,7 +16,7 @@ import { authIssueToken, authRegister, loadAuthCube, platformLogin } from "../se
 import { docsPage, landingPage, loginPage, registerPage } from "../views/public";
 
 function homeFor(role: string): string {
-  return role === "system_admin" ? "/admin" : "/app";
+  return role === "system_admin" ? "/overview" : "/app";
 }
 
 /** 主網站：`/` `/docs` `/login` `/register` `/logout`。 */
@@ -35,7 +35,7 @@ export function websiteRoutes(deps: Deps) {
     const user = c.get("user");
     if (user) return c.redirect(homeFor(user.role));
     // auth 插槽還沒就緒 → 本機管理員登入（`platformLogin()` 的 local 分支）。
-    // 不再像以前那樣直接 redirect 到 /admin：那等於「任何人打 /login 都登入成功」。
+    // 不再像以前那樣直接 redirect 到 /overview：那等於「任何人打 /login 都登入成功」。
     if (!(await loadAuthCube(deps))) {
       return c.html(loginPage(undefined, { allowRegister: false, localAuth: true }));
     }

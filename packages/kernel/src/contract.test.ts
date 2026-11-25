@@ -27,7 +27,9 @@ import {
   getSystemWorkspace,
   isSystemWorkspace,
 } from "./auth";
-import { adoptPlatformBindingsToSystemWorkspace } from "./migrations";
+import { adoptPlatformBindingsToSystemWorkspace, movedPageKey, remapMovedPageKeys } from "./migrations";
+import type { AssistantInput } from "./assistants";
+import { createAssistant, listPageAssistants, setPageAssistant } from "./assistants";
 import { getSlot, installSlot } from "./slots";
 import type { SlotDefinition } from "@aicubes/shared";
 
@@ -721,6 +723,92 @@ describe("系統工作區與 migration 13", () => {
     const store = await openStore(":memory:");
     await adoptPlatformBindingsToSystemWorkspace(store);
     expect(await store.all("SELECT id FROM sys_bindings")).toEqual([]);
+    await store.close();
+  });
+});
+
+/** 測試用的助手輸入：頁面對應只認 `assistant_id`，所以內容給最小值就好。 */
+function assistantInput(slug: string): AssistantInput {
+  return {
+    slug,
+    name: slug,
+    description: "測試用",
+    systemPrompt: "測試",
+    scopeDescription: "測試",
+    outOfScopeReply: "超出範圍",
+    skillSlugs: [],
+    useTools: false,
+    toolNames: [],
+    allowedModalities: ["text"],
+    maxInputBytes: 1024,
+    maxMessages: 4,
+    enabled: true,
+  };
+}
+
+/**
+ * `/admin` 收斂之後，頁面對應的鍵要跟著搬家（第 14 條，應用層規劃書 §3）。
+ *
+ * 這一步壞掉不會有任何錯誤：頁面照常開、助手照常回答，只是那條「這一頁用哪個助手」
+ * 永遠不會命中 —— 所以要用測試釘住「搬過去、而且撞鍵時留新的」。
+ */
+describe("migration 14：頁面對應的鍵跟著頁面搬家", () => {
+  test("只有搬過家的前綴會改，系統設定與稽核留在原處", () => {
+    expect(movedPageKey("/admin/cubes")).toBe("/cubes");
+    expect(movedPageKey("/admin/marketplace")).toBe("/marketplace");
+    expect(movedPageKey("/admin/skeleton")).toBe("/skeleton");
+    expect(movedPageKey("/admin/skills")).toBe("/skills");
+    expect(movedPageKey("/admin/skills/skl_1")).toBe("/skills/skl_1");
+    expect(movedPageKey("/admin/assistants/ast_1")).toBe("/assistants/ast_1");
+    // 邊界：不是搬過家的、只是剛好同前綴的字串不能改。
+    expect(movedPageKey("/admin/settings")).toBeNull();
+    expect(movedPageKey("/admin/audit")).toBeNull();
+    expect(movedPageKey("/admin")).toBeNull();
+    expect(movedPageKey("/admin/skills-old")).toBeNull();
+    expect(movedPageKey("/skills")).toBeNull();
+  });
+
+  test("舊鍵搬到新鍵，新鍵已經有設定時以新鍵為準", async () => {
+    const store = await openStore(":memory:");
+    const oldOne = await createAssistant(
+      store,
+      assistantInput("old"),
+      null,
+    );
+    const newOne = await createAssistant(
+      store,
+      assistantInput("new"),
+      null,
+    );
+    await setPageAssistant(store, "/admin/skills", oldOne.id);
+    await setPageAssistant(store, "/admin/cubes", oldOne.id);
+    // 新路徑已經有人填過 —— 搬家時不能被舊資料蓋掉。
+    await setPageAssistant(store, "/cubes", newOne.id);
+
+    await remapMovedPageKeys(store);
+
+    const pages = (await listPageAssistants(store)).sort((a, b) => a.pageKey.localeCompare(b.pageKey));
+    expect(pages.map((page) => [page.pageKey, page.assistantId])).toEqual([
+      ["/cubes", newOne.id],
+      ["/skills", oldOne.id],
+    ]);
+    await store.close();
+  });
+
+  test("沒有搬過家的對應時什麼都不動", async () => {
+    const store = await openStore(":memory:");
+    const assistant = await createAssistant(
+      store,
+      assistantInput("only"),
+      null,
+    );
+    await setPageAssistant(store, "/admin/settings", assistant.id);
+    await setPageAssistant(store, "/", assistant.id);
+
+    await remapMovedPageKeys(store);
+
+    const pages = await listPageAssistants(store);
+    expect(pages.map((page) => page.pageKey).sort()).toEqual(["/", "/admin/settings"]);
     await store.close();
   });
 });

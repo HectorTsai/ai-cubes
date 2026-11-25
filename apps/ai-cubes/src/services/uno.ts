@@ -210,7 +210,7 @@ const RACK_CSS = `
 `;
 
 /**
- * 骨架檢視（`views/skeleton.ts`，`/admin/skeleton`）。
+ * 骨架檢視（`views/skeleton.ts`，`/skeleton`）。
  *
  * 骨架頁畫的是**插槽定義**，不是綁定狀態，所以那裡的顏色不該被理解成「綠＝就緒」。
  * 整台（含眼睛）一律藍色 —— 一眼就知道「這是骨架，不是現在跑得怎樣」。

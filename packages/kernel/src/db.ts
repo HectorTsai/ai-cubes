@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { MIGRATIONS } from "./migrations";
+import { ensureSystemSchema } from "./schema";
 import type { PlatformStore, SqlParam } from "./platform-store";
 import { SerialQueue, SqlError } from "./platform-store";
 
@@ -113,6 +114,19 @@ export class SqliteStore implements PlatformStore {
 export async function openStore(path: string): Promise<PlatformStore> {
   const store = openRawStore(path);
   await runMigrations(store);
+  return store;
+}
+
+/**
+ * 開**系統庫**：`data/platform.db`，5 張表，用 `bun:sqlite` 直接開。
+ *
+ * 它不是 db-cube、不能改綁、不進插槽目錄（所以 AI 看不到它）—— 見
+ * `docs/規格草案-工作區資料庫.md` §2.6。工作區庫走的是 `storeFor(workspaceId)`，
+ * 由 db-cube 提供 driver，跟這條路完全分開。
+ */
+export async function openSystemStore(path: string): Promise<PlatformStore> {
+  const store = openRawStore(path);
+  await ensureSystemSchema(store);
   return store;
 }
 

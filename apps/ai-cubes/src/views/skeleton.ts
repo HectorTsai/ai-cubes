@@ -1,5 +1,5 @@
 /**
- * 骨架檢視（`/admin/skeleton`）：**同一台機器人，只畫插槽定義**。
+ * 骨架檢視（`/skeleton`）：**同一台機器人，只畫插槽定義**。
  *
  * 跟「平台綁定」（`/bindings`）的差別只有兩件事：
  *
@@ -8,7 +8,7 @@
  *    刪掉」。所以這裡**沒有狀態**：整台連眼睛都是藍的（`robot-skeleton`），這是
  *    「這是骨架」的視覺標記，不是第五種狀態色。
  * 2. **點下去是更新定義，不是進插槽頁。** 部位與擴充晶片都送
- *    `POST /admin/slots/update`：版本一樣就跳一個「已經是最新」的視窗，不一樣就
+ *    `POST /skeleton/slots/update`：版本一樣就跳一個「已經是最新」的視窗，不一樣就
  *    直接換上新定義；新定義會讓現有 Cube 失效時，先問要不要強制更新（見路由）。
  *
  * 零件座標不重畫：`robotSVG()` 的選項就是為了這頁加的（`views/robot.ts`）。
@@ -57,7 +57,7 @@ export interface SkeletonSlot {
  */
 const BINDING_VIEWS = [
   { id: "robot", label: "機器人", href: "/bindings" },
-  { id: "skeleton", label: "骨架", href: "/admin/skeleton" },
+  { id: "skeleton", label: "骨架", href: "/skeleton" },
 ] as const;
 
 export type BindingViewTab = (typeof BINDING_VIEWS)[number]["id"];
@@ -111,7 +111,7 @@ export function adminSkeletonPage(input: {
    * 點下去會發生什麼。助手看不到畫面，沒有這段就只能憑路徑猜。
    */
   const pageModel: PageModel = {
-    path: "/admin/skeleton",
+    path: "/skeleton",
     title: "平台綁定 · 骨架",
     summary:
       "同一台機器人，只畫插槽定義：平台上有哪些插槽、定義各是哪一版（沒有綁定狀態）。",
@@ -161,7 +161,7 @@ export function adminSkeletonPage(input: {
  * 路由、同一份欄位，多一份表單只是多一個會走鐘的地方。
  */
 function updateForm(): string {
-  return `<form id="skeleton-update" method="post" action="/admin/slots/update" class="hidden">
+  return `<form id="skeleton-update" method="post" action="/skeleton/slots/update" class="hidden">
     <input type="hidden" name="slot" value="" />
   </form>`;
 }
@@ -330,11 +330,11 @@ function forceCard(prompt: SkeletonForcePrompt): string {
     <div>
       <div class="font-semibold">${title}</div>
       <p class="mt-1 text-xs">${lines.join("</p><p class=\"mt-1 text-xs\">")}</p>
-      <form method="post" action="/admin/slots/update" class="mt-2 flex flex-wrap gap-2">
+      <form method="post" action="/skeleton/slots/update" class="mt-2 flex flex-wrap gap-2">
         <input type="hidden" name="slot" value="${esc(prompt.slot)}" />
         <input type="hidden" name="force" value="1" />
         <button class="btn btn-error btn-sm" type="submit">${label}</button>
-        <a class="btn btn-ghost btn-sm" href="/admin/skeleton">取消</a>
+        <a class="btn btn-ghost btn-sm" href="/skeleton">取消</a>
       </form>
     </div>
   </div>`;
@@ -363,7 +363,7 @@ function skeletonChip(slot: SkeletonSlot): string {
   // 也會拒絕），畫出來只是給人按了被擋。
   const remove = slot.core
     ? ""
-    : `<form method="post" action="/admin/slots/${esc(slot.slot)}/delete" class="rack-chip-actions"
+    : `<form method="post" action="/skeleton/slots/${esc(slot.slot)}/delete" class="rack-chip-actions"
         onsubmit="return confirm('刪除這個插槽定義會直接解除它的 Cube 綁定，確定要刪除？')">
         <input type="hidden" name="force" value="1" />
         <button class="rack-chip-del" type="submit" title="刪除插槽定義（會先解綁）">刪除</button>
@@ -373,7 +373,7 @@ function skeletonChip(slot: SkeletonSlot): string {
   // 它推到自己那顆按鈕的底部，於是後面的刪除表單就疊到版本**下面**去了。
   return `<div class="rack-chip rack-chip-skeleton">
     <div class="rack-chip-face">
-      <form method="post" action="/admin/slots/update" class="rack-chip-main">
+      <form method="post" action="/skeleton/slots/update" class="rack-chip-main">
         <input type="hidden" name="slot" value="${esc(slot.slot)}" />
         <button class="rack-chip-btn" type="submit" title="${esc(title)}">
           <img class="rack-chip-icon" src="/assets/icons/${esc(slotIconName(slot.slot))}.png" alt="" width="44" height="44" />
@@ -395,7 +395,7 @@ function skeletonChip(slot: SkeletonSlot): string {
 
 /** 加號晶片：這裡不放「新增」表單 —— 插槽定義只能由市集安裝，所以它是一條連結。 */
 function addChip(): string {
-  return `<a class="rack-chip rack-chip-skeleton rack-chip-add" href="/admin/marketplace?type=slot"
+  return `<a class="rack-chip rack-chip-skeleton rack-chip-add" href="/marketplace?type=slot"
       title="到市集安裝新的插槽定義（下載後骨架與綁定頁都會多出這個插槽）">
     <div class="rack-chip-face">
       <span class="rack-chip-plus" aria-hidden="true">+</span>

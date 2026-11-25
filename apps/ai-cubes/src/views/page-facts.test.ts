@@ -18,7 +18,6 @@ import {
   adminBindingsPage,
   adminCubesPage,
   adminSkillsPage,
-  adminUsersPage,
 } from "./admin";
 import { listFacts } from "./page-facts";
 
@@ -183,7 +182,7 @@ describe("頁面資料含清單：Skills 與 Assistants", () => {
         ],
         pages: [
           { pageKey: "/", assistantId: "ast_1" },
-          { pageKey: "/admin", assistantId: "ast_1" },
+          { pageKey: "/overview", assistantId: "ast_1" },
         ],
       }),
     );
@@ -191,69 +190,8 @@ describe("頁面資料含清單：Skills 與 Assistants", () => {
     expect(facts).toContain("頁面助手（啟用，本機建立，Skill 1 個，平台工具 workspace_status）");
     expect(facts).toContain("純聊天助手（啟用，本機建立，不帶 Skill，不使用工具）");
     expect(facts).toContain("/ → 頁面助手");
-    expect(facts).toContain("/admin → 頁面助手");
+    expect(facts).toContain("/overview → 頁面助手");
     expectWithinBudget(model);
-  });
-});
-
-describe("頁面資料含清單：使用者管理（刻意不含 email 與帳號 id）", () => {
-  test("列出顯示名稱、角色、狀態與工作區", () => {
-    const model = pageModelOf(
-      adminUsersPage({
-        user: USER,
-        users: [
-          {
-            id: "u_1",
-            email: "admin@example.com",
-            display_name: "阿明",
-            role: "system_admin",
-            status: "active",
-            created_at: 0,
-            last_login_at: null,
-            workspace_slug: null,
-          },
-          {
-            id: "u_2",
-            email: "dev@example.com",
-            display_name: "小華",
-            role: "developer",
-            status: "suspended",
-            created_at: 0,
-            last_login_at: null,
-            workspace_slug: "shop",
-          },
-        ],
-      }),
-    );
-    const facts = model.facts.join("\n");
-    expect(facts).toContain("阿明（系統管理員，啟用）");
-    expect(facts).toContain("小華（開發者，停權，工作區 shop）");
-    expectWithinBudget(model);
-  });
-
-  test("email 與帳號 id 都不會進頁面資料（不把可指認的帳號字串送給模型端點）", () => {
-    const model = pageModelOf(
-      adminUsersPage({
-        user: USER,
-        users: [
-          {
-            id: "u_1",
-            email: "admin@example.com",
-            display_name: "阿明",
-            role: "system_admin",
-            status: "active",
-            created_at: 0,
-            last_login_at: null,
-            workspace_slug: null,
-          },
-        ],
-      }),
-    );
-    const facts = model.facts.join("\n");
-    expect(facts).not.toContain("admin@example.com");
-    expect(facts).not.toContain("u_1");
-    // 但要把「為什麼沒有」講出來，否則助手被問 email 時會含糊帶過。
-    expect(facts).toContain("不含 email 與帳號 id");
   });
 });
 

@@ -68,7 +68,7 @@ describe("市集卡片：Skill / Assistant 的版本與更新", () => {
     );
     expect(html).toContain("已安裝 v1.0.0");
     expect(html).toContain(">更新<");
-    expect(html).toContain('/admin/marketplace/skill.tone-formal/download');
+    expect(html).toContain('/marketplace/skill.tone-formal/download');
     // 沒改過就不必跳確認，也不必帶 confirm 旗標。
     expect(html).not.toContain('name="confirm"');
   });
@@ -78,9 +78,9 @@ describe("市集卡片：Skill / Assistant 的版本與更新", () => {
       states({ installed: { "skill.tone-formal": { id: "skill_1", version: "1.0.0", modified: true } } }),
     );
     expect(html).toContain("本機分支（分叉自 v1.0.0）");
-    expect(html).toContain('href="/admin/skills/skill_1"');
+    expect(html).toContain('href="/skills/skill_1"');
     // 分叉後沒有「更新」表單，也沒有任何 confirm 欄位。
-    expect(html).not.toContain('/admin/marketplace/skill.tone-formal/download');
+    expect(html).not.toContain('/marketplace/skill.tone-formal/download');
     expect(html).not.toContain('name="confirm"');
   });
 
@@ -90,7 +90,7 @@ describe("市集卡片：Skill / Assistant 的版本與更新", () => {
       [entry("1.1.0")],
     );
     expect(html).toContain("已安裝 v1.1.0");
-    expect(html).not.toContain('/admin/marketplace/skill.tone-formal/download');
+    expect(html).not.toContain('/marketplace/skill.tone-formal/download');
   });
 
   test("市集版本較舊：寫「市集較舊」，沒有 update 表單（只有版本清單可降級）", () => {
@@ -99,7 +99,7 @@ describe("市集卡片：Skill / Assistant 的版本與更新", () => {
       [entry("1.9.0")],
     );
     expect(html).toContain("市集較舊");
-    expect(html).not.toContain('/admin/marketplace/skill.tone-formal/download');
+    expect(html).not.toContain('/marketplace/skill.tone-formal/download');
   });
 
   test("版本未記錄：不假裝已最新，更新前仍要確認", () => {
@@ -114,7 +114,7 @@ describe("市集卡片：Skill / Assistant 的版本與更新", () => {
   test("沒有來源資訊（舊呼叫端）時維持舊行為：只顯示已安裝", () => {
     const html = page(undefined);
     expect(html).toContain("已安裝");
-    expect(html).not.toContain('/admin/marketplace/skill.tone-formal/download');
+    expect(html).not.toContain('/marketplace/skill.tone-formal/download');
   });
 
   test("Assistant 走同一條路徑（不是只有 Skill 有版本）", () => {
@@ -125,7 +125,7 @@ describe("市集卡片：Skill / Assistant 的版本與更新", () => {
       [entry("1.3.0", "assistant")],
     );
     expect(html).toContain("已安裝 v1.0.0");
-    expect(html).toContain('/admin/marketplace/assistant.page-helper/download');
+    expect(html).toContain('/marketplace/assistant.page-helper/download');
   });
 });
 
@@ -223,7 +223,7 @@ describe("市集卡片：Cube 的綁定狀態", () => {
       },
     });
     expect(html).toContain("綁定中 v1.3.0");
-    expect(html).not.toContain('/admin/marketplace/official.ai.openai-compatible/download');
+    expect(html).not.toContain('/marketplace/official.ai.openai-compatible/download');
   });
 
   test("綁定中但市集有新版：給更新，並提醒工作區不會跟著升", () => {
@@ -250,7 +250,7 @@ describe("市集卡片：Cube 的綁定狀態", () => {
       },
     });
     expect(html).toContain("市集較舊");
-    expect(html).not.toContain('/admin/marketplace/official.ai.openai-compatible/download');
+    expect(html).not.toContain('/marketplace/official.ai.openai-compatible/download');
   });
 });
 
@@ -307,7 +307,7 @@ describe("Skills / Assistants 列表：來源與版本", () => {
     });
     expect(html).toContain("官方 v1.0.0");
     expect(html).toContain("有新版 v1.2.0");
-    expect(html).toContain('href="/admin/marketplace?type=skill"');
+    expect(html).toContain('href="/marketplace?type=skill"');
   });
 
   test("Skill 列表：分叉後標「本機分支」，不再給市集更新入口", () => {

@@ -354,7 +354,7 @@ export interface InstalledAssistant {
  *
  * 跟 `updateAssistant()` 的差別跟 skill 一樣：**不動 `enabled`**。另外
  * `history` 沒帶時沿用現值（不是打回 `none`）—— 市集 payload 省略這個欄位
- * 時，管理員在 `/admin/assistants` 設定的對話歷史不該被清掉。
+ * 時，管理員在 `/assistants` 設定的對話歷史不該被清掉。
  *
  * 頁面對應（`sys_page_assistants`）不在這裡動：那是管理員的設定，更新內容
  * 不該把「這個助手掛在哪一頁」也一起重置。

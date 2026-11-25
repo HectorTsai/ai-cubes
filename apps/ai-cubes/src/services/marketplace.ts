@@ -288,7 +288,7 @@ export interface OfficialResourceStates {
 /**
  * 一次撈齊「已安裝的官方 Skill / Assistant」與「市集上最新的版本」。
  *
- * 市集載入失敗不是致命錯誤：`/admin/marketplace` 與列表頁都還是要畫得出來，
+ * 市集載入失敗不是致命錯誤：`/marketplace` 與列表頁都還是要畫得出來，
  * 只是少了「有新版本」這一欄。把失敗原因帶回畫面，比整個頁面 500 好。
  */
 export function officialResourceStatesFrom(
@@ -608,7 +608,7 @@ export async function downloadMarketplaceEntry(
 /**
  * 安裝前的守門：本機分叉不再被市集覆寫；本機建立的同名資源也不能被吃。
  *
- * 這道檢查放在服務層而不是只放在畫面：`/admin/marketplace/:id/download` 是
+ * 這道檢查放在服務層而不是只放在畫面：`/marketplace/:id/download` 是
  * 一般的 POST，任何人都能直接打；只在卡片上「藏起按鈕」擋不住它。
  *
  * 分叉（`source_hash` 與現況不同）＝管理員把這個資源改成自己的版本了，市集

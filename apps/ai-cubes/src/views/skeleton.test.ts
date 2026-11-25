@@ -1,5 +1,5 @@
 /**
- * 骨架檢視（`/admin/skeleton`，`views/skeleton.ts`）。
+ * 骨架檢視（`/skeleton`，`views/skeleton.ts`）。
  *
  * 這一頁跟「平台綁定」畫同一台機器人，但**回答的是另一個問題**：綁定頁問「這個
  * 插槽現在能不能用」（綠／橘／紅／灰），骨架頁問「平台上有哪些插槽定義、能不能
@@ -7,7 +7,7 @@
  *
  * 1. 整台是藍的（`robot-skeleton`），而且**不輸出 `data-state`** —— 一旦漏了，
  *    「未綁定」會用虛線畫出來，看起來像那一塊壞了。
- * 2. 點部位或晶片都是送 `POST /admin/slots/update`（更新定義），不是進插槽頁。
+ * 2. 點部位或晶片都是送 `POST /skeleton/slots/update`（更新定義），不是進插槽頁。
  * 3. 核心插槽沒有刪除鈕（`removeSlot()` 也會拒絕），選配插槽才有、而且帶 `force`。
  * 4. 擴充排最後一顆是加號，連到市集的 slot 分類。
  * 5. 「已經是最新」用跳出視窗（`<dialog>`）講，不是頁面上方一條綠字。
@@ -96,11 +96,11 @@ describe("骨架檢視：顏色不是狀態", () => {
     expect(html).not.toContain('data-eye="');
   });
 
-  test("部位與晶片都送 POST /admin/slots/update（不是進插槽頁）", () => {
+  test("部位與晶片都送 POST /skeleton/slots/update（不是進插槽頁）", () => {
     const html = page();
     // 頁面只有一份更新表單，部位靠 onclick 填 slot 再送出
     expect(html).toContain('id="skeleton-update"');
-    expect(html).toContain('action="/admin/slots/update"');
+    expect(html).toContain('action="/skeleton/slots/update"');
     expect(html).toContain("f.elements.slot.value='ai'");
     // 晶片自己是表單按鈕
     expect(html).toContain('<input type="hidden" name="slot" value="audit" />');
@@ -116,10 +116,10 @@ describe("骨架檢視：顏色不是狀態", () => {
     expect(html).toContain("part-handLeft");
     expect(html).toContain("part-handRight");
     // 但那一頁只處理插槽定義，手不是插槽、沒有定義可以更新：不能點。
-    expect(html).not.toContain('href="/admin/skills"');
-    expect(html).not.toContain('href="/admin/assistants"');
+    expect(html).not.toContain('href="/skills"');
+    expect(html).not.toContain('href="/assistants"');
     // 沒有 `<a>` 就沒有 hover 高亮、游標也不變手指。
-    expect(html).not.toContain('class="part-link" href="/admin/skills"');
+    expect(html).not.toContain('class="part-link" href="/skills"');
     // 八個核心插槽的部位與手一樣照畫。
     expect(html).toContain('class="part part-head"');
   });
@@ -134,9 +134,9 @@ describe("骨架檢視：顏色不是狀態", () => {
 describe("骨架檢視：更新、刪除與新增", () => {
   test("核心插槽沒有刪除鈕，選配插槽才有（且帶 force＝同意直接解綁）", () => {
     const html = page();
-    const deleteForms = html.match(/action="\/admin\/slots\/[a-z]+\/delete"/g) ?? [];
+    const deleteForms = html.match(/action="\/skeleton\/slots\/[a-z]+\/delete"/g) ?? [];
     // 只有 audit 一顆選配插槽
-    expect(deleteForms).toEqual(['action="/admin/slots/audit/delete"']);
+    expect(deleteForms).toEqual(['action="/skeleton/slots/audit/delete"']);
     expect(html).toContain('<input type="hidden" name="force" value="1" />');
     expect(html).toContain("刪除這個插槽定義會直接解除它的 Cube 綁定");
     // 核心插槽那顆晶片明講不能刪
@@ -167,14 +167,14 @@ describe("骨架檢視：更新、刪除與新增", () => {
 
   test("最後一顆是加號晶片，連到市集的 slot 分類", () => {
     const html = page();
-    expect(html).toContain('href="/admin/marketplace?type=slot"');
+    expect(html).toContain('href="/marketplace?type=slot"');
     expect(html).toContain("新增插槽");
     expect(html).toContain("rack-chip-plus");
   });
 
   test("沒有擴充插槽時只剩加號晶片（還是進得去市集）", () => {
     const html = page({ slots: SLOTS.filter((item) => item.place !== "rack") });
-    expect(html).toContain('href="/admin/marketplace?type=slot"');
+    expect(html).toContain('href="/marketplace?type=slot"');
     expect(html).not.toContain("rack-chip-del");
   });
 });
@@ -276,7 +276,7 @@ describe("骨架檢視：定義更新會讓現有 Cube 失效時", () => {
     expect(html).toContain("audit.entry@1.0 不滿足 ^2.0");
     expect(html).toContain("<strong>解除這個插槽的綁定</strong>");
     // 那一顆「強制更新」就是帶 force 的更新，不是另一支路由
-    expect(html).toContain('action="/admin/slots/update"');
+    expect(html).toContain('action="/skeleton/slots/update"');
     expect(html).toContain('<input type="hidden" name="force" value="1" />');
   });
 
@@ -298,7 +298,7 @@ describe("骨架檢視：定義更新會讓現有 Cube 失效時", () => {
     expect(html).toContain("從 v1.2.0 降級到 v1.0.0");
     expect(html).toContain("確認降級並更新");
     // 走的是同一支更新路由，帶 force=1。
-    expect(html).toContain('action="/admin/slots/update"');
+    expect(html).toContain('action="/skeleton/slots/update"');
     expect(html).toContain('<input type="hidden" name="force" value="1" />');
     // 降級本身沒有「不相容」的文案（沒有綁定、沒有能力問題）。
     expect(html).not.toContain("與目前綁定的 Cube 不相容");
@@ -308,7 +308,7 @@ describe("骨架檢視：定義更新會讓現有 Cube 失效時", () => {
 describe("兩個檢視的頁籤", () => {
   test("機器人與骨架互為頁籤，骨架頁選中骨架", () => {
     expect(bindingViewTabs("skeleton")).toContain('aria-selected="true"');
-    expect(bindingViewTabs("skeleton")).toContain('href="/admin/skeleton"');
+    expect(bindingViewTabs("skeleton")).toContain('href="/skeleton"');
     expect(bindingViewTabs("robot")).toContain('href="/bindings"');
     expect(page()).toContain('role="tablist"');
   });

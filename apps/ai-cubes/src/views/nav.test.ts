@@ -1,14 +1,17 @@
 /**
  * 左側主選單的順序與入口（應用層規劃書 §7）。
  *
- * 兩件事在這裡被釘住，因為它們都是「**改壞了不會有任何錯誤，只是選單安靜地變樣**」：
+ * 三件事在這裡被釘住，因為它們都是「**改壞了不會有任何錯誤，只是選單安靜地變樣**」：
  *
- * 1. 系統管理員的六個入口有固定順序：總覽 → 平台綁定 → Cube 資源庫 → 市集 →
- *    使用者 → 系統設定。
- * 2. `Skills`／`Assistant`／`稽核` **不放進選單**：前兩頁是平台綁定頁左右手的
- *    捷徑，稽核是 `audit` 插槽的資料頁（入口在平台綁定的稽核卡片上）。少了這些
- *    斷言，之後有人「順手補回選單」也不會被擋；多一個選單項目等於多一條使用者
- *    要走的路，所以兩端一起驗：選單沒有、平台綁定頁一定進得去。
+ * 1. 系統管理員的五個入口分成兩段：`平台管理`＝總覽 → 系統設定（平台自己的東西），
+ *    `預設機器人`＝綁定 → Cube 資源庫 → 市集（組出那顆機器人要用的東西）。
+ * 2. **只有系統設定還在 `/admin` 底下**（v1.45）：其他頁面搬到頂層，選單不該再出現
+ *    一個 `/admin/*` 的入口。使用者管理不在這裡：它跟著 auth-cube 走（v1.44 移除
+ *    `/admin/users`）。
+ * 3. `Skills`／`Assistant`／`稽核` **不放進選單**：前兩頁是機器人頁左右手的捷徑，
+ *    稽核是 `audit` 插槽的資料頁（入口在綁定頁的稽核卡片上）。少了這些斷言，之後
+ *    有人「順手補回選單」也不會被擋；多一個選單項目等於多一條使用者要走的路，
+ *    所以兩端一起驗：選單沒有、頁面自己一定進得去。
  */
 
 import { describe, expect, test } from "bun:test";
@@ -27,38 +30,68 @@ const ADMIN: SessionUser = {
   workspaceSlug: null,
 };
 
-/** 管理員後台的選單區塊（只取「平台管理」那一段，不含「我的工作區」）。 */
-function adminMenu(user: SessionUser = ADMIN): { labels: string[]; hrefs: string[] } {
+/**
+ * 管理員選單的入口（只取「平台管理」＋「預設機器人」兩段，不含「我的工作區」）。
+ *
+ * 回傳的 `groups` 是「標題 → 該段底下的連結」，`labels`／`hrefs` 則是照畫面順序
+ * 攤平後的結果 —— 順序與分組都要釘，否則有人把系統設定搬去別的段也不會被擋。
+ */
+function adminMenu(user: SessionUser = ADMIN): {
+  groups: { title: string; labels: string[]; hrefs: string[] }[];
+  labels: string[];
+  hrefs: string[];
+} {
   const html = layout({ title: "測試", user, content: "" });
-  const start = html.indexOf("平台管理");
+  const start = html.indexOf('data-nav-group="平台管理"');
   expect(start).toBeGreaterThan(-1);
   // 下一個 navGroup 的標題（「我的工作區」）就是區塊結尾；沒有就取到 </nav>。
   const tail = html.slice(start);
   const end = tail.search(/我的工作區|<\/nav>/);
   const block = end === -1 ? tail : tail.slice(0, end);
+  const starts = [...block.matchAll(/data-nav-group="([^"]+)"/g)];
+  const groups = starts.map((match, index) => {
+    const from = (match.index ?? 0) + match[0].length;
+    const to = index + 1 < starts.length ? (starts[index + 1]?.index ?? block.length) : block.length;
+    const section = block.slice(from, to);
+    const links = [...section.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)];
+    return {
+      title: match[1] ?? "",
+      labels: links.map((link) => link[2] ?? ""),
+      hrefs: links.map((link) => link[1] ?? ""),
+    };
+  });
   const links = [...block.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)];
   return {
+    groups,
     hrefs: links.map((match) => match[1] ?? ""),
     labels: links.map((match) => match[2] ?? ""),
   };
 }
 
 describe("管理員主選單", () => {
-  test("六個入口的順序固定", () => {
-    expect(adminMenu().labels).toEqual([
-      "總覽",
-      "綁定",
-      "Cube 資源庫",
-      "市集",
-      "使用者",
-      "系統設定",
+  test("五個入口的順序固定，且分成「平台管理」與「預設機器人」兩段", () => {
+    expect(adminMenu().groups.map((group) => [group.title, group.labels])).toEqual([
+      ["平台管理", ["總覽", "系統設定"]],
+      ["預設機器人", ["綁定", "Cube 資源庫", "市集"]],
     ]);
+  });
+
+  test("只有系統設定還在 /admin 底下，其他入口都是頂層路徑", () => {
+    const { hrefs } = adminMenu();
+    expect(hrefs).toEqual([
+      "/overview",
+      "/admin/settings",
+      "/bindings",
+      "/cubes",
+      "/marketplace",
+    ]);
+    expect(hrefs.filter((href) => href.startsWith("/admin/"))).toEqual(["/admin/settings"]);
   });
 
   test("Skills／Assistant／稽核 不放進選單", () => {
     const { hrefs } = adminMenu();
-    expect(hrefs).not.toContain("/admin/skills");
-    expect(hrefs).not.toContain("/admin/assistants");
+    expect(hrefs).not.toContain("/skills");
+    expect(hrefs).not.toContain("/assistants");
     expect(hrefs).not.toContain("/admin/audit");
   });
 
@@ -117,8 +150,8 @@ describe("平台綁定頁是 Skills／Assistant 的入口", () => {
 
   test("機器人的左右手直接連到兩頁", () => {
     const html = adminBindingsPage({ user: ADMIN, slots });
-    expect(html).toContain('href="/admin/skills"');
-    expect(html).toContain('href="/admin/assistants"');
+    expect(html).toContain('href="/skills"');
+    expect(html).toContain('href="/assistants"');
   });
 
   test("兩隻手是「捷徑」，不是插槽，所以沒有任何綁定路由", () => {

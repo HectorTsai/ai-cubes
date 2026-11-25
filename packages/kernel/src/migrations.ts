@@ -89,6 +89,67 @@ export async function adoptPlatformBindingsToSystemWorkspace(
   );
 }
 
+/**
+ * 舊的 `/admin/*` 頁面路徑 → 搬過去之後的頂層路徑（第 14 條，v1.45）。
+ *
+ * 只有這五個前綴搬家：`/admin/settings`（系統設定）與 `/admin/audit`（稽核插槽的
+ * 入口）留在原處，所以**不列在這裡**。`/admin` 本身也不動 —— 它還在，只是變成導去
+ * `/overview` 的轉址，而那條對應仍然罩得住 `/admin/settings`。
+ */
+const MOVED_PAGE_PREFIXES: readonly (readonly [string, string])[] = [
+  ["/admin/cubes", "/cubes"],
+  ["/admin/marketplace", "/marketplace"],
+  ["/admin/skeleton", "/skeleton"],
+  ["/admin/skills", "/skills"],
+  ["/admin/assistants", "/assistants"],
+] as const;
+
+/** 把一條舊頁面路徑換成新路徑；不是搬過家的前綴就回 `null`。 */
+export function movedPageKey(pageKey: string): string | null {
+  for (const [from, to] of MOVED_PAGE_PREFIXES) {
+    // 只比邊界（`/admin/skills` 本身或 `/admin/skills/<子頁>`），避免把
+    // `/admin/skills-old` 這種字串也一起改掉。
+    if (pageKey === from || pageKey.startsWith(`${from}/`)) {
+      return `${to}${pageKey.slice(from.length)}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * 頁面對應的鍵跟著頁面搬家（第 14 條）。
+ *
+ * 為什麼是函式而不是 SQL：要「先查再寫」，而且撞鍵時得決定誰留下。用 SQL 表達
+ * 就得方言分支（`||` 只有 SQLite 認得，MariaDB 要 `CONCAT`），程式只有一份。
+ *
+ * 撞鍵規則：**已經在新路徑上的那一列為準**，舊列刪掉 —— 那是比較晚的設定（管理員
+ * 在新頁面填過的），不該被舊路徑的資料覆蓋。撞到時印在啟動 log，不寫稽核
+ * （migration 沒有 `Deps`、也沒有 sink）。
+ */
+export async function remapMovedPageKeys(store: PlatformStore): Promise<void> {
+  const rows = await store.all<{ page_key: string }>("SELECT page_key FROM sys_page_assistants");
+  for (const row of rows) {
+    const target = movedPageKey(row.page_key);
+    if (!target) continue;
+    const occupied = await store.get<{ page_key: string }>(
+      "SELECT page_key FROM sys_page_assistants WHERE page_key = ?",
+      target,
+    );
+    if (occupied) {
+      await store.run("DELETE FROM sys_page_assistants WHERE page_key = ?", row.page_key);
+      console.warn(
+        `[migration] 頁面對應撞鍵，保留新路徑的設定：${row.page_key}（丟棄）→ ${target}（保留）`,
+      );
+      continue;
+    }
+    await store.run(
+      "UPDATE sys_page_assistants SET page_key = ? WHERE page_key = ?",
+      target,
+      row.page_key,
+    );
+  }
+}
+
 export const MIGRATIONS: MigrationStep[] = [
   `
   CREATE TABLE IF NOT EXISTS sys_settings (
@@ -442,8 +503,8 @@ export const MIGRATIONS: MigrationStep[] = [
   // 官方 Skill / Assistant 的來源與版本（第 10 條）。
   //
   // 這兩張表原本沒有版本維度：市集下載就是「同一個 slug 就地覆寫」，所以
-  // `/admin/marketplace` 只能顯示「已安裝」、看不出市集有新版，也無法在覆寫前
-  // 提醒管理員「你在 /admin/skills 改過」。加上三欄之後才能：
+  // `/marketplace` 只能顯示「已安裝」、看不出市集有新版，也無法在覆寫前
+  // 提醒管理員「你在 /skills 改過」。加上三欄之後才能：
   // 1. 顯示「已安裝 v1.1.0」與「有新版 v1.3.0」；
   // 2. 用 `source_hash`（安裝當下的內容雜湊）判斷內容有沒有被本機改過；
   // 3. 更新時保留 `enabled`，不再被 payload 的 `enabled: true` 蓋回去。
@@ -490,4 +551,10 @@ export const MIGRATIONS: MigrationStep[] = [
   // schema 版本停在 12，重跑 13 是安全的（兩步 SQL 都是冪等的）；反過來把
   // ALTER 與搬遷塞成一條，失敗後重跑會撞「duplicate column」。
   adoptPlatformBindingsToSystemWorkspace,
+  // 收斂 `/admin` 之後，頁面對應的鍵跟著搬家（第 14 條）。
+  //
+  // 畫面上的頁面換了網址，`sys_page_assistants` 的鍵卻還是舊的，那些對應就會變成
+  // 永遠不會命中的孤兒 —— 不是錯誤，只是「這一頁怎麼換了助手」查不出原因。
+  // 這一步只改搬過家的五個前綴（見 `MOVED_PAGE_PREFIXES`），系統設定與稽核不動。
+  remapMovedPageKeys,
 ];

@@ -16,7 +16,7 @@
  * - **Skill／Assistant 管理頁不是插槽**：那是平台自己的功能，只是機器人的
  *   左右手剛好拿來當入口；這兩頁也因此不放進左側主選單。
  *
- * 骨架頁（`/admin/skeleton`）**不畫左右手**：那一頁只處理插槽定義，手不是插槽、
+ * 骨架頁（`/skeleton`）**不畫左右手**：那一頁只處理插槽定義，手不是插槽、
  * 沒有定義可以更新，也就不該有入口。
  */
 
@@ -53,14 +53,14 @@ export const ROBOT_LINKS: readonly RobotLinkDef[] = [
     key: "skills",
     label: "Skill",
     place: "handLeft",
-    href: "/admin/skills",
+    href: "/skills",
     hint: "共用技能庫：新增、編輯、啟用停用。",
   },
   {
     key: "assistants",
     label: "Assistants",
     place: "handRight",
-    href: "/admin/assistants",
+    href: "/assistants",
     hint: "頁面助手：每個頁面對應哪個助手、新增與啟停。",
   },
 ];

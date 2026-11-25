@@ -346,7 +346,7 @@ describe("下載 Assistant：不動頁面對應與啟用狀態", () => {
     expect(installed.source).toBe("assistant.page-helper");
     expect(installed.sourceVersion).toBe("1.0.0");
     await setAssistantEnabled(store, installed.id, false);
-    await setPageAssistant(store, "/admin/marketplace", installed.id);
+    await setPageAssistant(store, "/marketplace", installed.id);
 
     const next = fakeMarketplace([entry("assistant.page-helper", "1.3.0", "assistant")], {
       "assistant.page-helper": envelope("assistant", ASSISTANT("第三版 prompt")),
@@ -365,7 +365,7 @@ describe("下載 Assistant：不動頁面對應與啟用狀態", () => {
     expect(updated.systemPrompt).toBe("第三版 prompt");
     expect(updated.sourceVersion).toBe("1.3.0");
     expect(updated.enabled).toBe(false);
-    expect((await listPageAssistants(store)).some((page) => page.pageKey === "/admin/marketplace")).toBe(
+    expect((await listPageAssistants(store)).some((page) => page.pageKey === "/marketplace")).toBe(
       true,
     );
   });

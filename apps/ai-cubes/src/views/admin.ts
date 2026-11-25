@@ -95,7 +95,7 @@ export function adminDashboard(input: {
   const coreSlots = slots.filter((slot) => slot.core);
   const boundCount = coreSlots.filter((slot) => slot.bound).length;
   const pageModel: PageModel = {
-    path: "/admin",
+    path: "/overview",
     title: "平台總覽",
     summary: "全平台的即時狀態：使用者／工作區／Cube／執行次數四個數字、最近執行、插槽就緒度、Cube 健康度與錯誤碼分布。",
     facts: [
@@ -110,7 +110,7 @@ export function adminDashboard(input: {
   return layout({
     title: "平台總覽",
     user,
-    active: "/admin",
+    active: "/overview",
     pageModel,
     content: `
       ${pageHeader("平台總覽", "Ai-Cubes 的即時狀態")}
@@ -220,82 +220,6 @@ export function adminDashboard(input: {
   });
 }
 
-export function adminUsersPage(input: {
-  user: SessionUser;
-  users: {
-    id: string;
-    email: string;
-    display_name: string;
-    role: string;
-    status: string;
-    created_at: number;
-    last_login_at: number | null;
-    workspace_slug: string | null;
-  }[];
-}): string {
-  const rows = input.users.map(
-    (user) => `<tr>
-      <td>
-        <div class="font-medium">${esc(user.display_name)}</div>
-        <div class="text-xs text-base-content/50">${esc(user.email)}</div>
-      </td>
-      <td>${badge(
-        userRoleLabel(user.role),
-        user.role === "system_admin" ? "primary" : "neutral",
-      )}</td>
-      <td>${badge(user.status === "active" ? "啟用" : "停權", user.status === "active" ? "success" : "error")}</td>
-      <td class="text-xs">${esc(user.workspace_slug ?? "—")}</td>
-      <td class="text-xs text-base-content/60">${esc(new Date(user.created_at).toLocaleString("zh-TW"))}</td>
-      <td class="text-right">
-        ${
-          user.role === "system_admin"
-            ? ""
-            : `<form method="post" action="/admin/users/${esc(user.id)}/status">
-                 <input type="hidden" name="status" value="${user.status === "active" ? "suspended" : "active"}" />
-                 <button class="btn btn-ghost btn-xs ${user.status === "active" ? "text-error" : "text-success"}" type="submit">
-                   ${user.status === "active" ? "停權" : "恢復"}
-                 </button>
-               </form>`
-        }
-      </td>
-    </tr>`,
-  );
-  const activeCount = input.users.filter((row) => row.status === "active").length;
-  const pageModel: PageModel = {
-    path: "/admin/users",
-    title: "使用者管理",
-    summary: "列出所有帳號（角色、狀態、工作區、註冊時間），系統管理員可以在這裡停權或恢復開發者。",
-    facts: [
-      `目前共 ${input.users.length} 個帳號，其中啟用 ${activeCount} 個、停權 ${input.users.length - activeCount} 個。`,
-      // 清單直接來自畫面上那一批 input.users；刻意不帶 email 與帳號 id ——
-      // 這一頁是管理面，兩種值都足以在站外指認一個人，沒有必要送進模型端點。
-      ...listFacts(
-        "帳號清單（顯示名稱、角色、狀態、工作區）",
-        input.users.map(
-          (row) =>
-            `${row.display_name}（${userRoleLabel(row.role)}，${row.status === "active" ? "啟用" : "停權"}${
-              row.workspace_slug ? `，工作區 ${row.workspace_slug}` : ""
-            }）`,
-        ),
-      ),
-      "頁面資料不含 email 與帳號 id：助手看不到，被問到時會說沒有這項資料（不是它在隱瞞）。",
-      "角色三種：系統管理員（看得到 /admin/*）、開發者（只有 /app/*）、訪客。",
-      "每一列右邊的「停權／恢復」按鈕會立即改變那個帳號能不能登入；系統管理員自己的帳號沒有這顆按鈕。",
-      "開發者採開放註冊（是否開放由「系統設定 → 站台」的「開放註冊」決定），停權不影響已註冊的資料。",
-    ],
-  };
-  return layout({
-    title: "使用者管理",
-    user: input.user,
-    active: "/admin/users",
-    pageModel,
-    content: `
-      ${pageHeader("使用者管理", "開發者採開放註冊；管理員可停權或恢復帳號。")}
-      ${table(["使用者", "角色", "狀態", "工作區", "註冊時間", ""], rows, "目前沒有使用者。")}
-    `,
-  });
-}
-
 export function adminCubesPage(input: {
   user: SessionUser;
   versions: CubeVersionRecord[];
@@ -335,7 +259,7 @@ export function adminCubesPage(input: {
       <td class="font-mono text-[10px] text-base-content/50">${esc(version.checksum.slice(0, 12))}…</td>
       <td class="text-xs text-base-content/60">${esc((version.sizeBytes / 1024).toFixed(1))} KB</td>
       <td class="text-right">
-        <form method="post" action="/admin/cubes/${esc(version.id)}/status" class="inline">
+        <form method="post" action="/cubes/${esc(version.id)}/status" class="inline">
           <input type="hidden" name="status" value="${version.status === "published" ? "security_hold" : "published"}" />
           <button class="btn btn-ghost btn-xs ${version.status === "published" ? "text-warning" : "text-success"}" type="submit">
             ${version.status === "published" ? "安全下架" : "重新發布"}
@@ -344,7 +268,7 @@ export function adminCubesPage(input: {
         ${
           bound
             ? `<button class="btn btn-ghost btn-xs text-base-content/40" type="button" disabled title="正被綁定使用，請先解除綁定">刪除</button>`
-            : `<form method="post" action="/admin/cubes/${esc(version.id)}/delete" class="inline"
+            : `<form method="post" action="/cubes/${esc(version.id)}/delete" class="inline"
                  onsubmit="return confirm('刪除 ${esc(version.cubeId)}@${esc(version.version)}？此動作無法復原。')">
                  <button class="btn btn-ghost btn-xs text-error" type="submit">刪除</button>
                </form>`
@@ -354,7 +278,7 @@ export function adminCubesPage(input: {
   });
   const published = versions.filter((version) => version.status === "published").length;
   const pageModel: PageModel = {
-    path: "/admin/cubes",
+    path: "/cubes",
     title: "Cube 資源庫",
     summary: "匯入與管理 Cube 版本：上傳官方 zip 後驗證並發布，既能安全下架，也能刪除沒人綁定的版本。",
     facts: [
@@ -378,12 +302,12 @@ export function adminCubesPage(input: {
   return layout({
     title: "Cube 資源庫",
     user,
-    active: "/admin/cubes",
+    active: "/cubes",
     pageModel,
     content: `
       ${pageHeader("Cube 資源庫", "初期僅匯入平台自製的第一方 Cube。")}
       ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined })}
-      <form method="post" action="/admin/cubes/upload" enctype="multipart/form-data" class="card border border-base-300 bg-base-100">
+      <form method="post" action="/cubes/upload" enctype="multipart/form-data" class="card border border-base-300 bg-base-100">
         <div class="card-body gap-3">
           <h2 class="font-semibold">匯入官方 Cube</h2>
           <p class="text-xs text-base-content/60">上傳 zip，系統會檢查 manifest、entry、路徑與壓縮比，通過後立即發布。</p>
@@ -434,7 +358,7 @@ function safeDeleteCard(plan: { refs: string[]; bytes: number }): string {
           ${plan.refs.map((ref) => `<li>${esc(ref)}</li>`).join("")}
         </ul>
       </details>
-      <form method="post" action="/admin/cubes/safe-delete" onsubmit="return confirm('${esc(confirmText)}')">
+      <form method="post" action="/cubes/safe-delete" onsubmit="return confirm('${esc(confirmText)}')">
         <button class="btn btn-outline border-warning text-warning btn-sm" type="submit">刪除這 ${count} 個舊版</button>
       </form>
     </div>
@@ -569,7 +493,7 @@ export function adminMarketplacePage(input: {
   ): string => {
     const label = options.label ?? "下載並安裝";
     const version = options.version ?? entry.version;
-    return `<form method="post" action="/admin/marketplace/${encodeURIComponent(entry.id)}/download" class="inline"${
+    return `<form method="post" action="/marketplace/${encodeURIComponent(entry.id)}/download" class="inline"${
       options.confirm ? ` onsubmit="return confirm('${esc(options.confirm)}')"` : ""
     }>
                  <input type="hidden" name="version" value="${esc(version)}" />
@@ -724,7 +648,7 @@ export function adminMarketplacePage(input: {
       : badge("已安裝（版本未記錄）", "neutral");
     if (state.modified) {
       // 分叉：市集不再提供更新，只能回資源自己的頁面還原。
-      const href = kind === "skill" ? `/admin/skills/${esc(state.id)}` : `/admin/assistants/${esc(state.id)}`;
+      const href = kind === "skill" ? `/skills/${esc(state.id)}` : `/assistants/${esc(state.id)}`;
       return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${badge(
         state.version ? `本機分支（分叉自 v${esc(state.version)}）` : "本機分支",
         "warning",
@@ -784,8 +708,8 @@ export function adminMarketplacePage(input: {
   const chip = (type: string | null, label: string, count: number): string => {
     const active = filterType === type;
     const href = type
-      ? `/admin/marketplace?type=${encodeURIComponent(type)}`
-      : "/admin/marketplace";
+      ? `/marketplace?type=${encodeURIComponent(type)}`
+      : "/marketplace";
     return `<a href="${href}" class="badge ${active ? "badge-primary" : "badge-ghost"} py-1"${
       active ? ' aria-current="page"' : ""
     }>${esc(label)}<span class="ml-1.5 opacity-60">${esc(count)}</span></a>`;
@@ -883,7 +807,7 @@ export function adminMarketplacePage(input: {
   ].filter((fact) => fact.length > 0);
 
   const pageModel: PageModel = {
-    path: filterType ? `/admin/marketplace?type=${filterType}` : "/admin/marketplace",
+    path: filterType ? `/marketplace?type=${filterType}` : "/marketplace",
     title: "市集",
     summary: "官方市集的分類卡片列表：下載 Cube、插槽定義、Skill 與 Assistant。下載插槽之後，平台才有對應的綁定頁。",
     facts,
@@ -891,7 +815,7 @@ export function adminMarketplacePage(input: {
   return layout({
     title: "市集",
     user,
-    active: "/admin/marketplace",
+    active: "/marketplace",
     pageModel,
     content: `
       ${pageHeader("市集", "由市集插槽的 Cube 提供列表與下載（未綁定時用內建的官方市集）；Kernel 負責解壓、驗證與寫入。插槽定義也在這裡：下載插槽之後，平台才有對應的綁定頁（八大核心插槽必須先安裝）。")}
@@ -911,7 +835,7 @@ export function adminMarketplacePage(input: {
       ${
         filtered.length > MARKETPLACE_PER_PAGE
           ? pager({
-              basePath: "/admin/marketplace",
+              basePath: "/marketplace",
               params: filterType ? { type: filterType } : {},
               page,
               pageCount,
@@ -980,8 +904,8 @@ function robotBlock(statuses: SlotStatus[]): string {
     <div class="mt-3">${extensionRack(statuses)}</div>
     <div class="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-base-content/50" aria-hidden="true">${legend}</div>
     <p class="mb-6 mt-2 text-center text-[11px] text-base-content/50">
-      左右手不是插槽，點下去直接進入 <a class="link text-primary" href="/admin/skills">Skill 管理</a> 與
-      <a class="link text-primary" href="/admin/assistants">Assistant 管理</a>。這兩個入口沒有東西可以綁，所以固定是綠的；
+      左右手不是插槽，點下去直接進入 <a class="link text-primary" href="/skills">Skill 管理</a> 與
+      <a class="link text-primary" href="/assistants">Assistant 管理</a>。這兩個入口沒有東西可以綁，所以固定是綠的；
       它們不在左側選單裡，從這裡進去就好。
     </p>`;
 }
@@ -1017,9 +941,9 @@ export function adminBindingsPage(input: {
     "機器人只是插槽綁定狀態的圖：身上每個部位就是一個插槽（頭、身體、左右腳、左上星星、右上盾牌、左右腳旁的包包與鬧鐘），點部位或下方的插槽卡片，會進到那一插槽自己的綁定與設定頁。",
     "顏色代表狀態：綠＝就緒、橘＝待設定、紅＝異常、灰＝未綁定；藍色只是部位右上角的小角標，代表「這顆 Cube 有新版可更新」，不是第五種狀態。",
     "眼睛是全部核心插槽的總狀態，全綠才代表機器人正常執行中；選配插槽（下方擴充排）異常不影響眼睛。",
-    "左右手不是插槽，點下去分別直接進 Skill 管理（/admin/skills）與 Assistant 管理（/admin/assistants），固定是綠的；這兩個入口不在左側選單裡。",
+    "左右手不是插槽，點下去分別直接進 Skill 管理（/skills）與 Assistant 管理（/assistants），固定是綠的；這兩個入口不在左側選單裡。",
     "這一頁決定「全平台預設」要用哪個 Cube；工作區可以覆寫可繼承的插槽。頁面上沒有任何綁定表單，只有「有新版可更新」的橫幅能一鍵全部更新（更新會沿用目前的設定與金鑰）。",
-    "上方兩個頁籤：機器人＝這一頁，看綁定狀態；骨架（/admin/skeleton）＝插槽定義本身，看有哪些插槽、各自的定義版本，沒有狀態色。",
+    "上方兩個頁籤：機器人＝這一頁，看綁定狀態；骨架（/skeleton）＝插槽定義本身，看有哪些插槽、各自的定義版本，沒有狀態色。",
     `目前核心插槽已綁定 ${bodySlots.filter((slot) => slot.bound).length} / ${bodySlots.length}，擴充插槽 ${rackSlots.length} 個。`,
     // 每個插槽綁了誰，是這一頁最常被問的資料（「資料庫用哪一顆」就是看這裡），
     // 直接用畫面上的 `statuses`，一條放不下會自動分段（見 `page-facts.ts`）。
@@ -1732,7 +1656,7 @@ export function adminSlotPage(input: {
         candidates.length === 0
           ? `<div class="alert alert-warning"><span>資源庫裡沒有已發布的 ${esc(
               typeNames[def.cubeType] ?? def.cubeType,
-            )} 版本，請先到 <a class="link" href="/admin/cubes">Cube 管理</a>匯入並發布。</span></div>`
+            )} 版本，請先到 <a class="link" href="/cubes">Cube 管理</a>匯入並發布。</span></div>`
           : ""
       }
 
@@ -1780,7 +1704,7 @@ export function adminSlotPage(input: {
                  <p class="text-xs text-base-content/50">
                    選配插槽：不再需要時可以移除它的定義（還有綁定時會先擋下來）。
                  </p>
-                 <form method="post" action="/admin/slots/${esc(def.key)}/delete" class="inline">
+                 <form method="post" action="/skeleton/slots/${esc(def.key)}/delete" class="inline">
                    <button class="btn btn-error btn-outline btn-xs" type="submit">移除插槽</button>
                  </form>
                </div>
@@ -1995,7 +1919,7 @@ function resourceSourceCell(input: {
     const state = resourceUpdateState(input.version, latest);
     if (state === "available") {
       parts.push(
-        `<a class="link text-primary whitespace-nowrap" href="/admin/marketplace?type=${encodeURIComponent(
+        `<a class="link text-primary whitespace-nowrap" href="/marketplace?type=${encodeURIComponent(
           input.type,
         )}" title="到市集更新">有新版 v${esc(latest)}</a>`,
       );
@@ -2004,7 +1928,7 @@ function resourceSourceCell(input: {
     } else if (state === "unknown") {
       // 版本未記錄：比不出「是不是最新」，但市集上有這個條目，至少給一條路過去。
       parts.push(
-        `<a class="link text-primary whitespace-nowrap" href="/admin/marketplace?type=${encodeURIComponent(
+        `<a class="link text-primary whitespace-nowrap" href="/marketplace?type=${encodeURIComponent(
           input.type,
         )}" title="到市集更新">到市集更新</a>`,
       );
@@ -2044,8 +1968,8 @@ export function adminSkillsPage(input: {
       <td class="whitespace-nowrap text-xs text-base-content/60">${esc(new Date(skill.updatedAt).toLocaleString("zh-TW"))}</td>
       <td class="text-right">
         <div class="flex justify-end gap-2">
-          <a class="btn btn-ghost btn-xs" href="/admin/skills/${esc(skill.id)}">編輯</a>
-          <form method="post" action="/admin/skills/${esc(skill.id)}/toggle">
+          <a class="btn btn-ghost btn-xs" href="/skills/${esc(skill.id)}">編輯</a>
+          <form method="post" action="/skills/${esc(skill.id)}/toggle">
             <button class="btn btn-ghost btn-xs" type="submit">${skill.enabled ? "停用" : "啟用"}</button>
           </form>
         </div>
@@ -2054,7 +1978,7 @@ export function adminSkillsPage(input: {
   );
   const enabledCount = skills.filter((skill) => skill.enabled).length;
   const pageModel: PageModel = {
-    path: "/admin/skills",
+    path: "/skills",
     title: "Skills",
     summary: "管理 Skill（存在系統資料庫的紀錄，不是 Cube）：新增、編輯、啟用／停用。啟用中的 skill 會被放進執行計畫。",
     facts: [
@@ -2084,7 +2008,7 @@ export function adminSkillsPage(input: {
       ${pageHeader("Skills", "Skill 是存在系統資料庫的紀錄，不是 Cube；平台會把啟用中的 skill 內容放入執行計畫。")}
       ${error ? `<div class="alert alert-error mb-4"><span>${esc(error)}</span></div>` : ""}
       ${ok ? `<div class="alert alert-success mb-4"><span>${esc(ok)}</span></div>` : ""}
-      <form method="post" action="/admin/skills" class="card border border-base-300 bg-base-100">
+      <form method="post" action="/skills" class="card border border-base-300 bg-base-100">
         <div class="card-body gap-3">
           <h2 class="font-semibold">新增 Skill</h2>
           <div class="grid gap-3 md:grid-cols-2">
@@ -2134,7 +2058,7 @@ export function adminSkillEditPage(input: {
             按「還原市集版」會換回分叉當時的版本${skill.sourceVersion ? `（v${esc(skill.sourceVersion)}）` : ""}，
             之後就能再從市集更新；本頁的修改會被蓋掉。
           </p>
-          <form method="post" action="/admin/skills/${esc(skill.id)}/restore" class="mt-2"
+          <form method="post" action="/skills/${esc(skill.id)}/restore" class="mt-2"
             onsubmit="return confirm('還原會用市集版覆蓋你在本頁做的修改，無法復原。要繼續嗎？')">
             <button class="btn btn-outline border-warning text-warning btn-sm" type="submit">還原市集版</button>
           </form>
@@ -2142,7 +2066,7 @@ export function adminSkillEditPage(input: {
       </div>`
     : "";
   const pageModel: PageModel = {
-    path: "/admin/skills (編輯單一 skill)",
+    path: "/skills (編輯單一 skill)",
     title: `編輯 ${skill.name}`,
     summary: `編輯 skill「${skill.name}」（${skill.slug}）的名稱、slug、說明與 Markdown 內容，存檔後立即影響下一次執行。`,
     facts: [
@@ -2161,7 +2085,7 @@ export function adminSkillEditPage(input: {
       ${pageHeader("編輯 Skill", "修改後會立即影響下一次執行。")}
       ${error ? `<div class="alert alert-error mb-4"><span>${esc(error)}</span></div>` : ""}
       ${restore}
-      <form method="post" action="/admin/skills/${esc(skill.id)}" class="card max-w-3xl border border-base-300 bg-base-100">
+      <form method="post" action="/skills/${esc(skill.id)}" class="card max-w-3xl border border-base-300 bg-base-100">
         <div class="card-body gap-3">
           <div class="grid gap-3 md:grid-cols-2">
             <label class="form-control"><span class="label-text">名稱</span>
@@ -2183,7 +2107,7 @@ export function adminSkillEditPage(input: {
           </label>
           <div class="flex gap-2">
             <button class="btn btn-primary btn-sm" type="submit">儲存</button>
-            <a class="btn btn-ghost btn-sm" href="/admin/skills">返回</a>
+            <a class="btn btn-ghost btn-sm" href="/skills">返回</a>
           </div>
         </div>
       </form>
@@ -2293,7 +2217,7 @@ export function adminSettingsPage(input: {
   settings: PlatformSettings;
   /**
    * 目前生效的預設助手 —— 也就是頁面對應 `/` 解析出來的結果。
-   * 系統設定只顯示、不提供修改：改要在 `/admin/assistants`。
+   * 系統設定只顯示、不提供修改：改要在 `/assistants`。
    */
   defaultAssistant: { slug: string; name: string } | null;
   /** 實際生效的公開網址（來自 `AICUBES_PUBLIC_URL`，只顯示）。 */
@@ -2336,7 +2260,7 @@ export function adminSettingsPage(input: {
       <td class="text-right text-xs">${esc(formatBytes(version.sizeBytes))}</td>
       <td class="text-xs text-base-content/60">${esc(new Date(version.createdAt).toLocaleString("zh-TW"))}</td>
       <td class="text-right">
-        <form method="post" action="/admin/cubes/${esc(version.id)}/delete" class="inline"
+        <form method="post" action="/cubes/${esc(version.id)}/delete" class="inline"
           onsubmit="return confirm('刪除 ${esc(version.cubeId)}@${esc(version.version)}？此動作無法復原。')">
           <button class="btn btn-ghost btn-xs text-error" type="submit">刪除</button>
         </form>
@@ -2353,8 +2277,8 @@ export function adminSettingsPage(input: {
             <span class="font-mono text-xs text-base-content/50">${esc(defaultAssistant.slug)}</span>
           </div>
           <p class="mt-1 text-xs text-base-content/60">
-            沒有更精確對應的頁面（例如 <code class="font-mono">/admin</code>）都會退回到它。
-            要換人請到 <a class="link text-primary" href="/admin/assistants">Assistant 的「頁面 → 助手」</a>。
+            沒有更精確對應的頁面（例如 <code class="font-mono">/overview</code>）都會退回到它。
+            要換人請到 <a class="link text-primary" href="/assistants">Assistant 的「頁面 → 助手」</a>。
           </p>
         </div>`
     : `<div class="rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs">
@@ -2362,7 +2286,7 @@ export function adminSettingsPage(input: {
           <p class="mt-1">
             頁面對應 <code class="font-mono">/</code> 是空的，所以除了你自己指定過的路徑以外，
             對話會找不到助手（面板會顯示「這個頁面沒有對應助手」）。
-            到 <a class="link text-primary" href="/admin/assistants">Assistant 的「頁面 → 助手」</a> 填一條
+            到 <a class="link text-primary" href="/assistants">Assistant 的「頁面 → 助手」</a> 填一條
             <code class="font-mono">/</code> 就會全部生效。
           </p>
         </div>`;
@@ -2504,7 +2428,7 @@ export function adminSettingsPage(input: {
       `目前看的是「${tabLabel}」分頁；三個分頁是 站台（/admin/settings?tab=site）、磁碟（?tab=storage）、稽核（?tab=audit）。`,
       `站台名稱目前是「${settings.siteName}」，存檔後立刻生效、不需要重啟；公開網址是 ${publicUrl}，只顯示不能改（來自環境變數 AICUBES_PUBLIC_URL）。`,
       `開放註冊目前是${settings.registration ? "開啟" : "關閉"}；密碼最短長度 ${settings.passwordMinLength}，只影響註冊。`,
-      `預設助手${defaultAssistant ? `目前是「${defaultAssistant.name}」（${defaultAssistant.slug}）` : "還沒設定"}——它是「頁面 → 助手」對應裡的 /，其他頁面沒特別設定時都退回到它；要換請到 /admin/assistants。`,
+      `預設助手${defaultAssistant ? `目前是「${defaultAssistant.name}」（${defaultAssistant.slug}）` : "還沒設定"}——它是「頁面 → 助手」對應裡的 /，其他頁面沒特別設定時都退回到它；要換請到 /assistants。`,
       `磁碟：配額 ${formatBytes(quotaBytes)}、已用 ${formatBytes(usedBytes)}（${percent}%）；可以清掉的是逾齡備份、舊版本與未綁定版本（目前 ${cleanupReady} 筆）。已綁定的版本不提供刪除。`,
       `稽核：${auditDriver ? `保存後端 ${auditDriver}，綁在 ${auditCube ?? "—"}` : "audit 插槽沒綁定，這台目前不記錄稽核"}，累積 ${auditTotal} 筆，每頁 ${auditPageSize} 筆、保留 ${auditRetentionDays} 天。`,
       `自動清理靠 schedule 插槽：${scheduleEnabled ? `已綁 ${scheduleCube ?? "schedule-cube"}（${scheduleDriver ?? "—"}）` : "目前沒有綁定 schedule 插槽，所以不會自動清理"}。`,
@@ -2583,14 +2507,14 @@ export function adminAssistantsPage(input: {
         type: "assistant",
       })}</td>
       <td class="text-right">
-        <a class="btn btn-ghost btn-xs" href="/admin/assistants/${esc(assistant.id)}">編輯</a>
-        <form method="post" action="/admin/assistants/${esc(assistant.id)}/toggle" class="inline">
+        <a class="btn btn-ghost btn-xs" href="/assistants/${esc(assistant.id)}">編輯</a>
+        <form method="post" action="/assistants/${esc(assistant.id)}/toggle" class="inline">
           <button class="btn btn-ghost btn-xs" type="submit">${assistant.enabled ? "停用" : "啟用"}</button>
         </form>
         ${
           usedBy.length > 0
             ? `<button class="btn btn-ghost btn-xs text-base-content/40" type="button" disabled title="仍被頁面對應使用">刪除</button>`
-            : `<form method="post" action="/admin/assistants/${esc(assistant.id)}/delete" class="inline"
+            : `<form method="post" action="/assistants/${esc(assistant.id)}/delete" class="inline"
                  onsubmit="return confirm('刪除 ${esc(assistant.name)}？此動作無法復原。')">
                  <button class="btn btn-ghost btn-xs text-error" type="submit">刪除</button>
                </form>`
@@ -2623,7 +2547,7 @@ export function adminAssistantsPage(input: {
       </td>
       <td>${esc(assistant?.name ?? "（助手已刪除）")}</td>
       <td class="text-right">
-        <form method="post" action="/admin/assistants/pages/delete" class="inline">
+        <form method="post" action="/assistants/pages/delete" class="inline">
           <input type="hidden" name="pageKey" value="${esc(page.pageKey)}" />
           <button class="btn btn-ghost btn-xs text-error" type="submit">移除</button>
         </form>
@@ -2632,7 +2556,7 @@ export function adminAssistantsPage(input: {
   });
 
   const pageModel: PageModel = {
-    path: "/admin/assistants",
+    path: "/assistants",
     title: "Assistant",
     summary: "管理助手（名稱、system prompt、服務範圍、工具與對話歷史）以及「頁面 → 助手」的對應；填 / 的那一條就是全站預設。",
     facts: [
@@ -2658,7 +2582,7 @@ export function adminAssistantsPage(input: {
               .join("、")}。`,
           ]
         : []),
-      "解析順序：先找頁面本身，再往上一層（/admin/settings → /admin → /），所以 / 是預設、/admin 會罩住底下所有 /admin/* 頁面。",
+      "解析順序：先找頁面本身，再往上一層（/admin/settings → /admin → /），所以 / 是預設、/admin 罩住底下所有 /admin/* 頁面（現在只剩系統設定與稽核）；其他頁面都已經搬到頂層、各自是一條路徑。",
       "這一頁的入口在「平台綁定」機器人的右手（它不在左側選單裡）。",
       "表格的「使用頁面」欄是被這條對應指到的頁面；仍被使用的助手不能刪除（刪除鈕是灰色的）。",
       "「對話歷史」欄：不留＝關掉面板就清空；瀏覽器 N 則＝只存在使用者自己的 localStorage，平台不保存；有「（全站）」代表那個助手不管在哪一頁都用同一段對話。",
@@ -2674,7 +2598,7 @@ export function adminAssistantsPage(input: {
     content: `
       ${pageHeader("Assistant", "每個頁面可以指定一個助手；沒指定的頁面依路徑往上一層找，最後退回到「/」預設。")}
       ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined })}
-      <form method="post" action="/admin/assistants" class="card border border-base-300 bg-base-100">
+      <form method="post" action="/assistants" class="card border border-base-300 bg-base-100">
         <div class="card-body gap-3">
           <h2 class="font-semibold">新增助手</h2>
           <div class="grid gap-3 md:grid-cols-2">
@@ -2715,15 +2639,15 @@ export function adminAssistantsPage(input: {
         ${table(["助手", "說明", "服務範圍", "工具", "使用頁面", "對話歷史", "狀態", "來源／版本", ""], rows, "尚未建立任何助手。")}
       </div>
 
-      <form method="post" action="/admin/assistants/pages" class="card mt-8 border border-base-300 bg-base-100">
+      <form method="post" action="/assistants/pages" class="card mt-8 border border-base-300 bg-base-100">
         <div class="card-body gap-3">
           <div>
             <h2 class="font-semibold">頁面 → 助手</h2>
             <p class="text-xs text-base-content/60">
-              解析順序：<code class="font-mono">/admin/settings</code> →
-              <code class="font-mono">/admin</code> → <code class="font-mono">/</code>。
+              解析順序：<code class="font-mono">/bindings/ai</code> →
+              <code class="font-mono">/bindings</code> → <code class="font-mono">/</code>。
               填 <code class="font-mono">/</code> 就是<b>預設</b>（所有沒被更精確對應罩住的頁面）；
-              填 <code class="font-mono">/admin</code> 會罩住底下所有 <code class="font-mono">/admin/*</code> 頁面。
+              填一個有子頁面的前綴（例如 <code class="font-mono">/bindings</code>）會罩住底下所有頁面。
             </p>
           </div>
           <div class="grid items-end gap-3 md:grid-cols-3">
@@ -2771,7 +2695,7 @@ export function adminAssistantEditPage(input: {
               assistant.sourceVersion ? `（v${esc(assistant.sourceVersion)}）` : ""
             }，之後就能再從市集更新；本頁的修改會被蓋掉。
           </p>
-          <form method="post" action="/admin/assistants/${esc(assistant.id)}/restore" class="mt-2"
+          <form method="post" action="/assistants/${esc(assistant.id)}/restore" class="mt-2"
             onsubmit="return confirm('還原會用市集版覆蓋你在本頁做的修改，無法復原。要繼續嗎？')">
             <button class="btn btn-outline border-warning text-warning btn-sm" type="submit">還原市集版</button>
           </form>
@@ -2812,7 +2736,7 @@ export function adminAssistantEditPage(input: {
     )
     .join("");
   const pageModel: PageModel = {
-    path: "/admin/assistants (編輯單一助手)",
+    path: "/assistants (編輯單一助手)",
     title: `編輯 ${assistant.name}`,
     summary: `編輯助手「${assistant.name}」（${assistant.slug}）的 system prompt、服務範圍、超範圍回覆、可用 Skill 與平台工具、模態、上限與對話歷史，右側可以直接試聊。`,
     facts: [
@@ -2841,11 +2765,11 @@ export function adminAssistantEditPage(input: {
     active: "/bindings",
     pageModel,
     content: `
-      ${pageHeader("編輯助手", "修改後會立即影響下一次執行。", `<a class="btn btn-ghost btn-sm" href="/admin/assistants">返回</a>`)}
+      ${pageHeader("編輯助手", "修改後會立即影響下一次執行。", `<a class="btn btn-ghost btn-sm" href="/assistants">返回</a>`)}
       ${error ? `<div class="alert alert-error mb-4"><span>${esc(error)}</span></div>` : ""}
       ${restore}
       <div class="grid gap-5 xl:grid-cols-2 xl:items-start">
-      <form method="post" action="/admin/assistants/${esc(assistant.id)}" class="card border border-base-300 bg-base-100">
+      <form method="post" action="/assistants/${esc(assistant.id)}" class="card border border-base-300 bg-base-100">
         <div class="card-body gap-3">
           <div class="grid gap-3 md:grid-cols-2">
             <label class="form-control"><span class="label-text">名稱</span>
@@ -2934,7 +2858,7 @@ export function adminAssistantEditPage(input: {
       </form>
       ${inlineChatPanel({
         assistant: assistant.slug,
-        endpoint: `/admin/assistants/${assistant.id}/chat`,
+        endpoint: `/assistants/${assistant.id}/chat`,
         greeting: `這是「${assistant.name}」的試聊。這裡的問答與正式對話走同一個助手設定，但不會被頁面對應覆蓋。`,
       })}
       </div>

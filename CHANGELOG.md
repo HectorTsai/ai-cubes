@@ -8,6 +8,70 @@
 
 ## [Unreleased]
 
+### 變更：`/admin` 收斂成只剩系統設定與稽核（應用層 v1.45／平台 v8.9）
+
+`/admin` 底下原本還有資源庫、市集、骨架、Skill、Assistant —— 但它們都不是「平台自己的設定」，
+而是**預設機器人**的事（平台任何事就是去找那顆機器人）。使用者：「系統管理員的左邊選單，不是
+除了系統設定，其他都不應該去 `/admin` 了嗎」——路徑照這條通則收斂。
+
+| 舊路徑 | 新路徑 |
+| --- | --- |
+| `/admin`（總覽） | `/overview`；`/admin` 本身只做 302 |
+| `/admin/cubes*` | `/cubes*` |
+| `/admin/marketplace*` | `/marketplace*` |
+| `/admin/skeleton` | `/skeleton` |
+| `/admin/slots/update`・`/admin/slots/:key/delete` | `/skeleton/slots/update`・`/skeleton/slots/:key/delete` |
+| `/admin/skills*` | `/skills*` |
+| `/admin/assistants*` | `/assistants*` |
+| `/admin/settings*`・`/admin/audit` | 不動（系統設定與 audit 插槽的附屬頁） |
+
+- 舊網址**一律 302**（含 POST，導回新頁面）：書籤、文件裡的字串、助手講過的舊連結都還能用。
+- `/admin/audit` 留著是**契約問題**，不是漏搬：它是 `audit` 插槽 `extraLinks` 宣告的路徑
+  （`cubes/resources/official/slot.audit.json`），換位置等於改 Cube 契約，屬於下一批。
+- 左側選單分成兩段：`平台管理`＝總覽 → 系統設定；`預設機器人`＝綁定 → Cube 資源庫 → 市集。
+  **只有系統設定還在 `/admin` 底下**，`views/nav.test.ts` 釘住這件事與分組順序。
+  Skill／Assistant／稽核仍然不在選單（前兩頁從機器人左右手進去，稽核走 `extraLinks`）。
+- 原本草案寫「收進 `/admin/settings` 分頁」，使用者否決：子網址還是 `/admin/*`，而且會把系統設定
+  變成什麼都有的雜燴。改成各自成為頂層路徑。
+- **migration 14**：`sys_page_assistants` 的舊鍵搬到新路徑（`movedPageKey()`／`remapMovedPageKeys()`），
+  撞鍵時保留新路徑那一列、舊列刪掉並印在啟動 log —— 否則那些對應會變成永遠不會命中的孤兒。
+- 頁面自己設定的 `active`（選單選中）跟著改：Skill／Assistant 編輯頁仍是 `/bindings`（它們從機器人
+  的左右手進來，入口在那一頁）。
+- 驗證：`bun test` 527 pass／0 fail、`tsc` 乾淨。
+
+### 移除：`/admin/users`（應用層 v1.44）＋ 修掉兩個 v1.42 漏改的 `scope_key='platform'`
+
+`/admin/users` 列的是 `sys_users`，而那份表**就是** auth 插槽的帳號表 ——
+`services/platform-auth.ts:113-127` 把 auth cube 的 `accounts` 介面橋到它（`findByEmail`／`create`）。
+入口留在平台層等於繞過綁定，跟「使用者管理跟著 auth-cube 走」的模型相反。
+
+這一頁在 v1.43 之後也已經沒有作用：`sys_users` 只有系統管理員一列，而停權鈕對自己隱藏
+（`views/admin.ts:250` 判斷 `system_admin` 就不畫）、後端 `routes/admin.ts:514` 也會擋。
+移除＝零功能損失。
+
+- 刪掉 `GET /admin/users`、`POST /admin/users/:id/status`、`adminUsersPage()`、左側「使用者」選單項。
+  管理員選單從六項變五項（`views/nav.test.ts` 同步）。
+- **附屬頁還沒做**：使用者管理要變成 auth 插槽的 `extraLinks` 附屬頁（機制同 audit 的
+  `/admin/audit`）。**模型已定案**：會員是 auth-cube 的內政，平台只負責「找到預設的 auth-cube、
+  把登入請求轉交給它驗證」，平台不該有會員概念。所以會員頁的資料只能從那顆 cube 來
+  （`auth.provider` 要長出 `listMembers()`／`setMemberStatus()`），平台不得自己去讀 `sys_users`。
+  真正的缺口在資料層：`AuthCubeCtx.accounts` 沒有範圍，`createUser()` 寫進全域 `sys_users` 且
+  `email` 全表 UNIQUE，兩顆 auth-cube 的會員會撞在一起。詳見 `docs/規格草案-系統工作區.md` §9-c。
+- 舊路徑現在 404（沒有替代頁面，硬做 302 只會指向一個不存在的目的地）。
+
+順帶修掉兩個 v1.42 沒改乾淨的地方。migration 13 之後 DB 裡已經沒有任何 `scope_key='platform'` 的綁定
+（全部是 `workspace:ws_…`），但 `routes/admin.ts` 還留著兩處寫死 `'platform'`：
+
+| 位置 | 症狀 |
+| --- | --- |
+| `installedVersionOf()` | 查不到「已綁定版本」，退回去用「裝過的最高版本」。改過插槽定義卻還在跑舊版時，市集頁顯示的版本是錯的 |
+| 定義改版不相容時的解除綁定 | `DELETE … WHERE scope_key='platform'` 刪到 0 列，但下面照樣把 `unbound = true` 並回報「已解除綁定」——畫面說解掉了，DB 其實還綁著 |
+
+前者改成沿用 `getSystemBinding()` 的判定（綁定列 → 工作區 → 擁有者是 `system_admin`），
+後者改用既有的 `deleteSystemBinding()`（它本來就是走系統工作區那條）。
+
+驗證：`bun test` 526 pass／0 fail（44 檔）、`bunx tsc --noEmit` 乾淨。
+
 ### 修正：`auth` 插槽說明還在講舊規則（`official.slot.auth` 1.1.0 → 1.2.0）
 
 `cubes/resources/official/slot.auth.json` 的 `hint` 寫著「綁定前任何存取者都視為系統管理員

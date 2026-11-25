@@ -66,10 +66,10 @@ describe("平台登入：auth 就緒前用本機管理員憑證", () => {
       body: new URLSearchParams({ email, password }).toString(),
     });
 
-  test("還沒 setup：/login 與 /admin 都導去 /setup", async () => {
+  test("還沒 setup：/login 與 /overview 都導去 /setup", async () => {
     expect((await app.request("/login")).status).toBe(302);
     expect((await app.request("/login")).headers.get("location")).toBe("/setup");
-    expect((await app.request("/admin")).headers.get("location")).toBe("/setup");
+    expect((await app.request("/overview")).headers.get("location")).toBe("/setup");
   });
 
   test("還沒 setup：未登入也進不了其餘 /admin/*（以前是全開）", async () => {
@@ -106,11 +106,11 @@ describe("平台登入：auth 就緒前用本機管理員憑證", () => {
 
     const ok = await login("admin@example.com", PASSWORD);
     expect(ok.status).toBe(302);
-    expect(ok.headers.get("location")).toBe("/admin");
+    expect(ok.headers.get("location")).toBe("/overview");
     const cookie = ok.headers.get("set-cookie") ?? "";
     expect(cookie).toContain("cf_session=");
 
-    const authed = await app.request("/admin", { headers: { cookie: cookie.split(";")[0]! } });
+    const authed = await app.request("/overview", { headers: { cookie: cookie.split(";")[0]! } });
     expect(authed.status).toBe(200);
   });
 
@@ -138,7 +138,7 @@ describe("平台登入：auth 就緒前用本機管理員憑證", () => {
     await bindSystemSlot(store, { slot: "auth", installationId: null, bindingMode: "none" });
     const res = await login("admin@example.com", PASSWORD);
     expect(res.status).toBe(302);
-    expect(res.headers.get("location")).toBe("/admin");
+    expect(res.headers.get("location")).toBe("/overview");
   });
 });
 
