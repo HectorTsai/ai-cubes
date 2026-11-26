@@ -36,7 +36,7 @@ export async function seedSystemWorkspace(store: PlatformStore): Promise<string>
   );
   await store.run(
     `INSERT INTO workspaces
-       (id, slug, name, owner_email, kind, db_pointer, schema_version, status, created_at)
+       (id, slug, name, owner_email, kind, db, schema_version, status, created_at)
      VALUES (?, 'test-system', '系統工作區', ?, 'platform', NULL, 0, 'active', ?)`,
     SYSTEM_WORKSPACE_ID,
     "admin@test.local",
@@ -92,7 +92,7 @@ export function testDeps(store: PlatformStore, config: Deps["config"]): Deps {
       name: "系統工作區",
       owner_email: "admin@test.local",
       kind: "platform" as const,
-      db_pointer: null,
+      db: null,
       schema_version: 1,
       status: "active",
       created_at: Date.now(),

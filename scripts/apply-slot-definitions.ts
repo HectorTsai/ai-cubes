@@ -16,7 +16,7 @@ import { createStoreProxy, openWorkspaceStores } from "../apps/ai-cubes/src/serv
 import { ensureOfficialSlots } from "../apps/ai-cubes/src/services/bootstrap";
 
 const config = loadConfig();
-const workspaces = await openWorkspaceStores(config.paths);
+const workspaces = await openWorkspaceStores(config.paths, config.masterKey);
 const deps: Deps = {
   store: createStoreProxy(workspaces),
   system: workspaces.system,

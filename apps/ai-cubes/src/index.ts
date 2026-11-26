@@ -21,7 +21,7 @@ ensureDirs(config.paths);
  *    所有路由會把人導去 `/setup`。
  * 3. 有的話，進到那個工作區的上下文，才去碰它的庫（資源庫、插槽、稽核、排程）。
  */
-const workspaces = await openWorkspaceStores(config.paths);
+const workspaces = await openWorkspaceStores(config.paths, config.masterKey);
 const deps: Deps = {
   store: createStoreProxy(workspaces),
   system: workspaces.system,
@@ -37,7 +37,7 @@ if (!systemWorkspace || !systemStore) {
 } else {
   console.log(
     `[ai-cubes] 系統工作區 ${systemWorkspace.slug}（${systemWorkspace.id}）· ` +
-      `db ${String(JSON.parse(systemWorkspace.db_pointer ?? "{}").cubeId ?? "?")}`,
+      `db ${String(JSON.parse(systemWorkspace.db ?? "{}").cubeId ?? "?")}`,
   );
 
   await workspaces.run(systemWorkspace.id, async () => {

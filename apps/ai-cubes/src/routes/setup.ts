@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import {
   createSession,
   createUser,
+  encryptSecret,
   ensureJwtKey,
   ensureWorkspaceSchema,
   isBootstrapComplete,
@@ -20,10 +21,14 @@ import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { setSessionCookie } from "../middleware/session";
 import { bootstrapOfficialResources, ensureOfficialSlots } from "../services/bootstrap";
-import { collectCubeConfig, listBuiltinDbCubes } from "../services/builtin-db-cubes";
+import {
+  collectCubeConfig,
+  collectCubeSecrets,
+  listBuiltinDbCubes,
+} from "../services/builtin-db-cubes";
 import { loadPlatformSettings } from "../services/platform-settings";
 import { openWorkspaceDatabase } from "../services/workspace-store";
-import type { DbPointer } from "../services/workspace-store";
+import type { WorkspaceDb } from "../services/workspace-store";
 import { setupPage } from "../views/setup";
 
 /** 憑證格式與 official auth-local cube 一致（argon2id），之後可直接登入。 */
@@ -95,18 +100,27 @@ export function setupRoutes(deps: Deps) {
     const cube = cubes.find((item) => item.cubeId === raw.dbCube) ?? cubes[0];
     if (!cube) return renderError("找不到可用的 db-cube：請確認 cubes/official/* 已隨程式附帶");
 
-    const pointer: DbPointer = {
+    // 連線 JSON：設定與（加密後的）憑據放在一起，整份寫進系統庫 `workspaces.db`。
+    const typedSecrets = collectCubeSecrets(cube, form);
+    const sealedSecrets = Object.fromEntries(
+      Object.entries(typedSecrets).map(([key, value]) => [
+        key,
+        encryptSecret(value, deps.config.masterKey),
+      ]),
+    );
+    const db: WorkspaceDb = {
       kind: "cube",
       cubeId: cube.cubeId,
       version: cube.version,
       entry: cube.entry,
       config: collectCubeConfig(cube, form),
+      ...(Object.keys(sealedSecrets).length > 0 ? { secrets: sealedSecrets } : {}),
     };
 
     // 1. 先把庫開起來（連不上就停在這一步，什麼都還沒寫）。
     let workspaceStore;
     try {
-      const opened = await openWorkspaceDatabase(deps.config.paths, pointer);
+      const opened = await openWorkspaceDatabase(deps.config.paths, db, deps.config.masterKey);
       workspaceStore = opened.store;
       await ensureWorkspaceSchema(workspaceStore);
     } catch (error) {
@@ -129,9 +143,9 @@ export function setupRoutes(deps: Deps) {
         passwordHash,
         role: "system_admin",
       });
-      // 4. 指標（含 schema 版本）與版本標記。
+      // 4. 連線（含加密憑據）與版本標記。
       await setWorkspaceDb(deps.system, workspace.id, {
-        dbPointer: JSON.stringify(pointer),
+        db: JSON.stringify(db),
         schemaVersion: WORKSPACE_SCHEMA_VERSION,
       });
       await markBootstrapComplete(deps.system);

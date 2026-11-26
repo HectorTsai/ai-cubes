@@ -173,7 +173,7 @@ describe("POST /setup 直接簽發 session", () => {
     const masterKey = getMasterKey(paths.masterKeyFile);
     // 這個測試必須走**正式的兩個資料庫角色**（系統庫＋工作區庫）：`/setup`
     // 自己就是「開一個新工作區庫」的那支流程，單一測試庫假不出這個狀態。
-    workspaces = await openWorkspaceStores(paths);
+    workspaces = await openWorkspaceStores(paths, masterKey);
     const deps: Deps = {
       store: createStoreProxy(workspaces),
       system: workspaces.system,

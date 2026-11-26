@@ -91,7 +91,7 @@ export function setupPage(
             <legend class="mb-1 text-sm font-semibold">資料庫</legend>
             <p class="text-xs text-base-content/60">
               這是你自己的資料庫：帳號、綁定、資源庫、Skill、Assistant 全部存在那裡。
-              平台只保存連線設定，不會留一份副本。
+              平台只保存連線設定與密碼（加密存在系統資料庫），不會留一份資料副本。
             </p>
             ${
               cubes.length === 0
@@ -122,14 +122,20 @@ export function setupPage(
                         ),
                       )
                       .join("\n")}
+                    ${cube.secrets
+                      .map(
+                        (secret) => `<label class="form-control">
+                          <span class="label-text mb-1">${esc(secret.key)}${
+                            secret.required ? "" : "（選填）"
+                          }</span>
+                          <input class="input input-bordered" type="password" name="secret.${esc(secret.key)}"
+                                 autocomplete="new-password"
+                                 value="${esc(values[`secret.${secret.key}`] ?? "")}" />
+                          <span class="mt-1 text-xs text-base-content/50">加密存在系統資料庫（workspaces.db），不會寫進 log</span>
+                        </label>`,
+                      )
+                      .join("\n")}
                   </div>
-                  ${
-                    cube.secrets.length > 0
-                      ? `<p class="mt-2 text-xs text-base-content/50">需要環境變數：${cube.secrets
-                          .map((secret) => `AICUBES_WORKSPACE_DB_${esc(secret.key)}`)
-                          .join("、")}</p>`
-                      : ""
-                  }
                 </div>`,
               )
               .join("\n")}

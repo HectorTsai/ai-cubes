@@ -244,7 +244,7 @@ describe("綁定版本更新", () => {
       type: "db-cube",
     });
     // `db` 的綁定不是 `bindings` 的一列，也沒有 `cube_installations` 的資料列：
-    // 它是系統庫的 `workspaces.db_pointer`，由應用層合成安裝視圖交給插槽解析
+    // 它是系統庫的 `workspaces.db`，由應用層合成安裝視圖交給插槽解析
     // （規劃書 §3、`services/workspace-store.ts:dbInstallationView()`）。
     const dbVersion = (await getCubeVersion(store, "cv_db_100"))!;
     const workspaceId = await seedSystemWorkspace(store);

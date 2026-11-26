@@ -1480,6 +1480,17 @@ export function adminSlotPage(input: {
           </div>
         </div>`;
 
+  // db 插槽換庫時要在這一頁填密碼：設定頁籤是同一個庫的設定，換版本走這裡。
+  // 併集所有候選版本的 secrets（換到哪一顆就要哪一顆的密碼），留空＝沿用已存密文。
+  const dbSecretKeys =
+    def.key === "db"
+      ? [
+          ...new Set(
+            candidates.flatMap((version) => (version.manifest.secrets ?? []).map((secret) => secret.key)),
+          ),
+        ]
+      : [];
+
   const bindCard = `<div class="card max-w-2xl border border-base-300 bg-base-100">
     <div class="card-body gap-4">
       <div class="flex flex-wrap items-start justify-between gap-2">
@@ -1522,6 +1533,16 @@ export function adminSlotPage(input: {
               : ""
           }
         </label>
+
+        ${dbSecretKeys
+          .map(
+            (key) => `<label class="form-control">
+          <span class="label-text">${esc(key)}（換到需要密碼的資料庫時填；留空沿用已存的）</span>
+          <input class="input input-bordered" type="password" name="secret.${esc(key)}"
+                 autocomplete="new-password" />
+        </label>`,
+          )
+          .join("")}
 
         ${
           inheritable

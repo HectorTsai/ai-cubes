@@ -147,7 +147,7 @@ export async function rebindPlatformCubeVersion(
   const self = await deps.workspaces.currentId();
   let stale = 0;
   for (const workspace of await listWorkspaces(deps.system)) {
-    if (workspace.id === self || !workspace.db_pointer) continue;
+    if (workspace.id === self || !workspace.db) continue;
     const store = await deps.workspaces.forWorkspace(workspace.id);
     if (!store) continue;
     const row = await store.get<{ n: number }>(

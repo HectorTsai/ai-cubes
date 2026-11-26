@@ -37,7 +37,8 @@ export interface WorkspaceRow {
   name: string;
   owner_email: string;
   kind: "platform" | "developer";
-  db_pointer: string | null;
+  /** 完整連線 JSON（`DbConn` 的序列化，含加密憑據）；NULL＝還沒綁資料庫。 */
+  db: string | null;
   schema_version: number;
   status: string;
   created_at: number;
@@ -78,7 +79,7 @@ export async function markUserLogin(store: PlatformStore, userId: string): Promi
 
 /**
  * 建立一個工作區的**目錄**那一列（系統庫）。工作區庫本身由呼叫端另外建、
- * 建好之後用 `setWorkspaceDb()` 把指標寫回來 —— 兩件事跨兩個庫，沒有交易。
+ * 建好之後用 `setWorkspaceDb()` 把連線寫回來 —— 兩件事跨兩個庫，沒有交易。
  */
 export async function createWorkspace(
   store: PlatformStore,
@@ -94,7 +95,7 @@ export async function createWorkspace(
   const id = newId("ws");
   await store.run(
     `INSERT INTO workspaces
-       (id, slug, name, owner_email, kind, db_pointer, schema_version, status, created_at)
+       (id, slug, name, owner_email, kind, db, schema_version, status, created_at)
      VALUES (?, ?, ?, ?, ?, NULL, 0, 'active', ?)`,
     id,
     slug,
@@ -124,15 +125,18 @@ export function listWorkspaces(store: PlatformStore): Promise<WorkspaceRow[]> {
   return store.all<WorkspaceRow>("SELECT * FROM workspaces ORDER BY created_at");
 }
 
-/** 把工作區綁到一個資料庫（`db_pointer` 是 JSON 字串）。 */
+/**
+ * 把工作區綁到一個資料庫。`db` 是**完整連線 JSON**（`DbConn` 序列化，含加密憑據），
+ * 不是單純的指標字串 —— 舊版只存指標、密碼靠環境變數，v2 起一併存進來。
+ */
 export async function setWorkspaceDb(
   store: PlatformStore,
   id: string,
-  input: { dbPointer: string; schemaVersion: number },
+  input: { db: string; schemaVersion: number },
 ): Promise<void> {
   await store.run(
-    "UPDATE workspaces SET db_pointer = ?, schema_version = ? WHERE id = ?",
-    input.dbPointer,
+    "UPDATE workspaces SET db = ?, schema_version = ? WHERE id = ?",
+    input.db,
     input.schemaVersion,
     id,
   );
@@ -227,14 +231,14 @@ export async function setSessionWorkspace(
 /**
  * 現在這張票是誰（§3.2）：系統庫讀 session → 去**那個工作區的庫**讀 user。
  *
- * `resolver` 由應用層給（它才知道 `db_pointer` 怎麼變成一個 store）。使用者
+ * `resolver` 由應用層給（它才知道 `db` 怎麼變成一個 store）。使用者
  * 一律是「登入者」，他的帳號永遠在**系統工作區**的 `users` 裡 —— 平台只有一個
  * 登入，開發者的會員是給他自己的 app 用的（§2.4）。
  */
 export interface StoreResolver {
   /** 系統工作區的庫（`users` 的那一份）。 */
   auth(): Promise<PlatformStore | null>;
-  /** 某一個工作區的庫（依 `db_pointer`）。 */
+  /** 某一個工作區的庫（依 `db`）。 */
   workspace(workspaceId: string): Promise<PlatformStore | null>;
 }
 

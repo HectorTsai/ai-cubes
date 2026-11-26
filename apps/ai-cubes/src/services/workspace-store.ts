@@ -4,7 +4,8 @@
  * 規格：`docs/規格草案-工作區資料庫.md`。這裡只做三件事：
  *
  * 1. 開系統庫（5 張表，`bun:sqlite` 直開，不經 cube、不給 AI 看）。
- * 2. 依 `workspaces.db_pointer` 幫某個工作區開它的庫（db-cube，可能是遠端）。
+ * 2. 依 `workspaces.db` 幫某個工作區開它的庫（db-cube，可能是遠端）。這一列是
+ *    **完整連線 JSON**：連線設定與（加密後的）憑據都在一起，不再有「密碼放環境變數」。
  * 3. 記住「現在這一個請求在看哪個工作區」，讓 `deps.store` 自動指向對的庫。
  *
  * ## 為什麼要有 `current()` 這一層
@@ -26,6 +27,7 @@ import { parseConfigSchema } from "@aicubes/cube-loader";
 import {
   CubePlatformStore,
   WORKSPACE_SCHEMA_VERSION,
+  decryptSecret,
   ensureWorkspaceSchema,
   getSystemWorkspace,
   getWorkspace,
@@ -38,13 +40,24 @@ import type { InstallationView, SlotResolver, WorkspaceRow } from "@aicubes/kern
 import type { CubeVersionRecord } from "@aicubes/shared";
 import type { CubeManifest } from "@aicubes/shared";
 
-/** `workspaces.db_pointer` 的內容。 */
-export interface DbPointer {
+/**
+ * `workspaces.db` 的內容：**完整連線 JSON**。
+ *
+ * - `config`：交給 db-cube 的連線設定（MariaDB 是 host／port／user／database／ssl／
+ *   tablePrefix，由那顆 cube 的 config schema 決定；sqlite 是檔案路徑）。
+ * - `secrets`：**加密後**的憑據（`enc:v1:…`，masterKey 解）。sqlite 沒有密碼就整欄省略。
+ *
+ * 密碼必須留在這個 JSON 裡（而不是工作區庫自己的 `secrets` 表）：那是「要開資料庫
+ * 得先讀資料庫裡的密碼」的死結。存在**系統庫**的這一列則沒有循環 —— 系統庫固定是
+ * sqlite、不當 db-cube。
+ */
+export interface WorkspaceDb {
   kind: "cube";
   cubeId: string;
   version: string;
   entry: string;
   config: Record<string, unknown>;
+  secrets?: Record<string, string>;
 }
 
 interface DbCubeInstance {
@@ -83,18 +96,23 @@ function readManifest(dir: string): CubeManifest {
  */
 function resolveCubeDir(
   paths: Paths,
-  pointer: DbPointer,
+  db: WorkspaceDb,
 ): { dir: string; manifest: CubeManifest } {
-  const installed = installedCubeDir(paths, pointer.cubeId, pointer.version);
+  const installed = installedCubeDir(paths, db.cubeId, db.version);
   if (existsSync(join(installed, "cube.json"))) {
     return { dir: installed, manifest: readManifest(installed) };
   }
-  const repo = repoCubeDir(paths, pointer.cubeId);
+  const repo = repoCubeDir(paths, db.cubeId);
   if (existsSync(join(repo, "cube.json"))) return { dir: repo, manifest: readManifest(repo) };
   throw new Error(
-    `找不到 db-cube ${pointer.cubeId}@${pointer.version}：` +
+    `找不到 db-cube ${db.cubeId}@${db.version}：` +
       `已安裝目錄（${installed}）與內建目錄（${repo}）都沒有。`,
   );
+}
+
+/** 讀出某個 `workspaces.db` 指向的 db-cube manifest（頁面要畫設定欄位時用）。 */
+export function resolveCubeManifest(paths: Paths, db: WorkspaceDb): CubeManifest {
+  return resolveCubeDir(paths, db).manifest;
 }
 
 function declaresConfigKey(dir: string, manifest: CubeManifest, key: string): boolean {
@@ -109,22 +127,43 @@ function declaresConfigKey(dir: string, manifest: CubeManifest, key: string): bo
 }
 
 /**
- * 工作區庫的憑據只從環境變數取：`AICUBES_WORKSPACE_DB_<金鑰名>`。
+ * 把 `db.secrets` 裡的密文解開，交給 db-cube。
  *
- * 理由與平台資料庫相同（見舊 `platform-db.ts`）：如果連線密碼存在平台自己的
- * 資料庫裡，就變成「要開資料庫必須先讀到資料庫裡的密碼」的死結。之後工作區
- * 有自己的 `secrets` 表時，可以改成「別的工作區的庫存它的金鑰」，但那個庫
- * 也一樣不能是自己。
+ * - 主來源是系統庫 `workspaces.db` 那一列（`enc:v1:…`，masterKey 解）。這是 v2 起
+ *   的做法：連線密碼跟連線位址放在一起，換庫／改密碼都只動同一個 JSON。
+ * - **環境變數 `AICUBES_WORKSPACE_DB_<金鑰名>` 只當舊部署的 fallback**：v1 的
+ *   `db_pointer` 沒有 secrets 欄位，當時只能靠 env；升上來之後沒有重新填密碼的
+ *   站台仍要開得起來。
  */
-function secretsFor(manifest: CubeManifest): Record<string, string> {
+function secretsFor(
+  db: WorkspaceDb,
+  manifest: CubeManifest,
+  masterKey: Buffer,
+): Record<string, string> {
   const out: Record<string, string> = {};
   for (const secret of manifest.secrets ?? []) {
-    const value = process.env[`AICUBES_WORKSPACE_DB_${secret.key}`];
-    if (value) out[secret.key] = value;
-    else if (secret.required) {
+    const sealed = db.secrets?.[secret.key];
+    if (sealed) {
+      try {
+        out[secret.key] = decryptSecret(sealed, masterKey);
+        continue;
+      } catch (error) {
+        throw new Error(
+          `db-cube ${manifest.id} 的憑據 ${secret.key} 解不開（masterKey 換過？）：` +
+            `${(error as Error).message}。請到設定頁重新輸入密碼。`,
+        );
+      }
+    }
+    const legacy = process.env[`AICUBES_WORKSPACE_DB_${secret.key}`];
+    if (legacy) {
+      out[secret.key] = legacy;
+      continue;
+    }
+    if (secret.required) {
       throw new Error(
-        `db-cube ${manifest.id} 需要憑據 ${secret.key}，但沒有設定環境變數 ` +
-          `AICUBES_WORKSPACE_DB_${secret.key}。`,
+        `db-cube ${manifest.id} 需要憑據 ${secret.key}：請在資料庫設定頁輸入密碼` +
+          `（會加密存進系統庫的 workspaces.db），或設定環境變數 ` +
+          `AICUBES_WORKSPACE_DB_${secret.key}（舊做法）。`,
       );
     }
   }
@@ -134,9 +173,10 @@ function secretsFor(manifest: CubeManifest): Record<string, string> {
 async function loadDbCube(
   dir: string,
   manifest: CubeManifest,
-  pointer: DbPointer,
+  db: WorkspaceDb,
+  masterKey: Buffer,
 ): Promise<{ store: PlatformStore; describe: Record<string, unknown>; manifest: CubeManifest }> {
-  const entry = join(dir, pointer.entry);
+  const entry = join(dir, db.entry);
   if (!existsSync(entry)) throw new Error(`db-cube 入口不存在：${entry}`);
   const mod = (await import(pathToFileURL(entry).href)) as {
     default?: { create?: (ctx: unknown) => Promise<unknown> };
@@ -147,8 +187,8 @@ async function loadDbCube(
   const cube = (await factory.create({
     id: manifest.id,
     version: manifest.version,
-    config: { ...(manifest.defaultConfig ?? {}), ...pointer.config },
-    secrets: secretsFor(manifest),
+    config: { ...(manifest.defaultConfig ?? {}), ...db.config },
+    secrets: secretsFor(db, manifest, masterKey),
     log: (...args: unknown[]) => console.log(`[db:${manifest.id}]`, ...args),
   })) as DbCubeInstance;
 
@@ -173,7 +213,7 @@ async function loadDbCube(
 }
 
 /**
- * 把 `db_pointer` 翻成 `db` 插槽的「安裝」。
+ * 把 `workspaces.db` 翻成 `db` 插槽的「安裝」。
  *
  * 它是一個**合成**的 `InstallationView`：沒有 `cube_installations` 那一列（那一列
  * 會存在它自己描述的資料庫裡，循環），也刻意沒有 id 可查 —— 身分由
@@ -181,15 +221,15 @@ async function loadDbCube(
  */
 export function dbInstallationView(
   workspaceId: string,
-  pointer: DbPointer,
+  db: WorkspaceDb,
   manifest: CubeManifest,
 ): InstallationView {
   const version: CubeVersionRecord = {
-    id: `${pointer.cubeId}@${pointer.version}`,
-    cubeId: pointer.cubeId,
-    version: pointer.version,
+    id: `${db.cubeId}@${db.version}`,
+    cubeId: db.cubeId,
+    version: db.version,
     type: "db-cube",
-    name: manifest.name ?? pointer.cubeId,
+    name: manifest.name ?? db.cubeId,
     manifest,
     zipPath: "",
     checksum: "",
@@ -201,18 +241,18 @@ export function dbInstallationView(
   return {
     id: `db_${workspaceId}`,
     cubeVersionId: version.id,
-    config: pointer.config,
+    config: db.config,
     status: "active",
     isolationLevel: "worker",
     version,
   };
 }
 
-/** 讀 `workspaces.db_pointer`（JSON 字串）→ `DbPointer`；沒有或壞掉回 `null`。 */
-export function parseDbPointer(row: Pick<WorkspaceRow, "db_pointer">): DbPointer | null {
-  if (!row.db_pointer) return null;
+/** 讀 `workspaces.db`（連線 JSON 字串）→ `WorkspaceDb`；沒有或壞掉回 `null`。 */
+export function parseWorkspaceDb(row: Pick<WorkspaceRow, "db">): WorkspaceDb | null {
+  if (!row.db) return null;
   try {
-    const parsed = JSON.parse(row.db_pointer) as Partial<DbPointer>;
+    const parsed = JSON.parse(row.db) as Partial<WorkspaceDb>;
     if (!parsed.cubeId || !parsed.version || !parsed.entry) return null;
     return {
       kind: "cube",
@@ -220,6 +260,7 @@ export function parseDbPointer(row: Pick<WorkspaceRow, "db_pointer">): DbPointer
       version: parsed.version,
       entry: parsed.entry,
       config: parsed.config ?? {},
+      ...(parsed.secrets && typeof parsed.secrets === "object" ? { secrets: parsed.secrets } : {}),
     };
   } catch {
     return null;
@@ -232,10 +273,11 @@ export function parseDbPointer(row: Pick<WorkspaceRow, "db_pointer">): DbPointer
  */
 export async function openWorkspaceDatabase(
   paths: Paths,
-  pointer: DbPointer,
+  db: WorkspaceDb,
+  masterKey: Buffer,
 ): Promise<{ store: PlatformStore; describe: Record<string, unknown>; manifest: CubeManifest }> {
-  const { dir, manifest } = resolveCubeDir(paths, pointer);
-  return loadDbCube(dir, manifest, pointer);
+  const { dir, manifest } = resolveCubeDir(paths, db);
+  return loadDbCube(dir, manifest, db, masterKey);
 }
 
 export interface WorkspaceStoreRouter {
@@ -263,7 +305,10 @@ export interface WorkspaceStoreRouter {
   close(): Promise<void>;
 }
 
-export async function openWorkspaceStores(paths: Paths): Promise<WorkspaceStoreRouter> {
+export async function openWorkspaceStores(
+  paths: Paths,
+  masterKey: Buffer,
+): Promise<WorkspaceStoreRouter> {
   const system = await openSystemStore(paths.platformDb);
   interface Opened {
     store: PlatformStore;
@@ -283,19 +328,19 @@ export async function openWorkspaceStores(paths: Paths): Promise<WorkspaceStoreR
     if (cached) return cached;
     const row = await getWorkspace(system, id);
     if (!row) return null;
-    const pointer = parseDbPointer(row);
-    if (!pointer) return null;
-    const { store, manifest } = await openWorkspaceDatabase(paths, pointer);
+    const db = parseWorkspaceDb(row);
+    if (!db) return null;
+    const { store, manifest } = await openWorkspaceDatabase(paths, db, masterKey);
     // 每次拿到連線都確認一次 schema：版本落後就補表（表都是 IF NOT EXISTS，
     // 重跑不會壞），補完把版本寫回系統庫 —— 工作區庫自己不記版本（§3）。
     if (row.schema_version < WORKSPACE_SCHEMA_VERSION) {
       await ensureWorkspaceSchema(store);
       await setWorkspaceDb(system, id, {
-        dbPointer: row.db_pointer!,
+        db: row.db!,
         schemaVersion: WORKSPACE_SCHEMA_VERSION,
       });
     }
-    const opened: Opened = { store, db: dbInstallationView(id, pointer, manifest) };
+    const opened: Opened = { store, db: dbInstallationView(id, db, manifest) };
     cache.set(id, opened);
     return opened;
   }

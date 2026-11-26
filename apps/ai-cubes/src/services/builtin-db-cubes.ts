@@ -23,7 +23,7 @@ export interface BuiltinDbCube {
   entry: string;
   /** 設定表單要畫哪些欄位（來自 cube 的 `config.schema.json`）。 */
   fields: ConfigField[];
-  /** 需要哪些金鑰（要設成環境變數，不能存在資料庫裡）。 */
+  /** 需要哪些金鑰（表單當密碼欄收，加密後跟連線設定一起存進系統庫）。 */
   secrets: { key: string; required: boolean }[];
   defaultConfig: Record<string, unknown>;
 }
@@ -106,4 +106,24 @@ export function collectCubeConfig(
     else config[field.key] = value;
   }
   return config;
+}
+
+/**
+ * 從表單收下 db-cube 的憑據（`secret.<金鑰名>`）→ 明文 map。
+ *
+ * 只回「這次有填的」：加密後併進 `workspaces.db`，空的不寫（換庫／換版本時才不會
+ * 把舊密碼帶錯地方）。加密由呼叫端做（setup 與設定頁都有 masterKey）。
+ */
+export function collectCubeSecrets(
+  cube: BuiltinDbCube,
+  form: (name: string) => string | null,
+): Record<string, string> {
+  const secrets: Record<string, string> = {};
+  for (const secret of cube.secrets) {
+    const raw = form(`secret.${secret.key}`);
+    if (raw === null) continue;
+    const value = raw.trim();
+    if (value) secrets[secret.key] = value;
+  }
+  return secrets;
 }

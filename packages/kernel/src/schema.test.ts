@@ -84,4 +84,36 @@ describe("schema 分家", () => {
       expect(statement).not.toContain("PRAGMA");
     }
   });
+
+  test("v1 的 workspaces.db_pointer 會升級成 db，舊資料還在", async () => {
+    const store = openRawStore(":memory:");
+    // 造一個 v1 的系統庫：只有舊欄位。`ensureSystemSchema()` 的
+    // `CREATE TABLE IF NOT EXISTS` 不會動它，所以一定要真的 RENAME。
+    await store.exec(`CREATE TABLE workspaces (
+      id VARCHAR(64) PRIMARY KEY,
+      slug VARCHAR(128) NOT NULL UNIQUE,
+      name VARCHAR(255) NOT NULL,
+      owner_email VARCHAR(320) NOT NULL,
+      kind VARCHAR(32) NOT NULL DEFAULT 'developer' CHECK (kind IN ('platform','developer')),
+      db_pointer TEXT,
+      schema_version BIGINT NOT NULL DEFAULT 0,
+      status VARCHAR(32) NOT NULL DEFAULT 'active',
+      created_at BIGINT NOT NULL
+    )`);
+    await store.run(
+      `INSERT INTO workspaces (id, slug, name, owner_email, kind, db_pointer, schema_version, status, created_at)
+       VALUES ('ws_old', 'old', '舊工作區', 'old@test.local', 'platform', ?, 1, 'active', ?)`,
+      '{"kind":"cube","cubeId":"official.db.sqlite","version":"1.4.0","entry":"dist/index.js","config":{"path":"data/system.db"}}',
+      Date.now(),
+    );
+
+    await ensureSystemSchema(store);
+
+    const row = await store.get<{ db: string }>("SELECT db FROM workspaces WHERE id = 'ws_old'");
+    expect(row?.db).toContain('"official.db.sqlite"');
+    // 舊欄位已經不在（避免兩個欄位各說各話）。
+    await expect(store.get("SELECT db_pointer FROM workspaces LIMIT 1")).rejects.toThrow();
+    expect(await readSystemSchemaVersion(store)).toBe(SYSTEM_SCHEMA_VERSION);
+    await store.close();
+  });
 });

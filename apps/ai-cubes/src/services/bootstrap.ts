@@ -229,7 +229,7 @@ export async function slotStatuses(
 
       if (installationId) {
         // 直接用解析出來的那一份，不要拿 id 回資料庫重查：`db` 插槽的安裝是
-        // 應用層從 `workspaces.db_pointer` **合成**的（`db_<workspaceId>`），
+        // 應用層從 `workspaces.db` **合成**的（`db_<workspaceId>`），
         // `cube_installations` 裡沒有那一列，重查只會得到「安裝已不存在」。
         const installation = detail.installation;
         if (!installation) {
@@ -446,7 +446,7 @@ export async function isPlatformReady(
   const core = await listSlots(store, { core: true });
   if (core.length === 0) return false;
   // 走 `resolveSlotDetail()` 而不是直接看 `bindings`：`db` 插槽的答案在系統庫的
-  // `workspaces.db_pointer`（`bindings` 沒有那一列），只看綁定表會永遠 false。
+  // `workspaces.db`（`bindings` 沒有那一列），只看綁定表會永遠 false。
   for (const { definition } of core) {
     const detail = await resolveSlotDetail(store, definition.key, resolver);
     if (!detail.installation) return false;

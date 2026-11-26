@@ -298,7 +298,7 @@ describe("executeRun 執行路徑 e2e", () => {
     store = await openStore(paths.systemDb);
     await ensureJwtKey(store, masterKey, paths.jwtPublicPem);
 
-    // `db` 插槽的綁定不在 `bindings`，而是系統庫的 `workspaces.db_pointer`；
+    // `db` 插槽的綁定不在 `bindings`，而是系統庫的 `workspaces.db`；
     // 應用層翻成 `resolver.db` 交進來（規劃書 §3），所以這個 e2e 自己合成一條。
     let dbView: InstallationView | null = null;
     const base = testDeps(store, {
@@ -349,7 +349,7 @@ describe("executeRun 執行路徑 e2e", () => {
       const version = versions.find((candidate) => candidate.type === slot.cubeType);
       if (!version) throw new Error(`缺少官方 ${slot.key} cube`);
       if (slot.key === "db") {
-        // `db` 只存在 `workspaces.db_pointer`（＝這裡的 `resolver.db`），
+        // `db` 只存在 `workspaces.db`（＝這裡的 `resolver.db`），
         // `bindings` 不會有這一列，`cube_installations` 也沒有它的資料列。
         dbView = dbInstallationView(
           SYSTEM_WORKSPACE_ID,

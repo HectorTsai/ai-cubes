@@ -14,7 +14,7 @@
  */
 
 /** 系統庫目前的 schema 版本。`meta.schema_version` 記的就是這個數字。 */
-export const SYSTEM_SCHEMA_VERSION = 1;
+export const SYSTEM_SCHEMA_VERSION = 2;
 
 /** 工作區庫目前的 schema 版本。`workspaces.schema_version` 記的就是這個數字。 */
 export const WORKSPACE_SCHEMA_VERSION = 1;
@@ -29,12 +29,16 @@ export const SYSTEM_SCHEMA_STATEMENTS: readonly string[] = [
    )`,
 
   /**
-   * 工作區目錄。`db_pointer` 是唯一必須活在「它所描述的資料庫」外面的東西：
-   * 要先知道去哪個庫讀，才讀得到「該去哪個庫讀」。
+   * 工作區目錄。`db` 是唯一必須活在「它所描述的資料庫」外面的東西：
+   * 要先知道去哪個庫讀（連線位址、帳號、**密碼密文**），才讀得到「該去哪個庫讀」。
    *
    * - `kind`：`platform`（系統工作區，全庫唯一）／`developer`。
    * - `owner_email`：沒有外鍵 —— 擁有者那一列在**他自己的工作區庫**裡。
-   * - `db_pointer`：NULL ＝ 還沒綁資料庫（工作區只是個殼，只能進總覽）。
+   * - `db`：**完整連線 JSON 字串**（v2 起，舊名 `db_pointer` 只裝指標、密碼靠環境變數）：
+   *   `{ kind, cubeId, version, entry, config, secrets }`。`config` 是 db-cube 的
+   *   連線設定（host／port／user／database…，由那顆 cube 的 config schema 決定）；
+   *   `secrets` 是**加密後**的憑據（`enc:v1:…`，masterKey 解），可以沒有（sqlite 就沒有）。
+   *   NULL ＝ 還沒綁資料庫（工作區只是個殼，只能進總覽）。
    * - `schema_version`：那個工作區庫跑到第幾版，換綁時要拿它決定補哪些表。
    */
   `CREATE TABLE IF NOT EXISTS workspaces (
@@ -43,7 +47,7 @@ export const SYSTEM_SCHEMA_STATEMENTS: readonly string[] = [
      name VARCHAR(255) NOT NULL,
      owner_email VARCHAR(320) NOT NULL,
      kind VARCHAR(32) NOT NULL DEFAULT 'developer' CHECK (kind IN ('platform','developer')),
-     db_pointer TEXT,
+     db TEXT,
      schema_version BIGINT NOT NULL DEFAULT 0,
      status VARCHAR(32) NOT NULL DEFAULT 'active',
      created_at BIGINT NOT NULL
@@ -312,16 +316,44 @@ export async function readSystemSchemaVersion(store: {
 }
 
 /**
+ * v2：`workspaces.db_pointer` → `workspaces.db`（完整連線 JSON，含加密憑據）。
+ *
+ * `CREATE TABLE IF NOT EXISTS` 不會動到已存在的表，所以舊庫要靠這一步改名。
+ * SQLite 3.25+ 支援 `RENAME COLUMN`；先探測新欄位在不在，在就什麼都不做
+ * （全新庫走 CREATE 已經是新欄位）。
+ */
+async function migrateWorkspacesDbColumn(store: {
+  exec(sql: string): Promise<void>;
+  get<T>(sql: string, ...params: unknown[]): Promise<T | null>;
+}): Promise<void> {
+  try {
+    await store.get("SELECT db FROM workspaces LIMIT 1");
+    return;
+  } catch {
+    // 還沒有 `db`：可能是舊庫（有 db_pointer），也可能是更舊（兩欄都沒有，交給 CREATE）。
+  }
+  try {
+    await store.get("SELECT db_pointer FROM workspaces LIMIT 1");
+  } catch {
+    return;
+  }
+  await store.exec("ALTER TABLE workspaces RENAME COLUMN db_pointer TO db");
+}
+
+/**
  * 建立／升級系統庫。開機時跑一次，之後只有版本落後才會真的做事。
  *
- * 系統庫只有 5 張表，所以「升級」目前就是「照 `IF NOT EXISTS` 跑一遍」——
- * 之後真的要改欄位時，在這裡依 `SYSTEM_SCHEMA_VERSION` 分岔即可。
+ * 系統庫只有 5 張表，所以「新增表」就是「照 `IF NOT EXISTS` 跑一遍」；
+ * 「改既有表的欄位」要在下面依 `SYSTEM_SCHEMA_VERSION` 補遷移（v2 是
+ * `db_pointer` → `db`，見 `migrateWorkspacesDbColumn()`）。
  */
 export async function ensureSystemSchema(store: {
   exec(sql: string): Promise<void>;
+  get<T>(sql: string, ...params: unknown[]): Promise<T | null>;
   run(sql: string, ...params: unknown[]): Promise<void>;
 }): Promise<void> {
   for (const statement of SYSTEM_SCHEMA_STATEMENTS) await store.exec(statement);
+  await migrateWorkspacesDbColumn(store);
   await store.run(`DELETE FROM meta WHERE ${KEY_COLUMN} = ?`, SYSTEM_VERSION_KEY);
   await store.run(
     `INSERT INTO meta (${KEY_COLUMN}, \`value\`) VALUES (?, ?)`,

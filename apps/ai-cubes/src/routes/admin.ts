@@ -74,7 +74,11 @@ import {
   ensureSystemInstallation,
   slotStatuses,
 } from "../services/bootstrap";
-import { currentDbPointer, rebindWorkspaceDatabase } from "../services/workspace-db";
+import {
+  currentDbInstallation,
+  currentWorkspaceDb,
+  rebindWorkspaceDatabase,
+} from "../services/workspace-db";
 import { overviewStats } from "../services/overview-data";
 import {
   cubeInstallStates,
@@ -672,18 +676,23 @@ export function adminRoutes(deps: Deps) {
     } = {},
   ): Promise<string> {
     const binding = await getBinding(deps.store, slot);
+    // db 插槽在 `bindings` 沒有那一列（真相是系統庫 `workspaces.db`），所以它
+    // 的「安裝」是合成的 —— 少了這一段，設定頁會說「先選一個版本」，但選了也
+    // 永遠沒有 installation 可存。
     const installation = binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
-      : null;
+      : slot === "db"
+        ? await currentDbInstallation(deps)
+        : null;
     // 剛綁定、還沒存過設定時，先顯示那顆 Cube 在 manifest 宣告的預設值（畫面才有
     // 東西可以參考，而不是一堆空白）；已存的值一律優先。
     //
-    // db 插槽的「目前設定」以 `data/platform.json` 為準，不看 `installation.config`：
-    // 改設定／改綁之後，新值寫在**新資料庫**的那份副本裡，這個 process 手上還是舊的。
-    // 照著舊值畫表單，管理員會看到自己剛存的路徑沒生效、再存一次就把它改回去了。
+    // db 插槽的「目前設定」以系統庫 `workspaces.db` 為準，不看 `installation.config`：
+    // 改設定／改綁之後，新值在系統庫那一列，這個 process 手上的連線快取還是舊的。
+    // 照著舊值畫表單，管理員會看到自己剛存的設定沒生效、再存一次就把它改回去了。
     const savedConfig =
       slot === "db"
-        ? ((await currentDbPointer(deps))?.config ?? installation?.config)
+        ? ((await currentWorkspaceDb(deps))?.config ?? installation?.config)
         : installation?.config;
     const values =
       extra.values ??
@@ -754,7 +763,13 @@ export function adminRoutes(deps: Deps) {
       probe: extra.probe,
       doc,
       schemaError,
-      presentSecrets: installation ? await _listSecretNames(deps.store, installation.id) : [],
+      presentSecrets:
+        slot === "db"
+          ? // db 的憑據在系統庫的 `workspaces.db`（加密），不是工作區庫的 `secrets` 表。
+            Object.keys((await currentWorkspaceDb(deps))?.secrets ?? {})
+          : installation
+            ? await _listSecretNames(deps.store, installation.id)
+            : [],
       locks: undefined,
       configErrors: extra.configErrors,
       canTest: extra.canTest,
@@ -1126,10 +1141,17 @@ export function adminRoutes(deps: Deps) {
         : { ...((version.manifest.defaultConfig as Record<string, unknown> | undefined) ?? {}) };
 
     // db 插槽換的不只是「用哪個版本」，而是**平台的資料要搬到另一個資料庫**。
-    // 所以走專屬流程：先確認新庫可用、搬完驗證列數、寫好指標，最後要求重啟。
+    // 所以走專屬流程：先確認新庫可用、搬完驗證列數、寫好連線，最後要求重啟。
     // 這裡刻意不做熱切換 —— 同一個 process 中途換 store 會讓請求前後讀到兩份資料。
     if (slot === "db") {
-      const outcome = await rebindWorkspaceDatabase(deps, version, config);
+      // 換到需要密碼的資料庫（例如 MariaDB）時，密碼欄就在「綁定與版本」頁：
+      // 收下來跟連線 JSON 一起加密存進系統庫；留空＝沿用已存密文（同一個 key）。
+      const typedSecrets: Record<string, string> = {};
+      for (const secret of version.manifest.secrets ?? []) {
+        const value = String(body[`secret.${secret.key}`] ?? "").trim();
+        if (value) typedSecrets[secret.key] = value;
+      }
+      const outcome = await rebindWorkspaceDatabase(deps, version, config, typedSecrets);
       await writeAudit(deps.store, {
         actorType: "user",
         actorId: user.id,
@@ -1223,9 +1245,12 @@ export function adminRoutes(deps: Deps) {
       throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先從市集下載插槽定義）`);
     }
     const binding = await getBinding(deps.store, slot);
+    // db 插槽沒有 `bindings` 那一列：它的「安裝」從系統庫 `workspaces.db` 合成。
     const installation = binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
-      : null;
+      : slot === "db"
+        ? await currentDbInstallation(deps)
+        : null;
     if (!installation) throw Errors.badRequest("這個插槽還沒綁定 Cube，先在「綁定與版本」選一個版本");
     const body = await c.req.parseBody();
     let config: Record<string, unknown>;
@@ -1289,7 +1314,11 @@ export function adminRoutes(deps: Deps) {
       const parseResult = parseConfigValues(doc, {
         raw: body,
         existing: installation.config,
-        presentSecrets: await _listSecretNames(deps.store, installation.id),
+        presentSecrets:
+          slot === "db"
+            ? // db 的憑據在系統庫 `workspaces.db`（加密），不是工作區庫的 `secrets` 表。
+              Object.keys((await currentWorkspaceDb(deps))?.secrets ?? {})
+            : await _listSecretNames(deps.store, installation.id),
       });
       configErrors = parseResult.errors;
       formValues = formValuesWithSecrets(parseResult.values, parseResult.secrets);
@@ -1315,10 +1344,16 @@ export function adminRoutes(deps: Deps) {
 
     // db 插槽的「設定」決定的是**這個工作區的資料放在哪個資料庫**：改了設定就可能
     // 換到另一個實體資料庫。所以不能只寫 `cube_installations.config_json` ——
-    // 真相是系統庫的 `workspaces.db_pointer`（`bindings` 裡沒有 db 這一列）。
-    // 走跟改綁同一條路：先確認新庫可用、建好表，才寫指標；失敗就維持原狀。
+    // 真相是系統庫的 `workspaces.db`（完整連線 JSON，含加密憑據；`bindings` 裡
+    // 沒有 db 這一列）。走跟改綁同一條路：先確認新庫可用、建好表，才寫連線；
+    // 失敗就維持原狀。這輪表單打的密碼一併帶進去（留空＝沿用已存密文）。
     if (slot === "db") {
-      const outcome = await rebindWorkspaceDatabase(deps, installation.version, config);
+      const outcome = await rebindWorkspaceDatabase(
+        deps,
+        installation.version,
+        config,
+        secretsToWrite,
+      );
       await writeAudit(deps.store, {
         actorType: "user",
         actorId: user.id,

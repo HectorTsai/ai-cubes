@@ -333,7 +333,7 @@ export async function resolveSlotDetail(
 ): Promise<SlotResolution> {
   const inheritable = await isSlotInheritable(store, slot);
   if (slot === "db") {
-    // 特例：`db` 的答案在系統庫（`workspaces.db_pointer`），不在這個庫裡。
+    // 特例：`db` 的答案在系統庫（`workspaces.db`），不在這個庫裡。
     return {
       installation: resolver.db,
       source: resolver.db ? "own" : "none",
@@ -415,7 +415,7 @@ export interface SlotResolver {
    *
    * **這一條永遠不在工作區庫裡**：`bindings` 指著的安裝要先開那個庫才讀得到，
    * 而「去哪個庫」正是 `db` 插槽要回答的問題（循環）。所以 `db` 的綁定就是
-   * 系統庫的 `workspaces.db_pointer`，由應用層翻成一個 `InstallationView` 傳進來
+   * 系統庫的 `workspaces.db`，由應用層翻成一個 `InstallationView` 傳進來
    * （`docs/規格草案-工作區資料庫.md` §3）。
    */
   db: InstallationView | null;
