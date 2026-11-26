@@ -248,7 +248,12 @@ export async function setBinding(
   options: { system: boolean },
 ): Promise<BindingRow> {
   const bindingMode: BindingMode = input.bindingMode ?? "bound";
-  const developerAccess: DeveloperAccess = input.developerAccess ?? "off";
+  // 沒指定政策時的預設值（2026-11-26）：可繼承的系統插槽＝`fallback`（開發者開箱
+  // 就能繼承，自己綁就蓋掉），其餘一律 `off`。不可繼承的插槽（`db`／`store`／
+  // `auth`／`schedule`）本來就只准自己綁 —— 預設值不能讓它們意外外借。
+  const inheritable = options.system ? await isSlotInheritable(store, input.slot) : false;
+  const developerAccess: DeveloperAccess =
+    input.developerAccess ?? (options.system && inheritable ? "fallback" : "off");
 
   if (bindingMode === "bound" && !input.installationId) {
     throw Errors.badRequest("bindingMode = bound 時必須指定 installationId");
@@ -261,7 +266,7 @@ export async function setBinding(
     // 可不可以開放給開發者由插槽定義決定（`slots.inheritable`）。查不到
     // 定義的插槽一律不行 —— 繼承是特許，`db`／`store`／`auth` 這類開發者
     // 必須自備的插槽永遠不開放（規劃書 §4.1）。
-    if (developerAccess !== "off" && !(await isSlotInheritable(store, input.slot))) {
+    if (developerAccess !== "off" && !inheritable) {
       throw Errors.badRequest(`${input.slot} 插槽不可開放給開發者工作區`);
     }
   } else if (developerAccess !== "off") {

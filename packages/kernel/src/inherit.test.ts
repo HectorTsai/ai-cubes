@@ -254,3 +254,52 @@ describe("跨庫繼承的邊界", () => {
     await system.store.close();
   });
 });
+
+/**
+ * 沒指定政策時的預設值（2026-11-26 使用者拍板）：可繼承的插槽預設 `fallback`，
+ * 其餘一律 `off`。這條線很容易在重構 `setBinding()` 時被改掉，而畫面上完全看不出來
+ * —— 系統管理員只會覺得「開發者怎麼突然什麼都拿不到（或什麼都拿得到）」。
+ */
+describe("預設政策：可繼承的插槽 fallback、其餘 off", () => {
+  test("ai（可繼承）沒指定 → fallback", async () => {
+    const store = await openStore(":memory:");
+    await installSlotDef(store, SLOT_AI);
+    const versionId = await insertVersion(store, manifest("official.ai", "ai-cube"));
+    const installation = await createInstallation(store, { versionId });
+    const binding = await setBinding(
+      store,
+      { slot: "ai", installationId: installation.id },
+      { system: true },
+    );
+    expect(binding.developer_access).toBe("fallback");
+    await store.close();
+  });
+
+  test("db（不可繼承）沒指定 → off，不會意外外借", async () => {
+    const store = await openStore(":memory:");
+    await installSlotDef(store, SLOT_DB);
+    const versionId = await insertVersion(store, manifest("official.db", "db-cube"));
+    const installation = await createInstallation(store, { versionId });
+    const binding = await setBinding(
+      store,
+      { slot: "db", installationId: installation.id },
+      { system: true },
+    );
+    expect(binding.developer_access).toBe("off");
+    await store.close();
+  });
+
+  test("開發者自己的綁定永遠是 off（政策只存在系統工作區那一列）", async () => {
+    const store = await openStore(":memory:");
+    await installSlotDef(store, SLOT_AI);
+    const versionId = await insertVersion(store, manifest("official.ai", "ai-cube"));
+    const installation = await createInstallation(store, { versionId });
+    const binding = await setBinding(
+      store,
+      { slot: "ai", installationId: installation.id },
+      { system: false },
+    );
+    expect(binding.developer_access).toBe("off");
+    await store.close();
+  });
+});

@@ -415,7 +415,8 @@ export async function applySlotUpdates(
       {
         slot: status.slot,
         installationId,
-        developerAccess: binding?.developer_access ?? "off",
+        // 不傳＝交給 `setBinding()` 依插槽定義決定（可繼承的預設 `fallback`）。
+        developerAccess: binding?.developer_access,
       },
       { system: true },
     );

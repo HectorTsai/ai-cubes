@@ -744,7 +744,9 @@ export function adminRoutes(deps: Deps) {
       missingSlots,
       missingCapabilities,
       installation,
-      developerAccess: binding?.developer_access ?? "off",
+      // 沒有綁定時，可繼承的插槽預設 `fallback`（跟 `setBinding()` 的預設一致）；
+      // 不可繼承的（db／store／auth／schedule）固定 `off`。
+      developerAccess: binding?.developer_access ?? (def.inheritable ? "fallback" : "off"),
       hasSecret: installation
         ? Boolean(await getInstallationSecret(deps.store, installation.id, AI_SECRET_KEY))
         : false,

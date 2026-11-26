@@ -141,13 +141,18 @@ export const WORKSPACE_SCHEMA_STATEMENTS: readonly string[] = [
    *   的政策，三態＝使用者說的「繼承-可綁新的／繼承-不可綁／不繼承綁新的」：
    *   `fallback`（自己綁優先、沒綁才繼承）｜`only`（只准用這顆，不准自己綁）｜
    *   `off`（不外借，對方得自己綁）。判定在 `resolveSlot()`，不在寫入端。
+   *
+   *   預設值是 **`fallback`**（2026-11-26 使用者拍板）：可繼承的插槽綁好之後，開發者
+   *   開箱就能跑，不必每個人自己綁八個；要收緊就把那一列改成 `off`／`only`。不可
+   *   繼承的插槽（`db`／`store`／`auth`／`schedule`）由 `setBinding()` 退回 `off`
+   *   —— 預設值不會讓那些插槽意外外借（見 `cubes.ts` 的 `setBinding()`）。
    */
   `CREATE TABLE IF NOT EXISTS bindings (
      slot VARCHAR(32) PRIMARY KEY,
      installation_id VARCHAR(64) REFERENCES cube_installations(id),
      binding_mode VARCHAR(32) NOT NULL DEFAULT 'bound'
        CHECK (binding_mode IN ('bound','none')),
-     developer_access VARCHAR(16) NOT NULL DEFAULT 'off'
+     developer_access VARCHAR(16) NOT NULL DEFAULT 'fallback'
        CHECK (developer_access IN ('off','fallback','only')),
      priority INTEGER NOT NULL DEFAULT 0,
      created_at BIGINT NOT NULL,

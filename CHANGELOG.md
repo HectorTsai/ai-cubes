@@ -19,7 +19,8 @@
 - **選單**：系統管理員 `平台管理`（總覽 → 系統設定）＋ `預設機器人`（Cube 資源庫 → 市集）；開發者 `我的工作區`（總覽 → API Keys → Cube 目錄 → Playground → 用量 → 稽核）。「綁定」不見了。
 - **助手**：`workspace_status` 改說「插槽與綁定狀態在總覽：/overview」；總覽頁的 `pageModel` 由新檔 `views/overview.ts` 統一產生（數字、資料庫、每個插槽的狀態與來源）。
 - **新檔**：`apps/ai-cubes/src/views/overview.ts`、`apps/ai-cubes/src/services/overview-data.ts`；刪掉 `adminDashboard`（平台統計頁）與 `developerDashboard`（開發者總覽）。
-- 驗證：`bun test` 525 pass、`tsc` 乾淨、graphify update 跑過、真的服務重啟後 `/overview` 兩種角色都 200。
+- **`developer_access` 預設值改成 `fallback`**（可繼承的插槽：`agent`／`ai`／`marketplace`／`policy`）：系統管理員綁好插槽後，開發者開箱就能繼承，自己綁就蓋掉；不可繼承的 `db`／`store`／`auth`／`schedule` 由 `setBinding()` 退回 `off`，不會意外外借。`bindings` 的 DDL 預設、`setBinding()`、插槽頁的政策選項三處一起改，並加了回歸測試（`packages/kernel/src/inherit.test.ts`「預設政策」）。
+- 驗證：`bun test` 528 pass、`tsc` 乾淨、graphify update 跑過、真的服務重啟後 `/overview` 兩種角色都 200。
 
 ### 變更：平台拆成「系統庫／工作區庫」兩個資料庫角色（平台 v8.10／應用層 v1.46）
 
