@@ -8,6 +8,19 @@
 
 ## [Unreleased]
 
+### 變更：綁定併進總覽，登入後首頁一律 `/overview`（應用層 v1.47）
+
+平台以前有兩頁各講一半：`/overview`（全平台統計）與 `/bindings`（插槽狀態，依角色分流）。現在只剩一頁 **總覽**（規格：`docs/規格草案-工作區資料庫.md` §6）：
+
+- **內容**：四張數字卡（已發佈／已安裝 Cube、啟用 Skill、Assistant、近 7 天執行；系統管理員多一張工作區數）→ 資料庫卡（工作區庫綁哪一顆，系統管理員另顯示 `data/platform.db` 的固定路徑）→ 機器人 → 插槽狀態表（每一列可直接跳去那一插槽／看新版）→ 最近執行；開發者多一張「快速開始」的 curl。
+- **拿掉全平台統計**：使用者數、系統健康度、錯誤碼分佈。跨工作區加總要逐一連線，而且只有系統管理員看得到。
+- **路由**：`GET /overview` 依角色分流（`admin.ts:462`／`console.ts:318`）。`/bindings`（保留查詢字串）、`/app`、`/app/bindings` 一律 302 過來；`GET /bindings` 先驗身分，沒登入回 401 而不是「302 再 401」。單一插槽的設定頁仍是 `/bindings/<slot>`（開發者點進來 302 回總覽）。
+- **登入導向**：`homeFor()` 兩種角色都回 `/overview`；setup 完成後也導去總覽（訊息改成「把核心插槽綁一綁」）。
+- **選單**：系統管理員 `平台管理`（總覽 → 系統設定）＋ `預設機器人`（Cube 資源庫 → 市集）；開發者 `我的工作區`（總覽 → API Keys → Cube 目錄 → Playground → 用量 → 稽核）。「綁定」不見了。
+- **助手**：`workspace_status` 改說「插槽與綁定狀態在總覽：/overview」；總覽頁的 `pageModel` 由新檔 `views/overview.ts` 統一產生（數字、資料庫、每個插槽的狀態與來源）。
+- **新檔**：`apps/ai-cubes/src/views/overview.ts`、`apps/ai-cubes/src/services/overview-data.ts`；刪掉 `adminDashboard`（平台統計頁）與 `developerDashboard`（開發者總覽）。
+- 驗證：`bun test` 525 pass、`tsc` 乾淨、graphify update 跑過、真的服務重啟後 `/overview` 兩種角色都 200。
+
 ### 變更：平台拆成「系統庫／工作區庫」兩個資料庫角色（平台 v8.10／應用層 v1.46）
 
 **破壞性變更：升級＝刪掉 `data/` 重跑 `/setup`，沒有 migration。** 原本「所有資料都在 `db` 插槽那一顆 db-cube」的模型，拆成兩個角色（規格：`docs/規格草案-工作區資料庫.md`）：

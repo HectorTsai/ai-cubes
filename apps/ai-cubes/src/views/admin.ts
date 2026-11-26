@@ -1,8 +1,6 @@
 import type {
   AssistantRecord,
   AuditRow,
-  CubeHealthRow,
-  ErrorCodeRow,
   InstallationView,
   RecentRun,
   SkillRecord,
@@ -21,7 +19,9 @@ import type { MissingSlot } from "@aicubes/kernel";
 import { normalizePageKey } from "@aicubes/kernel";
 import type { SlotStatus, SlotUpdate } from "../services/bootstrap";
 import type { AuditFilterForm } from "../services/audit-query";
-import { badge, esc, flashBlock, inlineChatPanel, layout, pageHeader, pager, statCard, table } from "./layout";
+import { badge, esc, flashBlock, inlineChatPanel, layout, pageHeader, pager, table } from "./layout";
+import type { OverviewStats } from "./overview";
+import { overviewPage } from "./overview";
 import { listFacts } from "./page-facts";
 import { auditFilterBar } from "./audit-bar";
 import { extensionRack, robotSVG, slotState } from "./robot";
@@ -79,144 +79,6 @@ function userRoleLabel(role: string): string {
   if (role === "system_admin") return "系統管理員";
   if (role === "developer") return "開發者";
   return "訪客";
-}
-
-export function adminDashboard(input: {
-  user: SessionUser;
-  stats: { users: number; workspaces: number; cubes: number; runs: number };
-  runs: RecentRun[];
-  slots: SlotStatus[];
-  ready: boolean;
-  health: CubeHealthRow[];
-  errors: ErrorCodeRow[];
-}): string {
-  const { user, stats, runs, slots, ready, health, errors } = input;
-  // 總覽的「N/M」只算核心插槽：`audit` 是選配，沒綁不影響平台能不能跑。
-  const coreSlots = slots.filter((slot) => slot.core);
-  const boundCount = coreSlots.filter((slot) => slot.bound).length;
-  const pageModel: PageModel = {
-    path: "/overview",
-    title: "平台總覽",
-    summary: "全平台的即時狀態：使用者／工作區／Cube／執行次數四個數字、最近執行、插槽就緒度、Cube 健康度與錯誤碼分布。",
-    facts: [
-      `平台使用者 ${stats.users} 人、工作區 ${stats.workspaces} 個、已發布 Cube ${stats.cubes} 個、累計執行 ${stats.runs} 次。`,
-      `平台插槽狀態：核心插槽已綁定 ${boundCount} / ${coreSlots.length}，${ready ? "平台已就緒" : "還沒全部綁定，所以平台不算正式就緒"}。`,
-      "核心插槽全部綁定平台才算就緒；列表上出現藍色「有新版」標籤代表那顆 Cube 有更新版本，點它會到「平台綁定」。",
-      "「最近執行」只列 Run id、工作區、model、狀態與時間，不含訊息內容；狀態 completed＝成功，其他是失敗。",
-      "「系統健康度」是匿名統計（各 Cube 的成功／失敗次數與成功率），「錯誤碼分布」列出最近出現的錯誤碼。",
-      "左側「平台管理」是總覽 → 平台綁定 → Cube 資源庫 → 市集 → 使用者 → 系統設定，下面才是「我的工作區」。",
-    ],
-  };
-  return layout({
-    title: "平台總覽",
-    user,
-    active: "/overview",
-    pageModel,
-    content: `
-      ${pageHeader("平台總覽", "Ai-Cubes 的即時狀態")}
-      <div class="grid gap-4 md:grid-cols-4">
-        ${statCard("平台使用者", stats.users)}
-        ${statCard("工作區", stats.workspaces)}
-        ${statCard("已發布 Cube", stats.cubes)}
-        ${statCard("執行次數", stats.runs)}
-      </div>
-      <div class="mt-5 grid gap-5 lg:grid-cols-3">
-        <div class="card border border-base-300 bg-base-100 lg:col-span-2">
-          <div class="card-body">
-            <h2 class="font-semibold">最近執行</h2>
-            <div class="mt-3">
-              ${table(
-                ["Run", "Model", "狀態", "時間"],
-                runs.slice(0, 8).map(
-                  (run) => `<tr>
-                    <td class="font-mono text-xs">${esc(run.id)}</td>
-                    <td>${esc(run.model || "—")}</td>
-                    <td>${badge(run.status, run.status === "completed" ? "success" : "error")}</td>
-                    <td class="text-xs text-base-content/60">${esc(new Date(run.started_at).toLocaleString("zh-TW"))}</td>
-                  </tr>`,
-                ),
-                "還沒有執行紀錄。",
-              )}
-            </div>
-          </div>
-        </div>
-        <div class="card border border-base-300 bg-base-100">
-          <div class="card-body">
-            <div class="flex items-center justify-between">
-              <h2 class="font-semibold">平台插槽</h2>
-              ${badge(ready ? "已就緒" : `${boundCount}/${coreSlots.length}`, ready ? "success" : "warning")}
-            </div>
-            <ul class="mt-3 space-y-2">
-              ${coreSlots
-                .map(
-                  (slot) => `<li class="flex items-center justify-between gap-2">
-                    <span class="font-mono text-xs">${esc(slot.slot)}</span>
-                    <span class="flex items-center gap-1.5">
-                      ${
-                        slot.update
-                          ? `<a class="badge badge-info" href="/bindings" title="${esc(
-                              `目前 ${slot.update.fromVersion}，可更新到 ${slot.update.toVersion}`,
-                            )}">有新版 ${esc(slot.update.toVersion)}</a>`
-                          : ""
-                      }
-                      ${badge(slot.bound ? "已綁定" : "未綁定", slot.bound ? "success" : "neutral")}
-                    </span>
-                  </li>`,
-                )
-                .join("")}
-            </ul>
-            <p class="mt-3 text-xs text-base-content/50">核心插槽都綁定後，平台才算正式就緒。</p>
-            ${
-              ready
-                ? ""
-                : `<a class="btn btn-primary btn-sm mt-3" href="/bindings">前往綁定</a>`
-            }
-          </div>
-        </div>
-      </div>
-      <div class="card mt-5 border border-base-300 bg-base-100">
-        <div class="card-body">
-          <h2 class="font-semibold">系統健康度</h2>
-          <p class="text-xs text-base-content/50">匿名統計：僅彙總各 Cube 的成功 / 錯誤次數，不含訊息內容。</p>
-          <div class="mt-3 grid gap-5 lg:grid-cols-2">
-            <div>
-              ${table(
-                ["Cube", "角色", "執行", "成功", "失敗", "成功率"],
-                health.map(
-                  (row) => `<tr>
-                    <td class="font-mono text-xs">${esc(row.cube)}</td>
-                    <td>${badge(row.role === "agent" ? "Agent" : "AI", "neutral")}</td>
-                    <td>${row.total}</td>
-                    <td class="text-success">${row.ok}</td>
-                    <td class="${row.failed > 0 ? "text-error" : ""}">${row.failed}</td>
-                    <td>${row.total > 0 ? Math.round((row.ok / row.total) * 100) : 0}%</td>
-                  </tr>`,
-                ),
-                "還沒有執行紀錄。",
-              )}
-            </div>
-            <div>
-              <h3 class="text-sm font-medium">錯誤碼分布</h3>
-              ${
-                errors.length === 0
-                  ? `<p class="mt-2 text-xs text-base-content/50">目前沒有錯誤。</p>`
-                  : `<ul class="mt-2 space-y-2">
-                      ${errors
-                        .map(
-                          (row) => `<li class="flex items-center justify-between">
-                            <span class="font-mono text-xs">${esc(row.error_code)}</span>
-                            <span class="text-sm">${row.n}</span>
-                          </li>`,
-                        )
-                        .join("")}
-                    </ul>`
-              }
-            </div>
-          </div>
-        </div>
-      </div>
-    `,
-  });
 }
 
 export function adminCubesPage(input: {
@@ -294,7 +156,7 @@ export function adminCubesPage(input: {
       ),
       "上方「匯入官方 Cube」上傳 zip：格式是 cube.json + config.schema.json + dist/index.js，系統會檢查 manifest、entry、路徑與壓縮比，通過就立即發布。",
       "每一列右邊的按鈕：已發布的可以「安全下架」（變 security_hold，已綁定的仍可運作但不能再被新綁定），下架的可以「重新發布」。",
-      "「刪除」只有沒被任何平台／工作區綁定的版本可按；綁定中的那一列會是灰色不可按，要先去「平台綁定」解除。",
+      "「刪除」只有沒被任何平台／工作區綁定的版本可按；綁定中的那一列會是灰色不可按，要先去「總覽」解除。",
       "頁面下方可能有「安全刪除舊版」卡片：只列未綁定、且同一個 Cube 已有更新已發布版本的舊版，按下去無法復原。",
     ],
   };
@@ -609,7 +471,7 @@ export function adminMarketplacePage(input: {
       return `<div class="flex flex-wrap items-center justify-end gap-2">${badge(
         `已下載 v${esc(newest)}（未綁定）`,
         "neutral",
-      )}${action}<a class="link text-primary text-[11px]" href="/bindings">去綁定</a></div>${picker}`;
+      )}${action}<a class="link text-primary text-[11px]" href="/overview">去綁定</a></div>${picker}`;
     }
 
     if (kind === "slot") {
@@ -797,7 +659,7 @@ export function adminMarketplacePage(input: {
       : "",
     boundSlots.length > 0
       ? `平台目前已綁定的插槽：${boundSlots.join("、")}。`
-      : "平台目前沒有任何插槽綁定（八個核心插槽要先在市集下載插槽定義，再去平台綁定選版本）。",
+      : "平台目前沒有任何插槽綁定（八個核心插槽要先在市集下載插槽定義，再去總覽選版本）。",
     "卡片右下角的按鈕：沒下載是「下載並安裝」；下載了但平台沒綁定是「已下載 vX（未綁定）」加一個「去綁定」；綁定中是「綁定中 vX」，市集有更新版時多一顆「更新」；插槽與 Skill／Assistant 是「已安裝 vX」。",
     "市集保留每個資源的舊版：卡片下方的「其他版本」可以指定安裝舊版（降級要先確認）。Cube 的「更新」會一起把**平台**上這個插槽的綁定換到新版；工作區的安裝不會跟著升。",
     "插槽定義要先在這一頁安裝，平台才有那個插槽的綁定頁，八大核心插槽必須先安裝才能把平台綁到就緒。",
@@ -823,7 +685,7 @@ export function adminMarketplacePage(input: {
         available
           ? ""
           : `<div class="mb-4 rounded-xl border border-dashed border-base-300 bg-base-100 p-6 text-sm text-base-content/60">
-               尚未綁定可用的市集 Cube。請先到「平台綁定」設定市集插槽。
+               尚未綁定可用的市集 Cube。請先到「總覽」設定市集插槽。
              </div>`
       }
       <div class="mb-4 alert alert-warning">
@@ -848,7 +710,7 @@ export function adminMarketplacePage(input: {
 }
 
 /**
- * 平台綁定頁：摘要 + 機器人 + 擴充排 + 圖例（規劃書 §5.1／§5.3）。
+ * 總覽頁的機器人區塊：摘要 + 機器人 + 擴充排 + 圖例（規劃書 §5.1／§5.3）。
  *
  * **這一頁只負責「看」，不放任何表單。** 點機器人的部位、或擴充排的卡片 → 該插槽
  * 自己的綁定與設定頁（`/bindings/<slot>`，見 `adminSlotPage`）。
@@ -910,79 +772,63 @@ function robotBlock(statuses: SlotStatus[]): string {
 }
 
 /**
- * 平台綁定頁：**只有機器人與擴充排，沒有任何表單**。
+ * 總覽頁（系統管理員分支）：**平台預設機器人**現在長什麼樣。
  *
- * 上一版把七張「插槽 → 版本下拉 ＋ JSON textarea ＋ 套用」的卡片直接鋪在機器人
- * 下面，再加一張曬安裝 id 的表；那是給工程師看的，系統管理員用不到。現在每個插槽
- * 各有一頁（`adminSlotPage`，`/bindings/<slot>`），這一頁只負責看狀態與走過去。
+ * 這一頁以前叫「平台綁定」（`/bindings`），跟另一頁「平台總覽」（`/overview`）
+ * 各講一半：前者有插槽狀態、後者有數字。兩個都叫總覽只會讓人不知道該去哪一頁，
+ * 所以合成一頁（`docs/規格草案-工作區資料庫.md` §6）：數字與資料庫狀態在上、
+ * 機器人與插槽列表在下。頁面上仍然**沒有任何綁定表單** —— 每個插槽各有一頁
+ * （`adminSlotPage`，`/bindings/<slot>`），這一頁只負責看狀態與走過去。
  */
-export function adminBindingsPage(input: {
+export function adminOverviewPage(input: {
   user: SessionUser;
-  /** 插槽狀態（機器人用）：未提供時只顯示標題。 */
+  /** 插槽狀態（機器人與列表用）：未提供時只顯示標題。 */
   slots?: SlotStatus[];
   /** 有新版可用的插槽（由路由從 `slots[].update` 收集，方便直接數數量）。 */
   updates?: SlotUpdate[];
+  stats: OverviewStats;
+  runs: RecentRun[];
+  /** 系統庫的實體路徑（`data/platform.db`，固定不可改綁）。 */
+  systemDbPath: string;
   ok?: string | null;
   error?: string | null;
 }): string {
-  const { user, slots: statuses, updates = [], ok, error } = input;
+  const { user, slots: statuses, updates = [], stats, runs } = input;
+  const bodySlots = (statuses ?? []).filter((slot) => slot.place !== "rack");
+  const rackSlots = (statuses ?? []).filter((slot) => slot.place === "rack");
 
   /*
    * 這一頁的資料，一份給畫面、一份給右側助手（`PageModel`）。
    *
-   * 助手原本只知道「你在 /bindings」，問「機器人是做什麼用的」時它看不到
-   * 頁面，只能判定超範圍而婉拒（實測 29 字固定回覆）。這裡把機器人＝插槽狀態圖、
-   * 顏色與眼睛的意義、左右手是捷徑、兩個頁籤的差別寫成事實，問什麼都有依據。
+   * 助手原本只知道「你在 /overview」，問「機器人是做什麼用的」時它看不到頁面，
+   * 只能判定超範圍而婉拒。這裡把機器人＝插槽狀態圖、顏色與眼睛的意義、左右手是
+   * 捷徑、兩個頁籤的差別寫成事實，問什麼都有依據。
    */
-  const bodySlots = (statuses ?? []).filter((slot) => slot.place !== "rack");
-  const rackSlots = (statuses ?? []).filter((slot) => slot.place === "rack");
   const facts = [
-    "機器人只是插槽綁定狀態的圖：身上每個部位就是一個插槽（頭、身體、左右腳、左上星星、右上盾牌、左右腳旁的包包與鬧鐘），點部位或下方的插槽卡片，會進到那一插槽自己的綁定與設定頁。",
+    "這一頁叫「總覽」，是系統管理員登入後的首頁：上面是這一顆機器人的數字與資料庫狀態，下面是機器人圖與插槽列表。",
+    "機器人只是插槽綁定狀態的圖：身上每個部位就是一個插槽（頭、身體、左右腳、左上星星、右上盾牌、左右腳旁的包包與鬧鐘），點部位或下方插槽列表的那一列，會進到那一插槽自己的綁定與設定頁。",
     "顏色代表狀態：綠＝就緒、橘＝待設定、紅＝異常、灰＝未綁定；藍色只是部位右上角的小角標，代表「這顆 Cube 有新版可更新」，不是第五種狀態。",
     "眼睛是全部核心插槽的總狀態，全綠才代表機器人正常執行中；選配插槽（下方擴充排）異常不影響眼睛。",
     "左右手不是插槽，點下去分別直接進 Skill 管理（/skills）與 Assistant 管理（/assistants），固定是綠的；這兩個入口不在左側選單裡。",
     "這一頁決定「全平台預設」要用哪個 Cube；工作區可以覆寫可繼承的插槽。頁面上沒有任何綁定表單，只有「有新版可更新」的橫幅能一鍵全部更新（更新會沿用目前的設定與金鑰）。",
+    "「插槽狀態」表格可以在這裡直接跳去任何一個插槽：狀態欄寫的是解析後實際生效的安裝，右邊那顆連到 /bindings/<插槽>。",
     "上方兩個頁籤：機器人＝這一頁，看綁定狀態；骨架（/skeleton）＝插槽定義本身，看有哪些插槽、各自的定義版本，沒有狀態色。",
     `目前核心插槽已綁定 ${bodySlots.filter((slot) => slot.bound).length} / ${bodySlots.length}，擴充插槽 ${rackSlots.length} 個。`,
-    // 每個插槽綁了誰，是這一頁最常被問的資料（「資料庫用哪一顆」就是看這裡），
-    // 直接用畫面上的 `statuses`，一條放不下會自動分段（見 `page-facts.ts`）。
-    ...listFacts(
-      "目前每個插槽的綁定（插槽關鍵字＝Cube 版本）",
-      (statuses ?? []).map(
-        (slot) =>
-          `${slot.name}（${slot.slot}）＝${
-            slot.bound ? `${slot.cubeName ?? "已綁定"} v${slot.version ?? "版本未知"}` : "未綁定"
-          }${slot.error ? "（異常）" : ""}${
-            slot.update ? `，有新版 v${slot.update.toVersion}` : ""
-          }`,
-      ),
-    ),
   ];
-  const pageModel: PageModel = {
-    path: "/bindings",
-    title: "平台綁定",
-    summary:
-      "看八大核心插槽的綁定狀態（機器人圖），並走進每個插槽自己的綁定與設定頁。",
-    facts,
-  };
 
-  return layout({
-    title: "平台綁定",
+  return overviewPage({
     user,
-    active: "/bindings",
-    pageModel,
-    content: `
-      ${pageHeader(
-        "平台綁定",
-        statuses?.length
-          ? "決定全平台預設要使用哪個 Cube。點機器人的部位或下方的插槽，進入那一插槽的綁定與設定；顏色代表狀態，眼睛是全部核心插槽的總狀態，全綠才代表機器人正常執行中（選配插槽的異常不影響眼睛）。"
-          : "決定全平台預設要使用哪個 Cube；工作區可覆寫可繼承的插槽。",
-      )}
-      ${bindingViewTabs("robot")}
-      ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined })}
-      ${updateBanner(updates)}
-      ${statuses?.length ? robotBlock(statuses) : ""}
-    `,
+    scope: "platform",
+    stats,
+    slots: statuses ?? [],
+    runs,
+    systemDbPath: input.systemDbPath,
+    ok: input.ok ?? null,
+    error: input.error ?? null,
+    body: `${bindingViewTabs("robot")}${updateBanner(updates)}${
+      statuses?.length ? robotBlock(statuses) : ""
+    }`,
+    facts,
   });
 }
 
@@ -1690,7 +1536,7 @@ export function adminSlotPage(input: {
 
         <div class="flex flex-wrap gap-2">
           <button class="btn btn-primary btn-sm" type="submit">儲存並驗證契約</button>
-          <a class="btn btn-ghost btn-sm" href="/bindings">取消</a>
+          <a class="btn btn-ghost btn-sm" href="/overview">取消</a>
         </div>
       </form>
 
@@ -1786,7 +1632,7 @@ export function adminSlotPage(input: {
     content: `
       ${pageHeader(def.name, def.hint, extraActions || undefined, def.nameEn ?? def.key)}
       <div class="mb-4">
-        <a class="link text-primary text-xs" href="/bindings">← 平台綁定</a>
+        <a class="link text-primary text-xs" href="/overview">← 總覽</a>
       </div>
       ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined, warn: warn ?? undefined })}
       ${slotTabs(tab, def.key)}
@@ -1841,7 +1687,7 @@ export function adminAuditPage(input: AuditPageInput & { user: SessionUser }): s
         ),
       ),
       "頁面資料只帶時間、動作與結果；actor_id、workspace_id 與 hash 不在裡面，所以問「誰做的」只能答到種類（使用者／API Key／系統），答不出是哪個帳號。",
-      "這是 audit 插槽的資料頁，不在左側選單：入口在「平台綁定」的 AUDIT-SLOT 晶片或插槽頁右上角的「稽核紀錄」。",
+      "這是 audit 插槽的資料頁，不在左側選單：入口在「總覽」的插槽列表（稽核那一列）或插槽頁右上角的「稽核紀錄」。",
       "上方篩選列可以依動作、結果、時間範圍與關鍵字過濾；篩選條件會留在網址上，重新整理或分享都看得到同樣結果。",
       "結果欄的成功／失敗：deny 與 error 都算失敗（被政策擋下或執行出錯）。",
       "每列的 Hash 是 hash chain 的一部分（前 10 碼顯示），用來驗證紀錄沒有被改過。",
@@ -2381,7 +2227,7 @@ export function adminSettingsPage(input: {
           ${
             auditDriver
               ? `目前綁定 <span class="font-mono">${esc(auditCube ?? "—")}</span>（${esc(auditDriver)}），累積 ${esc(auditTotal)} 筆。`
-              : '<strong>目前沒有可用的 audit-cube，平台不記錄任何稽核</strong>；到 <a class="link" href="/bindings">平台綁定</a> 綁一顆就會開始記錄。'
+              : '<strong>目前沒有可用的 audit-cube，平台不記錄任何稽核</strong>；到 <a class="link" href="/overview">總覽</a> 綁一顆就會開始記錄。'
           }
         </p>
         <p class="mt-1 text-xs text-base-content/60">

@@ -26,6 +26,7 @@ import {
 import type { InstallationView } from "@aicubes/kernel";
 import type { CubeType } from "@aicubes/shared";
 import { auditPageData } from "../services/audit-query";
+import { overviewStats } from "../services/overview-data";
 import { slotStatuses } from "../services/bootstrap";
 import {
   Errors,
@@ -37,13 +38,12 @@ import { executeRun } from "../gateway/execute";
 import type { AppEnv } from "../middleware/session";
 import { requireWorkspaceUser } from "../middleware/session";
 import {
-  bindingsPage,
   catalogPage,
   developerAuditPage,
-  developerDashboard,
   keysPage,
   playgroundPage,
   usagePage,
+  workspaceOverviewPage,
 } from "../views/developer";
 
 function parseConfig(value: unknown): Record<string, unknown> {
@@ -89,23 +89,9 @@ async function currentWorkspaceBinding(
 export function consoleRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
-  router.get("/app", async (c) => {
-    const user = requireWorkspaceUser(c);
-    const summary = await usageSummary(deps.store);
-    const runs = await recentRuns(deps.store, 10);
-    return c.html(
-      developerDashboard({
-        user,
-        summary,
-        runs,
-        plan: {
-          agent: await resolveSlot(deps.store, "agent", await deps.workspaces.resolver()),
-          ai: await resolveSlot(deps.store, "ai", await deps.workspaces.resolver()),
-        },
-        skills: await listEnabledSkills(deps.store),
-      }),
-    );
-  });
+  // 舊的「開發者總覽」已經併進總覽（v1.47）：四張用量卡、最近執行與快速開始都
+  // 搬過去了，這裡只留導頁。書籤、舊的登入後導向都還能用。
+  router.get("/app", (c) => c.redirect("/overview"));
 
   router.get("/app/keys", async (c) => {
     const user = requireWorkspaceUser(c);
@@ -215,13 +201,13 @@ export function consoleRoutes(deps: Deps) {
       resource: `${version.cubeId}@${version.version}`,
       result: "ok",
     });
-    return c.redirect("/bindings");
+    return c.redirect("/overview");
   });
 
   // 綁定頁已經搬到 `/bindings`（應用層規劃書 §3）：系統工作區與開發者共用同一個
   // 入口，由那一頁依角色分流。舊路徑留 302，書籤與助手講過的舊連結都還能用。
-  router.get("/app/bindings", (c) => c.redirect("/bindings"));
-  router.post("/app/bindings/:slot", (c) => c.redirect("/bindings"));
+  router.get("/app/bindings", (c) => c.redirect("/overview"));
+  router.post("/app/bindings/:slot", (c) => c.redirect("/overview"));
 
   router.get("/app/playground", async (c) => {
     const user = requireWorkspaceUser(c);
@@ -329,7 +315,7 @@ export function consoleRoutes(deps: Deps) {
  * 哪一顆」，所以一律走 `resolveSlot()`（自己綁的優先、可繼承才落到系統工作區、
  * `only` 只能用它、`off` 拿不到）。
  */
-export async function renderWorkspaceBindings(
+export async function renderWorkspaceOverview(
   c: Context<AppEnv>,
   deps: Deps,
 ): Promise<Response> {
@@ -355,10 +341,12 @@ export async function renderWorkspaceBindings(
       })),
     );
     return c.html(
-      bindingsPage({
+      workspaceOverviewPage({
         user,
         statuses: await slotStatuses(deps.store, await deps.workspaces.resolver()),
         slots,
+        stats: await overviewStats(deps, "workspace"),
+        runs: await recentRuns(deps.store, 6),
         ok: c.req.query("ok") ?? null,
         error: c.req.query("error") ?? null,
       }),
@@ -405,13 +393,13 @@ export async function saveWorkspaceBinding(
         result: "ok",
         detail: { slot, bindingMode: "none" },
       });
-      return c.redirect("/bindings?ok=已設定為拒絕繼承，此插槽不會使用平台預設");
+      return c.redirect("/overview?ok=已設定為拒絕繼承，此插槽不會使用平台預設");
     }
 
     if (!versionId) {
       // 刪掉這一列＝恢復繼承（往上找系統工作區）；寫 `none` 才是「我明確不要」。
       await deleteBinding(deps.store, slot);
-      return c.redirect("/bindings?ok=已改為繼承平台預設");
+      return c.redirect("/overview?ok=已改為繼承平台預設");
     }
     const version = await getCubeVersion(deps.store, versionId);
     if (!version || version.status !== "published" || version.type !== type) {
@@ -476,5 +464,5 @@ export async function saveWorkspaceBinding(
         )}`,
       );
     }
-    return c.redirect("/bindings?ok=綁定完成，契約驗證通過");
+    return c.redirect("/overview?ok=綁定完成，契約驗證通過");
   }

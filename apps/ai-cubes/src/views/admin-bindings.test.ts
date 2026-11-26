@@ -1,5 +1,5 @@
 /**
- * 平台綁定頁的「有新版可用」橫幅（平台規劃書 §4.8）。
+ * 總覽頁（系統管理員分支）的「有新版可用」橫幅（平台規劃書 §4.8）。
  *
  * 這裡的重點不是排版，而是**按鈕與資訊要對得起來**：被阻擋的插槽（`db`）要列出原因
  * 但不給按鈕，可更新的插槽要送出 `slot=<key>`，而「全部更新」只算真的能更新的那幾個
@@ -9,7 +9,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionUser } from "@aicubes/shared";
 import type { SlotUpdate } from "../services/bootstrap";
-import { adminBindingsPage } from "./admin";
+import { adminOverviewPage } from "./admin";
 import { visibleHtml } from "./test-helpers";
 
 const USER: SessionUser = {
@@ -42,12 +42,22 @@ const DB: SlotUpdate = {
   blockedReason: "資料庫插槽要搬移平台資料並重啟，請從插槽頁手動改綁",
 };
 
+const EMPTY_STATS = { cubes: 0, skills: 0, assistants: 0, runs7d: 0, workspaces: 1 };
+
 function page(updates: SlotUpdate[]): string {
   // 負向斷言只看得到畫面上的字：頁面資料（JSON）不算文案，見 `visibleHtml()`。
-  return visibleHtml(adminBindingsPage({ user: USER, updates }));
+  return visibleHtml(
+    adminOverviewPage({
+      user: USER,
+      updates,
+      stats: EMPTY_STATS,
+      runs: [],
+      systemDbPath: "/tmp/platform.db",
+    }),
+  );
 }
 
-describe("平台綁定：有新版橫幅", () => {
+describe("總覽：有新版橫幅", () => {
   test("列出每一對版本，並給單一插槽的更新表單", () => {
     const html = page([AGENT]);
     expect(html).toContain("有 1 個插槽可以更新版本");

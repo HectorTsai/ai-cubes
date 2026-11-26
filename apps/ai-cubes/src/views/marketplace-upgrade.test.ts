@@ -210,7 +210,7 @@ describe("市集卡片：Cube 的綁定狀態", () => {
     });
     expect(html).toContain("已下載 v1.2.0（未綁定）");
     expect(html).toContain(">更新<");
-    expect(html).toContain('href="/bindings"');
+    expect(html).toContain('href="/overview"');
   });
 
   test("綁定中且已最新：只寫綁定版本", () => {

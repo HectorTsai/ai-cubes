@@ -27,7 +27,7 @@ export const workspaceStatusTool: ToolDefinition = {
     description:
       "查詢這個工作區目前的狀況：核心插槽各自綁了哪個 Cube 與版本、有沒有缺、" +
       "以及最近幾天的執行次數與 token 用量。問題若在問「我綁好了嗎／我用的是哪一版／" +
-      "我用了多少」就先呼叫這個工具，不要憑印象回答。綁定頁一律是 /bindings。",
+      "我用了多少」就先呼叫這個工具，不要憑印象回答。插槽狀態一律在總覽（/overview）。",
     parameters: {
       type: "object",
       properties: {
@@ -95,8 +95,8 @@ export const workspaceStatusTool: ToolDefinition = {
           ? "缺少的插槽：無"
           : `缺少的插槽：${readiness.missing.map((item) => `${item.slot}（${item.name}）`).join("、")}`,
       );
-      // 路由寫對，模型才不會編出舊路徑（`/admin/bindings` 已經搬走了）。
-      lines.push("綁定頁：/bindings");
+      // 路由寫對，模型才不會編出舊路徑（`/admin/bindings`、`/bindings` 都已經搬走了）。
+      lines.push("插槽與綁定狀態在總覽：/overview");
     }
 
     if (include === "all" || include === "usage") {

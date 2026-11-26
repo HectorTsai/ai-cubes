@@ -14,7 +14,7 @@ import { describe, expect, test } from "bun:test";
 import type { SessionUser, SlotDefinition } from "@aicubes/shared";
 import type { SlotStatus } from "../services/bootstrap";
 import { slotHref } from "../services/slots";
-import { adminBindingsPage, adminMarketplacePage, adminSlotPage } from "./admin";
+import { adminMarketplacePage, adminOverviewPage, adminSlotPage } from "./admin";
 import { eyeState, extensionRack, robotSVG, type RobotState } from "./robot";
 import { visibleHtml } from "./test-helpers";
 
@@ -103,9 +103,15 @@ function slotDefinition(key: string): SlotDefinition {
 
 const SLOT_LABELS = Object.fromEntries(ALL_SLOTS.map((slot) => [slot.slot, slot.name]));
 
-/** 平台綁定頁需要的其餘參數：這些測試只關心機器人與摘要。 */
+/** 總覽頁需要的其餘參數：這些測試只關心機器人與摘要。 */
 function page(statuses: SlotStatus[]): string {
-  return adminBindingsPage({ user: USER, slots: statuses });
+  return adminOverviewPage({
+    user: USER,
+    slots: statuses,
+    stats: { cubes: 0, skills: 0, assistants: 0, runs7d: 0, workspaces: 1 },
+    runs: [],
+    systemDbPath: "/tmp/platform.db",
+  });
 }
 
 describe("eyeState", () => {

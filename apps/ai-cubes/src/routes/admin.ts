@@ -5,11 +5,9 @@ import {
   clearPageAssistant,
   createAssistant,
   createSkill,
-  cubeHealth,
   decryptSecret,
   deleteAssistant,
   encryptSecret,
-  errorCodeBreakdown,
   getAssistant,
   getCubeVersion,
   getInstallation,
@@ -69,15 +67,15 @@ import {
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { requireAdmin, requireUser } from "../middleware/session";
-import { renderWorkspaceBindings, saveWorkspaceBinding } from "./console";
+import { renderWorkspaceOverview, saveWorkspaceBinding } from "./console";
 import { executeRun } from "../gateway/execute";
 import {
   applySlotUpdates,
   ensureSystemInstallation,
-  isPlatformReady,
   slotStatuses,
 } from "../services/bootstrap";
 import { currentDbPointer, rebindWorkspaceDatabase } from "../services/workspace-db";
+import { overviewStats } from "../services/overview-data";
 import {
   cubeInstallStates,
   definitionUpdateState,
@@ -116,10 +114,9 @@ import {
   adminAssistantEditPage,
   adminAssistantsPage,
   adminAuditPage,
-  adminBindingsPage,
   adminCubesPage,
-  adminDashboard,
   adminMarketplacePage,
+  adminOverviewPage,
   adminSettingsPage,
   adminSkillEditPage,
   adminSkillsPage,
@@ -455,26 +452,29 @@ function parseDeveloperAccess(
 export function adminRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
+  /**
+   * 總覽＝登入後的首頁（`docs/規格草案-工作區資料庫.md` §6）。
+   *
+   * 同一個 URL、兩種人：系統管理員看系統工作區（＝平台預設機器人）的數字與插槽，
+   * 開發者看自己工作區的。舊的「平台總覽」（全平台統計）與「綁定」兩頁在這裡合一，
+   * 綁定的寫入入口沒變 —— 每個插槽還是自己一頁（`/bindings/<slot>`）。
+   */
   router.get("/overview", async (c) => {
     if (!(await isBootstrapComplete(deps.system))) return c.redirect("/setup");
+    const actor = requireUser(c);
+    if (actor.role !== "system_admin") return renderWorkspaceOverview(c, deps);
     const user = requireAdmin(c);
+    const statuses = await slotStatuses(deps.store, await deps.workspaces.resolver());
     return c.html(
-      adminDashboard({
+      adminOverviewPage({
         user,
-        stats: {
-          users: await count(deps.store, "SELECT COUNT(*) AS n FROM users"),
-          workspaces: await count(deps.system, "SELECT COUNT(*) AS n FROM workspaces"),
-          cubes: await count(
-            deps.store,
-            "SELECT COUNT(*) AS n FROM cube_versions WHERE status = 'published'",
-          ),
-          runs: await count(deps.store, "SELECT COUNT(*) AS n FROM runs"),
-        },
+        slots: statuses,
+        updates: statuses.flatMap((status) => (status.update ? [status.update] : [])),
+        stats: await overviewStats(deps, "platform"),
         runs: await recentRuns(deps.store, 8),
-        slots: await slotStatuses(deps.store, await deps.workspaces.resolver()),
-        ready: await isPlatformReady(deps.store, await deps.workspaces.resolver()),
-        health: await cubeHealth(deps.store),
-        errors: await errorCodeBreakdown(deps.store),
+        systemDbPath: deps.config.paths.systemDb,
+        ok: c.req.query("ok") ?? null,
+        error: c.req.query("error") ?? null,
       }),
     );
   });
@@ -632,22 +632,13 @@ export function adminRoutes(deps: Deps) {
     return c.redirect(`/cubes?ok=${encodeURIComponent(`已刪除 ${ref}`)}`);
   });
 
-  router.get("/bindings", async (c) => {
-    // 同一個 URL、兩種人：系統管理員看系統工作區（＝平台）的八個插槽，
-    // 開發者看自己工作區的綁定。寫入點仍然只有一個。
-    const actor = requireUser(c);
-    if (actor.role !== "system_admin") return renderWorkspaceBindings(c, deps);
-    const user = requireAdmin(c);
-    const statuses = await slotStatuses(deps.store, await deps.workspaces.resolver());
-    return c.html(
-      adminBindingsPage({
-        user,
-        slots: statuses,
-        updates: statuses.flatMap((status) => (status.update ? [status.update] : [])),
-        ok: c.req.query("ok") ?? null,
-        error: c.req.query("error") ?? null,
-      }),
-    );
+  // 舊的「綁定」頁已經併進總覽（v1.47）：`/bindings` 只留導頁，書籤、舊的
+  // 存檔後導回、助手講過的連結都還能用（查詢字串一起帶過去，`ok`／`error` 才不會掉）。
+  // 單一插槽的頁面（`/bindings/<slot>`）沒有搬：那是「插槽的設定頁」，不是總覽。
+  router.get("/bindings", (c) => {
+    // 先確認身分：沒登入的人拿到的是 401，不是一個「302 到總覽再 401」的假頁面。
+    requireUser(c);
+    return c.redirect(`/overview${new URL(c.req.url).search}`);
   });
 
   /** AI 插槽的金鑰名稱（與官方 AI cube 的 manifest 一致）。 */
@@ -935,7 +926,7 @@ export function adminRoutes(deps: Deps) {
   // 每個插槽一頁：機器人身上的部位與下方擴充排都連到這裡（`services/slots.ts:slotHref`）。
   router.get("/bindings/:slot", async (c) => {
     // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
-    if (requireUser(c).role !== "system_admin") return c.redirect("/bindings");
+    if (requireUser(c).role !== "system_admin") return c.redirect("/overview");
     const user = requireAdmin(c);
     const slot = c.req.param("slot");
     return c.html(
@@ -952,7 +943,7 @@ export function adminRoutes(deps: Deps) {
   // 必須註冊在 `/bindings/:slot` 之前，否則 `slot` 會吃到 `update`。
   router.post("/bindings/update", async (c) => {
     // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
-    if (requireUser(c).role !== "system_admin") return c.redirect("/bindings");
+    if (requireUser(c).role !== "system_admin") return c.redirect("/overview");
     const user = requireAdmin(c);
     const body = await c.req.parseBody();
     const only = String(body.slot ?? "").trim();
@@ -1223,7 +1214,7 @@ export function adminRoutes(deps: Deps) {
   // 設定：AI 插槽是有名字的欄位，其餘插槽用 cube 自帶的 schema 畫表單。
   router.post("/bindings/:slot/settings", async (c) => {
     // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
-    if (requireUser(c).role !== "system_admin") return c.redirect("/bindings");
+    if (requireUser(c).role !== "system_admin") return c.redirect("/overview");
     const user = requireAdmin(c);
     const slot = c.req.param("slot");
     if (!(await slotDef(deps.store, slot))) {
@@ -1422,7 +1413,7 @@ export function adminRoutes(deps: Deps) {
   // 其餘插槽的設定只有那顆 Cube 看得懂，交給它自己的 `probe(ctx)`。
   router.post("/bindings/:slot/test", async (c) => {
     // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
-    if (requireUser(c).role !== "system_admin") return c.redirect("/bindings");
+    if (requireUser(c).role !== "system_admin") return c.redirect("/overview");
     const user = requireAdmin(c);
     const slot = c.req.param("slot");
     if (slot !== "ai") return await schemaSlotProbe(user, slot, c);
@@ -1506,7 +1497,7 @@ export function adminRoutes(deps: Deps) {
   // 金鑰優先用表單上的：使用者常常是「貼新金鑰 → 想先確認清單 → 才存檔」。
   router.post("/bindings/:slot/models", async (c) => {
     // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
-    if (requireUser(c).role !== "system_admin") return c.redirect("/bindings");
+    if (requireUser(c).role !== "system_admin") return c.redirect("/overview");
     const user = requireAdmin(c);
     const slot = c.req.param("slot");
     if (slot !== "ai") throw Errors.notFound("只有 AI 插槽提供模型清單");
@@ -1579,7 +1570,7 @@ export function adminRoutes(deps: Deps) {
   // 用**表單上的值**去問（不是已存的值）：第一次設定時資料庫根本還沒存過，只有表單上有。
   router.post("/bindings/:slot/config/options", async (c) => {
     // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
-    if (requireUser(c).role !== "system_admin") return c.redirect("/bindings");
+    if (requireUser(c).role !== "system_admin") return c.redirect("/overview");
     const user = requireAdmin(c);
     const slot = c.req.param("slot");
     if (!(await slotDef(deps.store, slot))) {

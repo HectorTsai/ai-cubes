@@ -15,9 +15,9 @@ import type { SlotStatus } from "../services/bootstrap";
 import {
   adminAssistantsPage,
   adminAuditPage,
-  adminBindingsPage,
   adminCubesPage,
   adminSkillsPage,
+  adminOverviewPage,
 } from "./admin";
 import { listFacts } from "./page-facts";
 
@@ -263,7 +263,7 @@ describe("頁面資料含清單：稽核日誌（只帶時間／動作／結果�
   });
 });
 
-describe("頁面資料含清單：平台綁定", () => {
+describe("頁面資料含清單：總覽", () => {
   const slot = (patch: Partial<SlotStatus>): SlotStatus => ({
     slot: "ai",
     name: "人工智慧插槽",
@@ -285,8 +285,11 @@ describe("頁面資料含清單：平台綁定", () => {
 
   test("每個插槽綁了哪一顆、哪一版、有沒有新版都寫進 facts", () => {
     const model = pageModelOf(
-      adminBindingsPage({
+      adminOverviewPage({
         user: USER,
+        stats: { cubes: 3, skills: 1, assistants: 1, runs7d: 7, workspaces: 2 },
+        runs: [],
+        systemDbPath: "/tmp/platform.db",
         slots: [
           slot({}),
           slot({
@@ -309,8 +312,8 @@ describe("頁面資料含清單：平台綁定", () => {
       }),
     );
     const facts = model.facts.join("\n");
-    expect(facts).toContain("人工智慧插槽（ai）＝OpenAI 相容模型 v1.3.0");
-    expect(facts).toContain("資料庫插槽（db）＝SQLite 資料庫 v1.4.0");
+    expect(facts).toContain("人工智慧插槽（ai）＝已綁定 OpenAI 相容模型 v1.3.0");
+    expect(facts).toContain("資料庫插槽（db）＝已綁定 SQLite 資料庫 v1.4.0");
     expect(facts).toContain("稽核插槽（audit）＝未綁定");
     expectWithinBudget(model);
   });

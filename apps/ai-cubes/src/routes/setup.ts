@@ -179,8 +179,8 @@ export function setupRoutes(deps: Deps) {
     }
 
     return c.redirect(
-      `/bindings?ok=${encodeURIComponent(
-        "初始化完成！資料庫已建好表，接下來綁定核心插槽就可以開始用。",
+      `/overview?ok=${encodeURIComponent(
+        "初始化完成！資料庫已建好表，接下來把核心插槽綁一綁就可以開始用。",
       )}`,
     );
   });

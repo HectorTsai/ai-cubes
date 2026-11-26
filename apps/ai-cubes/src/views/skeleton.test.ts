@@ -309,7 +309,7 @@ describe("兩個檢視的頁籤", () => {
   test("機器人與骨架互為頁籤，骨架頁選中骨架", () => {
     expect(bindingViewTabs("skeleton")).toContain('aria-selected="true"');
     expect(bindingViewTabs("skeleton")).toContain('href="/skeleton"');
-    expect(bindingViewTabs("robot")).toContain('href="/bindings"');
+    expect(bindingViewTabs("robot")).toContain('href="/overview"');
     expect(page()).toContain('role="tablist"');
   });
 });

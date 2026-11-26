@@ -52,11 +52,12 @@ export interface SkeletonSlot {
 }
 
 /**
- * 「平台綁定」的兩個檢視。頁籤狀態放在網址（跟插槽頁的 `?tab=` 同一套做法）：
- * 重新整理、貼給別人都不會跑掉。
+ * 「總覽」的兩個檢視：機器人（綁定狀態）與骨架（插槽定義）。
+ * 頁籤狀態放在網址（跟插槽頁的 `?tab=` 同一套做法）：重新整理、貼給別人都
+ * 不會跑掉。
  */
 const BINDING_VIEWS = [
-  { id: "robot", label: "機器人", href: "/bindings" },
+  { id: "robot", label: "機器人", href: "/overview" },
   { id: "skeleton", label: "骨架", href: "/skeleton" },
 ] as const;
 
@@ -112,7 +113,7 @@ export function adminSkeletonPage(input: {
    */
   const pageModel: PageModel = {
     path: "/skeleton",
-    title: "平台綁定 · 骨架",
+    title: "總覽 · 骨架",
     summary:
       "同一台機器人，只畫插槽定義：平台上有哪些插槽、定義各是哪一版（沒有綁定狀態）。",
     facts: [
@@ -121,18 +122,18 @@ export function adminSkeletonPage(input: {
       "點機器人的部位或下方的晶片＝把那個插槽的定義更新到市集上的最新版本；定義已經是最新時會跳一個「已經是最新」的視窗，不是壞掉。",
       "擴充插槽的晶片可以刪除；最右邊的加號晶片通往市集，用來安裝新的插槽。",
       "新定義會讓現有 Cube 的契約不合時，會先問要不要強制更新，不會默默換掉。",
-      "跟「機器人」頁籤（/bindings）的差別：那邊看綁定狀態與能不能用，這邊只看定義與版本。",
+      "跟「機器人」頁籤（/overview）的差別：那邊看綁定狀態與能不能用，這邊只看定義與版本。",
     ],
   };
 
   return layout({
-    title: "平台綁定 · 骨架",
+    title: "總覽 · 骨架",
     user,
-    active: "/bindings",
+    active: "/overview",
     pageModel,
     content: `
       ${pageHeader(
-        "平台綁定",
+        "總覽 · 骨架",
         "骨架是插槽定義本身的檢視：哪些插槽存在、定義是哪一版。點部位或下方的晶片＝把那個插槽的定義更新到市集上的最新版本；擴充插槽可以在晶片上刪除，最後一顆加號晶片通往市集安裝新插槽。",
       )}
       ${bindingViewTabs("skeleton")}

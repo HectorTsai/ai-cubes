@@ -101,6 +101,15 @@ export interface SlotStatus {
    */
   extraLinks: SlotExtraLink[];
   bound: boolean;
+  /**
+   * 這一份安裝是哪來的：`own`＝這個工作區自己綁的、`inherited`＝繼承平台預設、
+   * `blocked`＝明確拒絕繼承、`none`＝沒綁。
+   *
+   * 總覽頁靠它分「專屬」與「繼承平台」—— 只看 `bound` 的話兩種長得一模一樣，
+   * 開發者會以為自己綁了，其實改平台預設就會跟著變。`slotStatuses()` 一律會填，
+   * 選配只是讓測試的手工替身不必跟著長。
+   */
+  source?: "own" | "inherited" | "blocked" | "none";
   installationId: string | null;
   /**
    * 綁定中的 Cube 名稱（`manifest.name`，例如「JSONL 稽核日誌」）。

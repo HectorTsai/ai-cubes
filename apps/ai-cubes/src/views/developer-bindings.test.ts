@@ -1,5 +1,5 @@
 /**
- * 工作區綁定頁的機器人（`/app/bindings`）。
+ * 總覽頁（開發者分支）的機器人。
  *
  * 這一頁原本只有一排插槽卡片、**沒有眼睛**，所以「這個工作區現在能不能執行」
  * 在畫面上看不出來，執行時也沒有擋。這裡驗的重點是：
@@ -13,7 +13,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionUser } from "@aicubes/shared";
 import type { SlotStatus } from "../services/bootstrap";
-import { bindingsPage } from "./developer";
+import { workspaceOverviewPage } from "./developer";
 
 const USER: SessionUser = {
   id: "u-dev",
@@ -82,15 +82,24 @@ const SLOTS = CORE.map(([key, name]) => ({
   inheritable: false,
 }));
 
+const EMPTY_STATS = { cubes: 0, skills: 0, assistants: 0, runs7d: 0 };
+
 function page(list: SlotStatus[]): string {
-  return bindingsPage({ user: USER, statuses: list, slots: SLOTS });
+  return workspaceOverviewPage({
+    user: USER,
+    statuses: list,
+    slots: SLOTS,
+    stats: EMPTY_STATS,
+    runs: [],
+  });
 }
 
-describe("工作區綁定：眼睛", () => {
+describe("總覽（工作區）：眼睛", () => {
   test("八個都綁好才說可以執行", () => {
     const html = page(statuses());
     expect(html).toContain("八個核心插槽都已就緒，這個工作區可以執行");
-    expect(html).not.toContain("還缺");
+    // 頁面副標本來就會寫「還缺什麼」；這裡要比的是眼睛那一句。
+    expect(html).not.toMatch(/還缺 \d+ 個插槽/);
   });
 
   test("缺的插槽要數對，而且指名是哪幾個", () => {
@@ -105,11 +114,11 @@ describe("工作區綁定：眼睛", () => {
   test("綁了但壞掉講的是異常，不是「還沒綁」", () => {
     const html = page(statuses([], { db: "綁定的 Cube 版本已下架" }));
     expect(html).toContain("綁定的插槽有異常，修好之前不能執行");
-    expect(html).not.toContain("還缺");
+    expect(html).not.toMatch(/還缺 \d+ 個插槽/);
   });
 });
 
-describe("工作區綁定：機器人與卡片", () => {
+describe("總覽（工作區）：機器人與卡片", () => {
   test("部位連結是頁內錨點，不是管理員那一頁", () => {
     const html = page(statuses());
     expect(html).toContain('href="#slot-ai"');

@@ -3,13 +3,14 @@
  *
  * 三件事在這裡被釘住，因為它們都是「**改壞了不會有任何錯誤，只是選單安靜地變樣**」：
  *
- * 1. 系統管理員的五個入口分成兩段：`平台管理`＝總覽 → 系統設定（平台自己的東西），
- *    `預設機器人`＝綁定 → Cube 資源庫 → 市集（組出那顆機器人要用的東西）。
+ * 1. 系統管理員的四個入口分成兩段：`平台管理`＝總覽 → 系統設定（平台自己的東西），
+ *    `預設機器人`＝Cube 資源庫 → 市集（組出那顆機器人要用的東西）。插槽沒有自己的
+ *    選單項：總覽頁就是插槽狀態（v1.47）。
  * 2. **只有系統設定還在 `/admin` 底下**（v1.45）：其他頁面搬到頂層，選單不該再出現
  *    一個 `/admin/*` 的入口。使用者管理不在這裡：它跟著 auth-cube 走（v1.44 移除
  *    `/admin/users`）。
  * 3. `Skills`／`Assistant`／`稽核` **不放進選單**：前兩頁是機器人頁左右手的捷徑，
- *    稽核是 `audit` 插槽的資料頁（入口在綁定頁的稽核卡片上）。少了這些斷言，之後
+ *    稽核是 `audit` 插槽的資料頁（入口在總覽頁的稽核那一列／插槽頁上）。少了這些斷言，之後
  *    有人「順手補回選單」也不會被擋；多一個選單項目等於多一條使用者要走的路，
  *    所以兩端一起驗：選單沒有、頁面自己一定進得去。
  */
@@ -17,7 +18,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionUser } from "@aicubes/shared";
 import type { SlotStatus } from "../services/bootstrap";
-import { adminBindingsPage } from "./admin";
+import { adminOverviewPage } from "./admin";
 import { layout } from "./layout";
 
 const ADMIN: SessionUser = {
@@ -69,10 +70,10 @@ function adminMenu(user: SessionUser = ADMIN): {
 }
 
 describe("管理員主選單", () => {
-  test("五個入口的順序固定，且分成「平台管理」與「預設機器人」兩段", () => {
+  test("四個入口的順序固定，且分成「平台管理」與「預設機器人」兩段", () => {
     expect(adminMenu().groups.map((group) => [group.title, group.labels])).toEqual([
       ["平台管理", ["總覽", "系統設定"]],
-      ["預設機器人", ["綁定", "Cube 資源庫", "市集"]],
+      ["預設機器人", ["Cube 資源庫", "市集"]],
     ]);
   });
 
@@ -81,7 +82,6 @@ describe("管理員主選單", () => {
     expect(hrefs).toEqual([
       "/overview",
       "/admin/settings",
-      "/bindings",
       "/cubes",
       "/marketplace",
     ]);
@@ -96,13 +96,16 @@ describe("管理員主選單", () => {
   });
 
   test("目前頁面會在選單裡標成選中", () => {
-    const html = layout({ title: "測試", user: ADMIN, active: "/bindings", content: "" });
-    expect(html).toContain('class="nav-link-active">綁定<');
-    // 插槽子頁（`/bindings/ai`）也要點亮同一項，否則點進去左邊看起來像「不在任何一頁」。
+    const html = layout({ title: "測試", user: ADMIN, active: "/overview", content: "" });
+    expect(html).toContain('class="nav-link-active">總覽<');
+    // 插槽的設定頁（`/bindings/ai`）屬於總覽，也要點亮同一項，否則點進去左邊看起來像
+    // 「不在任何一頁」。
     const sub = layout({ title: "測試", user: ADMIN, active: "/bindings/ai", content: "" });
-    expect(sub).toContain('class="nav-link-active">綁定<');
+    expect(sub).toContain('class="nav-link-active">總覽<');
   });
 });
+
+const EMPTY_STATS = { cubes: 0, skills: 0, assistants: 0, runs7d: 0, workspaces: 1 };
 
 /**
  * 已安裝插槽的狀態（測試替身）。
@@ -145,33 +148,33 @@ const BODY_SLOTS: SlotStatus[] = [
   }),
 ];
 
-describe("平台綁定頁是 Skills／Assistant 的入口", () => {
+describe("總覽頁是 Skills／Assistant 的入口", () => {
   const slots = BODY_SLOTS;
 
   test("機器人的左右手直接連到兩頁", () => {
-    const html = adminBindingsPage({ user: ADMIN, slots });
+    const html = adminOverviewPage({ user: ADMIN, slots, stats: EMPTY_STATS, runs: [], systemDbPath: "/tmp/platform.db" });
     expect(html).toContain('href="/skills"');
     expect(html).toContain('href="/assistants"');
   });
 
   test("兩隻手是「捷徑」，不是插槽，所以沒有任何綁定路由", () => {
-    const html = adminBindingsPage({ user: ADMIN, slots });
+    const html = adminOverviewPage({ user: ADMIN, slots, stats: EMPTY_STATS, runs: [], systemDbPath: "/tmp/platform.db" });
     expect(html).not.toContain('href="/bindings/skills"');
     expect(html).not.toContain('href="/bindings/assistants"');
   });
 });
 
-describe("平台綁定頁是稽核紀錄的入口", () => {
+describe("總覽頁是稽核紀錄的入口", () => {
   const slots = BODY_SLOTS;
 
   test("稽核卡片直接連到稽核紀錄頁", () => {
-    const html = adminBindingsPage({ user: ADMIN, slots });
+    const html = adminOverviewPage({ user: ADMIN, slots, stats: EMPTY_STATS, runs: [], systemDbPath: "/tmp/platform.db" });
     expect(html).toContain('href="/admin/audit"');
     expect(html).toContain("稽核紀錄");
   });
 
   test("稽核卡片本身仍然是插槽的綁定與設定頁", () => {
-    const html = adminBindingsPage({ user: ADMIN, slots });
+    const html = adminOverviewPage({ user: ADMIN, slots, stats: EMPTY_STATS, runs: [], systemDbPath: "/tmp/platform.db" });
     expect(html).toContain('href="/bindings/audit"');
   });
 });

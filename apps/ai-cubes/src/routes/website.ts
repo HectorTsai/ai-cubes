@@ -20,8 +20,14 @@ import {
 } from "../services/platform-auth";
 import { docsPage, landingPage, loginPage, registerPage } from "../views/public";
 
-function homeFor(role: string): string {
-  return role === "system_admin" ? "/overview" : "/app";
+/**
+ * 登入後去哪裡：**所有人都是總覽**（`docs/規格草案-工作區資料庫.md` §6）。
+ *
+ * 以前系統管理員去 `/overview`、開發者去 `/app`（開發者總覽）；兩頁在 v1.47 併成
+ * 同一頁，由 `/overview` 依角色分流。
+ */
+function homeFor(): string {
+  return "/overview";
 }
 
 /** 主網站：`/` `/docs` `/login` `/register` `/logout`。 */
@@ -38,7 +44,7 @@ export function websiteRoutes(deps: Deps) {
   router.get("/login", async (c) => {
     if (!(await isBootstrapComplete(deps.system))) return c.redirect("/setup");
     const user = c.get("user");
-    if (user) return c.redirect(homeFor(user.role));
+    if (user) return c.redirect(homeFor());
     // auth 插槽還沒就緒 → 本機管理員登入（`platformLogin()` 的 local 分支）。
     // 不再像以前那樣直接 redirect 到 /overview：那等於「任何人打 /login 都登入成功」。
     if (!(await loadAuthCube(deps))) {
@@ -77,7 +83,7 @@ export function websiteRoutes(deps: Deps) {
         action: mode === "local" ? "auth.login.local" : "auth.login",
         result: "ok",
       });
-      return c.redirect(homeFor(user.role));
+      return c.redirect(homeFor());
     } catch (error) {
       const appError = error as { status?: number };
       if (appError.status === 401) return retry("Email 或密碼不正確", 401);
@@ -91,7 +97,7 @@ export function websiteRoutes(deps: Deps) {
       return errorPage(403, "尚未綁定 auth 插槽，目前不開放註冊。請先由系統管理員綁定 auth。");
     }
     const user = c.get("user");
-    if (user) return c.redirect(homeFor(user.role));
+    if (user) return c.redirect(homeFor());
     const settings = await loadPlatformSettings(deps.system);
     // 關掉註冊不是 404：這是管理員的選擇，直接說明白，不讓人以為網址打錯。
     if (!settings.registration) {
@@ -145,7 +151,7 @@ export function websiteRoutes(deps: Deps) {
         action: "auth.register",
         result: "ok",
       });
-      return c.redirect("/app");
+      return c.redirect(homeFor());
     } catch (error) {
       const message = (error as Error).message;
       return c.html(registerPage(message.includes("email") ? "此 Email 已註冊" : message, passwordPolicyOptions), 400);

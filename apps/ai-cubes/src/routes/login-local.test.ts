@@ -198,7 +198,7 @@ describe("POST /setup 直接簽發 session", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  test("初始化完成就帶 cookie，不用再登入就能進 /bindings", async () => {
+  test("初始化完成就帶 cookie，不用再登入就能進總覽", async () => {
     // 這條測試要驗的是「setup 會直接發 session」，不是「哪一顆 db-cube 能用」。
     // 跑測試時沒有 MariaDB，所以打開那個**只給開發與測試**的逃生門，讓 setup
     // 也能選內建的 sqlite cube（產品預設看不到它，見 `builtin-db-cubes.ts`）。
@@ -216,12 +216,12 @@ describe("POST /setup 直接簽發 session", () => {
       }).toString(),
     });
     expect(res.status).toBe(302);
-    expect(res.headers.get("location")).toContain("/bindings");
+    expect(res.headers.get("location")).toContain("/overview");
 
     const cookie = res.headers.get("set-cookie") ?? "";
     expect(cookie).toContain("cf_session=");
 
-    const authed = await app.request("/bindings", {
+    const authed = await app.request("/overview", {
       headers: { cookie: cookie.split(";")[0]! },
     });
     expect(authed.status).toBe(200);

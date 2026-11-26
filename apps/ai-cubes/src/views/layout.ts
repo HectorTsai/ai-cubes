@@ -49,9 +49,11 @@ export function flashBlock(
 
 function navLink(href: string, label: string, active: string): string {
   // 子頁面（`/bindings/ai`）也要點亮父項，否則點進插槽之後左邊看起來像
-  // 「不在任何一頁」。只對 `/bindings` 開前綴比對：`/app` 這種項目用前綴會
-  // 在 `/app/keys` 時連「總覽」一起亮。
-  const isActive = active === href || (href === "/bindings" && active.startsWith(`${href}/`));
+  // 「不在任何一頁」。只對「總覽」開前綴比對：插槽的設定頁仍是 `/bindings/<slot>`，
+  // 但它們屬於總覽（v1.47）；`/app` 這種項目用前綴會在 `/app/keys` 時連總覽一起亮。
+  const isActive =
+    active === href ||
+    (href === "/overview" && (active.startsWith("/overview") || active.startsWith("/bindings")));
   return `<a href="${href}" class="${isActive ? "nav-link-active" : "nav-link"}">${esc(label)}</a>`;
 }
 
@@ -86,14 +88,11 @@ function navigation(user: SessionUser | null, active: string): string {
         ].join(""),
       ) +
       // `系統設定` 以外的 `/admin/*` 全部搬到頂層（v1.45）：那些是「預設機器人」的
-      // 事 —— 綁定、資源庫、市集、Skill、Assistant —— 不是平台自己的設定。
+      // 事 —— 插槽、資源庫、市集、Skill、Assistant —— 不是平台自己的設定。
+      // 插槽不再有自己的選單項：總覽頁就是插槽狀態（v1.47，`docs/規格草案-工作區資料庫.md` §6.2）。
       navGroup(
         "預設機器人",
-        [
-          navLink("/bindings", "綁定", active),
-          navLink("/cubes", "Cube 資源庫", active),
-          navLink("/marketplace", "市集", active),
-        ].join(""),
+        [navLink("/cubes", "Cube 資源庫", active), navLink("/marketplace", "市集", active)].join(""),
       ) +
       workspaceLinks
     );
@@ -101,10 +100,9 @@ function navigation(user: SessionUser | null, active: string): string {
   return navGroup(
     "我的工作區",
     [
-      navLink("/app", "總覽", active),
+      navLink("/overview", "總覽", active),
       navLink("/app/keys", "API Keys", active),
       navLink("/app/catalog", "Cube 目錄", active),
-      navLink("/bindings", "綁定", active),
       navLink("/app/playground", "Playground", active),
       navLink("/app/usage", "用量", active),
       navLink("/app/audit", "稽核", active),
@@ -534,7 +532,7 @@ export function layout(input: {
   <aside class="shell-sidebar"
     :class="sidebarOpen ? 'is-open' : ''">
     <div class="mb-5 flex items-center gap-2 px-2">
-      <a href="${user ? (user.role === "system_admin" ? "/overview" : "/app") : "/"}" class="flex items-center gap-2">
+      <a href="${user ? "/overview" : "/"}" class="flex items-center gap-2">
         <span class="grid h-9 w-9 place-items-center rounded-xl bg-primary-solid text-lg font-black text-white">${esc(siteName.slice(0, 1).toUpperCase())}</span>
         <span class="text-lg font-semibold tracking-tight">${esc(siteName)}</span>
       </a>

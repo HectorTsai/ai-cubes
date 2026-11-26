@@ -123,7 +123,7 @@ describe("runToolCall（宿主端唯一執行入口）", () => {
     expect(outcome.content).toContain("參數不正確");
   });
 
-  test("系統工作區：講「這就是平台本身」＋綁定頁是 /bindings", async () => {
+  test("系統工作區：講「這就是平台本身」＋插槽狀態在總覽", async () => {
     const systemId = await seedSystemWorkspace(store);
     const outcome = await runToolCall(
       { store, workspaceId: systemId, resolver: testResolver(store), runId: "run_sys" },
@@ -135,7 +135,7 @@ describe("runToolCall（宿主端唯一執行入口）", () => {
     );
     expect(outcome.ok).toBe(true);
     expect(outcome.content).toContain("這是系統工作區（＝平台本身）");
-    expect(outcome.content).toContain("綁定頁：/bindings");
+    expect(outcome.content).toContain("插槽與綁定狀態在總覽：/overview");
     // 舊路徑已經搬走，工具不可以再把它講出來。
     expect(outcome.content).not.toContain("/admin/bindings");
   });
