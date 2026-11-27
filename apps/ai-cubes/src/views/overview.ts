@@ -32,7 +32,8 @@ export interface OverviewStats {
   /** 近 7 天的執行次數。 */
   runs7d: number;
   /** 系統管理員才有：平台上有幾個工作區。 */
-  workspaces?: number;
+  /** 有效下線數（只有平台範圍有）。 */
+  downlines?: number;
 }
 
 export interface OverviewInput {
@@ -204,19 +205,18 @@ export function overviewPage(input: OverviewInput): string {
     statCard("啟用的 Skill", stats.skills),
     statCard("Assistant", stats.assistants),
     statCard("近 7 天執行", stats.runs7d),
-    ...(typeof stats.workspaces === "number" ? [statCard("工作區", stats.workspaces)] : []),
+    ...(typeof stats.downlines === "number" ? [statCard("下線", stats.downlines)] : []),
   ].join("");
   const cardGrid =
-    typeof stats.workspaces === "number"
+    typeof stats.downlines === "number"
       ? `<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">${cards}</div>`
       : `<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">${cards}</div>`;
 
   const facts = [
     `這一頁是「總覽」（/overview），範圍是${scopeLabel}；標題是「總覽」，副標講的是這一顆機器人現在長什麼樣、還缺什麼。`,
-    `上緣四張數字卡：${isPlatform ? "已發佈 Cube" : "已安裝 Cube"} ${stats.cubes}、啟用的 Skill ${stats.skills}、Assistant ${stats.assistants}、近 7 天執行 ${stats.runs7d}${typeof stats.workspaces === "number" ? `；平台目前有 ${stats.workspaces} 個工作區` : ""}。`,
-    db
-      ? `資料庫：工作區庫（db 插槽）${db.bound ? `已綁定 ${db.cubeName ?? "（名稱讀不到）"} v${db.version ?? "?"}` : "還沒綁定"}${db.error ? `，而且現在有異常：${db.error}` : ""}${isPlatform && input.systemDbPath ? `；系統庫固定在 ${input.systemDbPath}，不可改綁` : ""}。`
-      : "資料庫：這一輪讀不到 db 插槽的狀態（插槽定義可能還沒安裝）。",
+    `上緣四張數字卡：${isPlatform ? "已發佈 Cube" : "已安裝 Cube"} ${stats.cubes}、啟用的 Skill ${stats.skills}、Assistant ${stats.assistants}、近 7 天執行 ${stats.runs7d}${typeof stats.downlines === "number" ? `；平台目前有 ${stats.downlines} 台有效下線` : ""}。`,
+    `資料庫：平台自己的庫固定在 ${input.systemDbPath ?? "data/system.db"}（21 張表，不可改綁、AI 看不到）。` +
+      (db ? `db 插槽是**擁有者 App** 的資料庫（選配）：${db.bound ? `已綁定 ${db.cubeName ?? "（名稱讀不到）"} v${db.version ?? "?"}` : "還沒綁定"}${db.error ? `，而且現在有異常：${db.error}` : ""}。` : "db 插槽定義還沒安裝（不影響平台）。"),
     `核心插槽已綁定 ${boundCount} / ${core.length}${missing.length ? `，還缺：${missing.join("、")}` : "，全部就緒"}。`,
     ...listFacts(
       "每個插槽的狀態",

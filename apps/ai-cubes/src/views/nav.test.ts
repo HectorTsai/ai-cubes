@@ -3,16 +3,15 @@
  *
  * 三件事在這裡被釘住，因為它們都是「**改壞了不會有任何錯誤，只是選單安靜地變樣**」：
  *
- * 1. 系統管理員的五個入口分成兩段：`平台管理`＝總覽 → 系統設定（平台自己的東西），
- *    `預設機器人`＝Cube 資源庫 → 我的貨架 → 市集（組出那顆機器人要用的東西）。
- *    插槽沒有自己的選單項：總覽頁就是插槽狀態（v1.47）。
+ * 1. 系統管理員的入口分成兩段：`平台管理`＝總覽 → 系統設定（平台自己的東西），
+ *    `預設機器人`＝Cube 資源庫 → 我的貨架 → 技能 → 助手 → 市集 → 下線
+ *    （組出那顆機器人要用的東西）。插槽沒有自己的選單項：總覽頁就是插槽狀態。
+ *    技能／助手**在選單裡**：左右手改成真插槽（embedding／systemone）之後，
+ *    它們不再靠手當入口。
  * 2. **只有系統設定還在 `/admin` 底下**（v1.45）：其他頁面搬到頂層，選單不該再出現
- *    一個 `/admin/*` 的入口。使用者管理不在這裡：它跟著 auth-cube 走（v1.44 移除
- *    `/admin/users`）。
- * 3. `Skills`／`Assistant`／`稽核` **不放進選單**：前兩頁是機器人頁左右手的捷徑，
- *    稽核是 `audit` 插槽的資料頁（入口在總覽頁的稽核那一列／插槽頁上）。少了這些斷言，之後
- *    有人「順手補回選單」也不會被擋；多一個選單項目等於多一條使用者要走的路，
- *    所以兩端一起驗：選單沒有、頁面自己一定進得去。
+ *    一個 `/admin/*` 的入口。
+ * 3. `稽核` **不放進選單**：它是 `audit` 插槽的資料頁（入口在總覽頁的稽核那一列／
+ *    插槽頁上）。多一個選單項目等於多一條使用者要走的路。
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -29,8 +28,6 @@ const ADMIN: SessionUser = {
   displayName: "測試",
   role: "owner",
   status: "active",
-  workspaceId: null,
-  workspaceSlug: null,
 };
 
 /**
@@ -80,7 +77,7 @@ describe("管理員主選單", () => {
   test("入口的順序固定，且分成「平台管理」與「預設機器人」兩段", () => {
     expect(adminMenu().groups.map((group) => [group.title, group.labels])).toEqual([
       ["平台管理", ["總覽", "系統設定"]],
-      ["預設機器人", ["Cube 資源庫", "我的貨架"]],
+      ["預設機器人", ["Cube 資源庫", "我的貨架", "技能", "助手"]],
     ]);
   });
 
@@ -96,9 +93,16 @@ describe("管理員主選單", () => {
       canApply: false,
       application: null,
       hasToken: true,
+      provides: ["ai", "agent", "systemone"],
     });
     expect(adminMenu().labels).toContain("市集");
-    expect(adminMenu().groups[1]?.labels).toEqual(["Cube 資源庫", "我的貨架", "市集"]);
+    expect(adminMenu().groups[1]?.labels).toEqual([
+      "Cube 資源庫",
+      "我的貨架",
+      "技能",
+      "助手",
+      "市集",
+    ]);
   });
 
   test("上線支援申請：同意之前沒有「市集」（規格 §4〈申請制〉）", () => {
@@ -118,6 +122,7 @@ describe("管理員主選單", () => {
         decidedAt: null,
       },
       hasToken: false,
+      provides: [],
     });
     expect(adminMenu().labels).not.toContain("市集");
 
@@ -137,6 +142,7 @@ describe("管理員主選單", () => {
         decidedAt: 1,
       },
       hasToken: false,
+      provides: [],
     });
     expect(adminMenu().labels).not.toContain("市集");
 
@@ -156,6 +162,7 @@ describe("管理員主選單", () => {
         decidedAt: 1,
       },
       hasToken: true,
+      provides: ["ai", "agent", "systemone"],
     });
     expect(adminMenu().labels).toContain("市集");
   });
@@ -179,8 +186,16 @@ describe("管理員主選單", () => {
       canApply: false,
       application: null,
       hasToken: true,
+      provides: ["ai", "agent", "systemone"],
     });
-    expect(adminMenu().groups[1]?.labels).toEqual(["Cube 資源庫", "我的貨架", "市集", "下線"]);
+    expect(adminMenu().groups[1]?.labels).toEqual([
+      "Cube 資源庫",
+      "我的貨架",
+      "技能",
+      "助手",
+      "市集",
+      "下線",
+    ]);
     expect(adminMenu().hrefs).toContain("/downline");
   });
 
@@ -191,14 +206,16 @@ describe("管理員主選單", () => {
       "/admin/settings",
       "/cubes",
       "/shelf",
+      "/skills",
+      "/assistants",
     ]);
     expect(hrefs.filter((href) => href.startsWith("/admin/"))).toEqual(["/admin/settings"]);
   });
 
-  test("Skills／Assistant／稽核 不放進選單", () => {
+  test("技能／助手在選單裡；稽核不在（那是插槽的附屬頁）", () => {
     const { hrefs } = adminMenu();
-    expect(hrefs).not.toContain("/skills");
-    expect(hrefs).not.toContain("/assistants");
+    expect(hrefs).toContain("/skills");
+    expect(hrefs).toContain("/assistants");
     expect(hrefs).not.toContain("/admin/audit");
   });
 
@@ -212,7 +229,7 @@ describe("管理員主選單", () => {
   });
 });
 
-const EMPTY_STATS = { cubes: 0, skills: 0, assistants: 0, runs7d: 0, workspaces: 1 };
+const EMPTY_STATS = { cubes: 0, skills: 0, assistants: 0, runs7d: 0 };
 
 /**
  * 已安裝插槽的狀態（測試替身）。
@@ -241,10 +258,11 @@ function status(partial: Partial<SlotStatus> & Pick<SlotStatus, "slot" | "name" 
 const BODY_SLOTS: SlotStatus[] = [
   status({ slot: "ai", name: "人工智慧插槽", place: "head" }),
   status({ slot: "agent", name: "代理插槽", place: "body" }),
-  status({ slot: "db", name: "資料庫插槽", place: "footLeft" }),
-  status({ slot: "store", name: "儲存插槽", place: "footRight" }),
-  status({ slot: "auth", name: "驗證插槽", place: "badgeLeft" }),
-  status({ slot: "policy", name: "政策插槽", place: "badgeRight" }),
+  status({ slot: "embedding", name: "嵌入插槽", place: "handLeft" }),
+  status({ slot: "systemone", name: "決策模型插槽", place: "handRight" }),
+  status({ slot: "policy", name: "政策插槽", place: "footLeft" }),
+  status({ slot: "schedule", name: "排程插槽", place: "footRight" }),
+  { ...status({ slot: "db", name: "資料庫插槽", place: "rack" }), core: false },
   status({ slot: "marketplace", name: "市集插槽", place: "rack" }),
   status({
     slot: "audit",
@@ -255,17 +273,20 @@ const BODY_SLOTS: SlotStatus[] = [
   }),
 ];
 
-describe("總覽頁是 Skills／Assistant 的入口", () => {
+describe("總覽頁把技能／助手指回選單", () => {
   const slots = BODY_SLOTS;
 
-  test("機器人的左右手直接連到兩頁", () => {
+  test("總覽頁還是找得到兩頁的入口", () => {
     const html = adminOverviewPage({ user: ADMIN, slots, stats: EMPTY_STATS, runs: [], systemDbPath: "/tmp/platform.db" });
     expect(html).toContain('href="/skills"');
     expect(html).toContain('href="/assistants"');
   });
 
-  test("兩隻手是「捷徑」，不是插槽，所以沒有任何綁定路由", () => {
+  test("左右手是真插槽（embedding／systemone），不是 Skill／Assistant 的捷徑", () => {
     const html = adminOverviewPage({ user: ADMIN, slots, stats: EMPTY_STATS, runs: [], systemDbPath: "/tmp/platform.db" });
+    // 兩隻手各自有自己的綁定頁，沒有任何 /bindings/skills 這種假插槽。
+    expect(html).toContain('href="/bindings/embedding"');
+    expect(html).toContain('href="/bindings/systemone"');
     expect(html).not.toContain('href="/bindings/skills"');
     expect(html).not.toContain('href="/bindings/assistants"');
   });

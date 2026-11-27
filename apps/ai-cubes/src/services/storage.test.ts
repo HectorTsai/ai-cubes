@@ -22,7 +22,7 @@ import {
   safeDeleteCandidates,
   usedBytes,
 } from "./storage";
-import { bindSystemSlot, testDeps } from "./test-support";
+import { bindSlot, testDeps } from "./test-support";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -141,7 +141,7 @@ describe("storage 配額與清理", () => {
     expect(await isVersionBound(store, versionId)).toBe(false);
 
     const installation = await createInstallation(store, { versionId });
-    await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
+    await bindSlot(store, { slot: "ai", installationId: installation.id });
     expect(await isVersionBound(store, versionId)).toBe(true);
   });
 
@@ -155,7 +155,7 @@ describe("storage 配額與清理", () => {
     writeFileSync(zipPath, "zip");
 
     const installation = await createInstallation(store, { versionId });
-    await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
+    await bindSlot(store, { slot: "ai", installationId: installation.id });
 
     try {
       await deleteVersion(deps, versionId);
@@ -206,7 +206,7 @@ describe("storage 配額與清理", () => {
     });
     await insertVersion(store, { id: "cv_old_110", cubeId: "old", version: "1.1.0" });
     const installation = await createInstallation(store, { versionId });
-    await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
+    await bindSlot(store, { slot: "ai", installationId: installation.id });
 
     const result = await cleanupUnusedVersions(deps);
     expect(result.deleted).toEqual([]);
@@ -274,7 +274,7 @@ describe("安全刪除舊版", () => {
     await insertVersion(store, { id: "cv_ai_100", cubeId: "ai", version: "1.0.0" });
     await insertVersion(store, { id: "cv_ai_110", cubeId: "ai", version: "1.1.0" });
     const installation = await createInstallation(store, { versionId: "cv_ai_100" });
-    await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
+    await bindSlot(store, { slot: "ai", installationId: installation.id });
 
     expect(await safeDeleteCandidates(deps)).toEqual([]);
     expect(await deleteUnusedOldVersions(deps)).toEqual({ deleted: [], skipped: [], freedBytes: 0 });

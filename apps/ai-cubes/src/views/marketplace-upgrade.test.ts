@@ -3,7 +3,7 @@
  *
  * 2026-11-23 的規則（與平台規劃書同步）：
  * - 市集卡片是唯一的更新入口；Cube 的「更新」會順便改綁**平台**的綁定，
- *   工作區安裝不代為更新。
+ *   沒綁定的安裝不代為更新。
  * - 本機改過內容＝分叉：市集**不再覆寫**（沒有「確認覆蓋」），只能到資源自己的
  *   頁面按「還原市集版」。
  * - 市集保留舊版：版本清單可以安裝舊版（降級要先確認），不是平台的回滾功能。
@@ -22,8 +22,6 @@ const USER: SessionUser = {
   displayName: "測試",
   role: "owner",
   status: "active",
-  workspaceId: null,
-  workspaceSlug: null,
 };
 
 function entry(version: string, kind: "skill" | "assistant" = "skill"): MarketplaceCubeEntry {
@@ -226,7 +224,7 @@ describe("市集卡片：Cube 的綁定狀態", () => {
     expect(html).not.toContain('/marketplace/official.ai.openai-compatible/download');
   });
 
-  test("綁定中但市集有新版：給更新，並提醒同一個工作區還有未綁定的安裝", () => {
+  test("綁定中但市集有新版：給更新，並提醒還有未綁定的安裝（單節點＝這一台）", () => {
     const html = page(undefined, [cube("1.3.0")], {
       "official.ai.openai-compatible": {
         versions: ["1.2.0"],
@@ -237,7 +235,7 @@ describe("市集卡片：Cube 的綁定狀態", () => {
     });
     expect(html).toContain("綁定中 v1.2.0");
     expect(html).toContain(">更新<");
-    // 一個 store 就是一個工作區，所以這裡算的是「同一個工作區裡還沒綁定的安裝」。
+    // 單節點：這個 store 就是這一台機器人，所以算的是「這裡還沒綁定的安裝」。
     expect(html).toContain("另有 2 個未綁定的安裝");
   });
 

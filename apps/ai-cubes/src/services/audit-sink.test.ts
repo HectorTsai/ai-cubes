@@ -115,6 +115,7 @@ describe("official.audit.jsonl", () => {
       ts: at(2026, 1, 2, 9),
       actorType: "user",
       actorId: "u1",
+      // 單節點每一筆都是平台紀錄，`workspaceId` 一律 null（欄位留著是為了舊資料）。
       workspaceId: null,
       action: "auth.login",
       resource: null,
@@ -148,18 +149,18 @@ describe("official.audit.jsonl", () => {
   test("query：範圍、前綴、結果、分頁一起看，total 是全部符合的筆數", async () => {
     const dir = await freshDir();
     const cube = await openCube(dir);
+    // 單節點沒有工作區維度：每一筆都是「平台本身」的紀錄（`workspace_id = null`）。
     const rows = [
-      { id: "a", ts: at(2026, 3, 1, 9), action: "auth.login", result: "ok", workspaceId: null },
-      { id: "b", ts: at(2026, 3, 1, 10), action: "run.request", result: "allow", workspaceId: "ws_1" },
-      { id: "c", ts: at(2026, 3, 2, 9), action: "run.execute", result: "allow", workspaceId: "ws_1" },
-      { id: "d", ts: at(2026, 3, 2, 10), action: "run.policy_denied", result: "deny", workspaceId: "ws_1" },
+      { id: "a", ts: at(2026, 3, 1, 9), action: "auth.login", result: "ok" },
+      { id: "b", ts: at(2026, 3, 1, 10), action: "run.request", result: "allow" },
+      { id: "c", ts: at(2026, 3, 2, 9), action: "run.execute", result: "allow" },
+      { id: "d", ts: at(2026, 3, 2, 10), action: "run.policy_denied", result: "deny" },
     ];
     for (const row of rows) {
       await cube.append({
         id: row.id,
         ts: row.ts,
         actorType: "user",
-        workspaceId: row.workspaceId,
         action: row.action,
         result: row.result,
       });
@@ -175,8 +176,13 @@ describe("official.audit.jsonl", () => {
     expect(page2.rows.map((row) => row.id)).toEqual(["b", "a"]);
     expect(page2.total).toBe(4);
 
-    expect((await cube.query({ platformOnly: true })).rows.map((row) => row.id)).toEqual(["a"]);
-    expect((await cube.query({ workspaceId: "ws_1" })).total).toBe(3);
+    // `platformOnly` 現在等於「全部」：沒有別的工作區可以排除。
+    expect((await cube.query({ platformOnly: true })).rows.map((row) => row.id)).toEqual([
+      "d",
+      "c",
+      "b",
+      "a",
+    ]);
     // 動作是前綴比對：`run` 中三個，完整名稱只中自己。
     expect((await cube.query({ action: "run" })).total).toBe(3);
     expect((await cube.query({ action: "run.execute" })).total).toBe(1);

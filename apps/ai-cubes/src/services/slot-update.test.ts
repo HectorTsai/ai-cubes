@@ -27,13 +27,7 @@ import type { PlatformStore } from "@aicubes/kernel";
 import type { AppConfig, Deps } from "../config";
 import type { SlotDefinition } from "@aicubes/shared";
 import { applySlotUpdates, slotStatuses } from "./bootstrap";
-import {
-  bindSystemSlot,
-  seedSystemWorkspace,
-  testDeps,
-  testResolver,
-} from "./test-support";
-import { dbInstallationView } from "./workspace-store";
+import { bindSlot, testDeps } from "./test-support";
 
 const AI_SLOT: SlotDefinition = {
   key: "ai",
@@ -41,7 +35,6 @@ const AI_SLOT: SlotDefinition = {
   hint: "",
   cubeType: "ai-cube",
   core: true,
-  inheritable: true,
   capabilities: [{ capability: "ai.provider", version: "^1.0" }],
   extraLinks: [],
 };
@@ -52,7 +45,6 @@ const DB_SLOT: SlotDefinition = {
   hint: "",
   cubeType: "db-cube",
   core: true,
-  inheritable: false,
   capabilities: [{ capability: "db.provider", version: "^1.0" }],
   extraLinks: [],
 };
@@ -135,7 +127,7 @@ describe("綁定版本更新", () => {
     config: Record<string, unknown> = {},
   ): Promise<string> {
     const installation = await createInstallation(store, { versionId, config });
-    await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
+    await bindSlot(store, { slot: "ai", installationId: installation.id });
     return installation.id;
   }
 
@@ -144,7 +136,7 @@ describe("綁定版本更新", () => {
     await insertVersion(store, { id: "cv_ai_110", cubeId: "official.ai.demo", version: "1.1.0" });
     await bindAi("cv_ai_100", { baseUrl: "https://mine.example", model: "mine" });
 
-    const [ai] = await slotStatuses(store, testResolver(store));
+    const [ai] = await slotStatuses(store);
     expect(ai.update).toEqual({
       slot: "ai",
       name: "人工智慧插槽",
@@ -159,7 +151,7 @@ describe("綁定版本更新", () => {
   test("已經是最新版就不提示", async () => {
     await insertVersion(store, { id: "cv_ai_100", cubeId: "official.ai.demo", version: "1.0.0" });
     await bindAi("cv_ai_100");
-    const [ai] = await slotStatuses(store, testResolver(store));
+    const [ai] = await slotStatuses(store);
     expect(ai.update).toBeNull();
   });
 
@@ -175,7 +167,7 @@ describe("綁定版本更新", () => {
     await insertVersion(store, { id: "cv_ai_110", cubeId: "official.ai.demo", version: "1.1.0" });
     await bindAi("cv_ai_100");
 
-    const [ai] = await slotStatuses(store, testResolver(store));
+    const [ai] = await slotStatuses(store);
     expect(ai.update?.toVersion).toBe("1.1.0");
   });
 
@@ -225,7 +217,7 @@ describe("綁定版本更新", () => {
     ).toBe("enc-secret");
     // 更新後就沒有「有新版」了。
     expect(
-      (await slotStatuses(store, testResolver(store))).find((status) => status.slot === "ai")!
+      (await slotStatuses(store)).find((status) => status.slot === "ai")!
         .update,
     ).toBeNull();
   });
@@ -243,41 +235,24 @@ describe("綁定版本更新", () => {
       version: "1.1.0",
       type: "db-cube",
     });
-    // `db` 的綁定不是 `bindings` 的一列，也沒有 `cube_installations` 的資料列：
-    // 它是系統庫的 `workspaces.db`，由應用層合成安裝視圖交給插槽解析
-    // （規劃書 §3、`services/workspace-store.ts:dbInstallationView()`）。
-    const dbVersion = (await getCubeVersion(store, "cv_db_100"))!;
-    const workspaceId = await seedSystemWorkspace(store);
-    const dbView = dbInstallationView(
-      workspaceId,
-      {
-        kind: "cube",
-        cubeId: dbVersion.cubeId,
-        version: dbVersion.version,
-        entry: dbVersion.manifest.entry ?? "dist/index.js",
-        config: {},
-      },
-      dbVersion.manifest,
-    );
-    const resolver = { ...testResolver(store), workspaceId, db: dbView };
-    const dbDeps: Deps = {
-      ...deps,
-      workspaces: { ...deps.workspaces, resolver: async () => resolver },
-    };
+    // 單節點之後 `db` 就是一條普通綁定（`bindings` ＋ `cube_installations`），
+    // 沒有「系統庫指標」那種合成安裝。
+    const installation = await createInstallation(store, { versionId: "cv_db_100" });
+    await bindSlot(store, { slot: "db", installationId: installation.id });
 
-    // 注意：`slotStatuses()` 目前會用 `getInstallation(detail.installation.id)` 重查，
-    // 合成出來的 db 安裝查不到（`cube_installations` 沒有那一列），所以這條在
-    // `services/bootstrap.ts:222` 修好之前是紅的 —— 不是測試鋪錯資料。
-    const db = (await slotStatuses(store, resolver)).find((status) => status.slot === "db")!;
+    const db = (await slotStatuses(store)).find((status) => status.slot === "db")!;
     expect(db.update?.toVersion).toBe("1.1.0");
     expect(db.update?.blockedReason).toContain("資料庫插槽");
 
-    const results = await applySlotUpdates(dbDeps);
+    const results = await applySlotUpdates(deps);
     expect(results).toHaveLength(1);
     expect(results[0].ok).toBe(false);
     expect(results[0].reason).toContain("資料庫插槽");
-    // 被擋下就不能偷偷寫一條 `bindings`（正式流程裡 db 根本不會有那一列）。
-    expect(await getBinding(store, "db")).toBeNull();
+    // 被擋下就不能偷偷改綁：db 還停在 1.0.0。
+    const binding = await getBinding(store, "db");
+    expect((await getInstallation(store, binding!.installation_id!))!.version.version).toBe(
+      "1.0.0",
+    );
   });
 
   test("只更新指定插槽（單一插槽按鈕）", async () => {

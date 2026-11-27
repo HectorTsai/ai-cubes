@@ -17,7 +17,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   createSession,
   createUser,
-  createWorkspace,
   decideDownlineApplication,
   deriveSubkey,
   ensureDirs,
@@ -50,7 +49,7 @@ import {
 } from "../services/upline-application";
 import { installShelfEntries } from "../services/shelf-import";
 import { seedShelf } from "../services/shelf";
-import { bindSystemSlot, systemInstallation, testDeps } from "../services/test-support";
+import { bindSlot, testInstallation, testDeps } from "../services/test-support";
 
 const PROJECT_ROOT = join(import.meta.dir, "../../../..");
 const CUBES = join(PROJECT_ROOT, "cubes", "official");
@@ -110,19 +109,19 @@ async function installOfficialCube(node: Node, dirName: string) {
 async function bindDoorAndGoods(node: Node) {
   const door = await installOfficialCube(node, "downstream-basic");
   const market = await installOfficialCube(node, "marketplace-local");
-  const doorInstall = await systemInstallation(node.store, door.id, {});
-  const marketInstall = await systemInstallation(node.store, market.id, {
+  const doorInstall = await testInstallation(node.store, door.id, {});
+  const marketInstall = await testInstallation(node.store, market.id, {
     shelfDir: node.paths.shelfDir,
   });
-  await bindSystemSlot(node.store, { slot: "downstream", installationId: doorInstall.id });
-  await bindSystemSlot(node.store, { slot: "marketplace", installationId: marketInstall.id });
+  await bindSlot(node.store, { slot: "downstream", installationId: doorInstall.id });
+  await bindSlot(node.store, { slot: "marketplace", installationId: marketInstall.id });
 }
 
 /** 上線：把 `upline` 綁到 HTTP 上線，指到 `baseUrl`（根網址）。 */
 async function bindHttpUpline(node: Node, baseUrl: string) {
   const cube = await installOfficialCube(node, "upline-http");
-  const installation = await systemInstallation(node.store, cube.id, { baseUrl });
-  await bindSystemSlot(node.store, { slot: "upline", installationId: installation.id });
+  const installation = await testInstallation(node.store, cube.id, { baseUrl });
+  await bindSlot(node.store, { slot: "upline", installationId: installation.id });
   // 選單／申請端點讀的是模組快取（正式路徑由 reloadPlatformSlot() 刷新）。
   await loadUplineState(node.deps);
   return installation;
@@ -146,8 +145,8 @@ describe("路由跟隨 Cube：沒有貨就沒有申請端點", () => {
 
   test("只有門、沒有市集插槽：申請端點不存在（404），自我介紹也不廣告它", async () => {
     const door = await installOfficialCube(node, "downstream-basic");
-    const doorInstall = await systemInstallation(node.store, door.id, {});
-    await bindSystemSlot(node.store, { slot: "downstream", installationId: doorInstall.id });
+    const doorInstall = await testInstallation(node.store, door.id, {});
+    await bindSlot(node.store, { slot: "downstream", installationId: doorInstall.id });
 
     const res = await node.app.request("/api/downline/apply", {
       method: "POST",
@@ -163,10 +162,10 @@ describe("路由跟隨 Cube：沒有貨就沒有申請端點", () => {
 
   test("門＋貨都綁了：申請端點才出現，而且受理一筆未決定的申請", async () => {
     const market = await installOfficialCube(node, "marketplace-local");
-    const marketInstall = await systemInstallation(node.store, market.id, {
+    const marketInstall = await testInstallation(node.store, market.id, {
       shelfDir: node.paths.shelfDir,
     });
-    await bindSystemSlot(node.store, { slot: "marketplace", installationId: marketInstall.id });
+    await bindSlot(node.store, { slot: "marketplace", installationId: marketInstall.id });
 
     const wellKnown = await (await node.app.request("/.well-known/aicubes")).json();
     expect(wellKnown.downstream.applyOpen).toBe(true);
@@ -192,10 +191,10 @@ describe("路由跟隨 Cube：沒有上線就沒有收結論的路由", () => {
     nodes.push(node);
     // 官方市集 Cube 當上線（型別相容地提供 registry，但沒有申請能力）。
     const market = await installOfficialCube(node, "marketplace-local");
-    const installation = await systemInstallation(node.store, market.id, {
+    const installation = await testInstallation(node.store, market.id, {
       shelfDir: node.paths.shelfDir,
     });
-    await bindSystemSlot(node.store, { slot: "upline", installationId: installation.id });
+    await bindSlot(node.store, { slot: "upline", installationId: installation.id });
     await loadUplineState(node.deps);
     expect((await loadUplineState(node.deps)).canApply).toBe(false);
 
@@ -555,12 +554,8 @@ describe("管理員在 /downline 按下同意（真的走 session 與表單）",
       passwordHash: "x",
       role: "owner",
     });
-    const workspace = await createWorkspace(a.store, {
-      ownerEmail: admin.email,
-      displayName: "管理員",
-    });
     const cookie = `cf_session=${
-      (await createSession(a.store, { userId: admin.id, workspaceId: workspace.id }, {})).token
+      (await createSession(a.store, { userId: admin.id }, {})).token
     }`;
     await markSetupCompleted(a.store);
 

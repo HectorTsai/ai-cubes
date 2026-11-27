@@ -5,7 +5,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   createSession,
   createUser,
-  createWorkspace,
   deriveSubkey,
   ensureDirs,
   getMasterKey,
@@ -19,26 +18,27 @@ import { createApp } from "../app";
 import { testDeps } from "../services/test-support";
 
 /**
- * `/overview` 是**同一個入口、兩種人**（`docs/規格草案-工作區資料庫.md` §6）：
+ * `/overview` 是**唯一入口**：單節點之後沒有「系統管理員／開發者」兩種人
+ * （`docs/規格草案-系統資料庫.md` §2），所以也沒有「依角色分流」這件事。
  *
- * - 系統管理員 → 系統工作區（＝平台預設機器人）的數字與七個核心插槽
- * - 開發者 → 自己工作區的數字與插槽（含每張卡片的設定表單）
- * - 舊路徑（`/bindings`、`/admin/bindings`、`/app/bindings`、`/app`）一律 302 到總覽；
- *   單一插槽的設定頁 `/bindings/<slot>` 沒有搬。
+ * 這一組守的是路由本身，因為那些「改壞了不會報錯、只是安靜地 404／302 到錯的地方」：
  *
- * 這裡走真的 HTTP 路徑（`createApp` + session cookie），不直接呼叫 handler ——
- * 分流的順序、註冊的先後、302 的目標都是這次改動的重點，只有打真的路由才驗得到。
+ * - 舊路徑（`/bindings`、`/admin/bindings`、`/app`、`/app/bindings`）一律 302 到總覽；
+ * - 單一插槽的設定頁 `/bindings/<slot>` 沒有搬：那一頁只在插槽定義安裝之後存在，
+ *   沒安裝就明確說「先安裝插槽定義」，不是默默 404 一頁空白；
+ * - 沒登入一律 401，不是先 302 再 401 的假頁面。
+ *
+ * 這裡走真的 HTTP 路徑（`createApp` + session cookie），不直接呼叫 handler。
  */
-describe("GET /overview 依角色分流", () => {
+describe("GET /overview：單一入口", () => {
   let root: string;
   let store: PlatformStore;
   let deps: Deps;
   let app: ReturnType<typeof createApp>;
-  let adminCookie: string;
-  let devCookie: string;
+  let ownerCookie: string;
 
   beforeAll(async () => {
-    root = mkdtempSync(join(tmpdir(), "aicubes-bindings-"));
+    root = mkdtempSync(join(tmpdir(), "aicubes-overview-"));
     const paths = resolvePaths(root);
     ensureDirs(paths);
     const masterKey = getMasterKey(paths.masterKeyFile);
@@ -56,34 +56,13 @@ describe("GET /overview 依角色分流", () => {
     } as AppConfig);
     app = createApp(deps);
 
-    const admin = await createUser(store, {
-      email: "admin@example.com",
-      displayName: "管理員",
+    const owner = await createUser(store, {
+      email: "owner@example.com",
+      displayName: "擁有者",
       passwordHash: "x",
       role: "owner",
     });
-    const adminWorkspace = await createWorkspace(store, {
-      ownerEmail: admin.email,
-      displayName: "管理員",
-    });
-
-    const dev = await createUser(store, {
-      email: "dev@example.com",
-      displayName: "開發者",
-      passwordHash: "x",
-      role: "developer",
-    });
-    const devWorkspace = await createWorkspace(store, {
-      ownerEmail: dev.email,
-      displayName: "開發者",
-    });
-
-    adminCookie = `cf_session=${
-      (await createSession(store, { userId: admin.id, workspaceId: adminWorkspace.id }, {})).token
-    }`;
-    devCookie = `cf_session=${
-      (await createSession(store, { userId: dev.id, workspaceId: devWorkspace.id }, {})).token
-    }`;
+    ownerCookie = `cf_session=${(await createSession(store, { userId: owner.id }, {})).token}`;
     // `/overview` 跟其他頁一樣：還沒 setup 就先去 `/setup`。
     await markSetupCompleted(store);
   });
@@ -96,24 +75,14 @@ describe("GET /overview 依角色分流", () => {
   const get = (path: string, cookie?: string) =>
     app.request(path, { headers: cookie ? { cookie } : {} });
 
-  test("系統管理員：看到的是總覽（系統工作區＝平台預設機器人）", async () => {
-    const res = await get("/overview", adminCookie);
+  test("擁有者：看到總覽（機器人＋系統庫位置）", async () => {
+    const res = await get("/overview", ownerCookie);
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain("總覽");
     expect(html).toContain("機器人");
-    // 系統管理員看得到系統庫的位置；開發者那一頁不該出現。
+    // 系統庫的位置看得到：單節點就只有這一個庫。
     expect(html).toContain("系統庫");
-  });
-
-  test("開發者：看到的是自己工作區的總覽（含插槽表單）", async () => {
-    const res = await get("/overview", devCookie);
-    expect(res.status).toBe(200);
-    const html = await res.text();
-    expect(html).toContain("總覽");
-    expect(html).toContain("工作區");
-    expect(html).toContain("儲存綁定");
-    expect(html).not.toContain("系統庫");
   });
 
   test("沒登入：401（身分只來自 session，沒有虛擬管理員）", async () => {
@@ -124,38 +93,40 @@ describe("GET /overview 依角色分流", () => {
   });
 
   test("舊的綁定頁 302 到總覽（查詢字串一起帶過去）", async () => {
-    const res = await get("/bindings?ok=hello", adminCookie);
+    const res = await get("/bindings?ok=hello", ownerCookie);
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe("/overview?ok=hello");
   });
 
-  test("開發者進單插槽設定頁：302 回自己的總覽", async () => {
-    const res = await get("/bindings/ai", devCookie);
-    expect(res.status).toBe(302);
-    expect(res.headers.get("location")).toBe("/overview");
+  test("單插槽設定頁沒有搬，而且插槽定義沒安裝就明講「先安裝」", async () => {
+    const res = await get("/bindings/ai", ownerCookie);
+    // 不是 302 回總覽：`/bindings/<slot>` 還在，只是這個庫還沒有插槽定義。
+    expect(res.status).toBe(404);
+    const body = await res.text();
+    expect(body).toContain("尚未安裝");
   });
 
   test("舊路徑全部 302 到總覽", async () => {
-    const oldAdmin = await get("/admin/bindings", adminCookie);
+    const oldAdmin = await get("/admin/bindings", ownerCookie);
     expect(oldAdmin.status).toBe(302);
     expect(oldAdmin.headers.get("location")).toBe("/bindings");
-    expect((await get("/bindings", adminCookie)).headers.get("location")).toBe("/overview");
+    expect((await get("/bindings", ownerCookie)).headers.get("location")).toBe("/overview");
 
-    const oldSlot = await get("/admin/bindings/ai", adminCookie);
+    const oldSlot = await get("/admin/bindings/ai", ownerCookie);
     expect(oldSlot.status).toBe(302);
     expect(oldSlot.headers.get("location")).toBe("/bindings/ai");
 
-    const oldDev = await get("/app/bindings", devCookie);
+    const oldDev = await get("/app/bindings", ownerCookie);
     expect(oldDev.status).toBe(302);
     expect(oldDev.headers.get("location")).toBe("/overview");
 
-    const oldDevOverview = await get("/app", devCookie);
+    const oldDevOverview = await get("/app", ownerCookie);
     expect(oldDevOverview.status).toBe(302);
     expect(oldDevOverview.headers.get("location")).toBe("/overview");
 
     // 頁面對應已經併進 `/assistants` 同一頁；這條舊書籤曾經被 `/admin/assistants/:id`
     // 當成 id = "pages"，導去一個沒有 GET 的頁面（404）。
-    const oldPages = await get("/admin/assistants/pages", adminCookie);
+    const oldPages = await get("/admin/assistants/pages", ownerCookie);
     expect(oldPages.status).toBe(302);
     expect(oldPages.headers.get("location")).toBe("/assistants");
   });

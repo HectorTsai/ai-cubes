@@ -12,6 +12,7 @@ import {
   listInstallationSecrets,
   listSkills,
   listSlots,
+  UPLINE_SLOTS,
   missingRequiredSlots,
   resolveSlot,
   resolveSlotDetail,
@@ -181,13 +182,7 @@ async function findUpgradeTarget(
   return null;
 }
 
-/**
- * 插槽狀態要吃哪一個範圍的綁定。
- *
- * - 不帶：平台綁定（`/admin/bindings` 的機器人）。
- * - 帶 `workspaceId`：**解析後實際生效的那個安裝**（`/app/bindings` 的機器人）。
- *   自己綁的優先；可繼承的插槽會落到平台預設；設成 `none` 的視同沒有。
- */
+/* 單節點只有一個範圍：本機綁定（或上線提供的三顆），沒有第二個範圍可選。 */
 /**
  * 插槽狀態：綁定 → 安裝 → 版本 → 必填設定，逐層降級。
  *
@@ -202,12 +197,23 @@ export async function slotStatuses(store: PlatformStore): Promise<SlotStatus[]> 
     installed.map(async (installedSlot) => {
       const def = installedSlot.definition;
       const slot = def.key;
-      // 一律看「解析後生效的安裝」：自己綁的、繼承來的、被 `none` 擋掉的都在
-      // `resolveSlotDetail()` 裡判斷，畫面才知道要畫專屬還是繼承。
-      const detail = await resolveSlotDetail(store, slot, { upline: { provides: currentUpline().provides } });
+      // 一律看「解析後生效的安裝」：本機綁的、上線來的、被 `none` 擋掉的都在
+      // `resolveSlotDetail()` 裡判斷，畫面才知道要畫專屬還是上線。
+      const upline = currentUpline();
+      const detail = await resolveSlotDetail(store, slot, { upline: { provides: upline.provides } });
       const installationId = detail.installation?.id ?? null;
       let configured: boolean | null = null;
       let error: string | null = null;
+      // 「等待同意」是**說明**，不是第四種狀態（v0.17）：上線申請還在 pending 時，
+      // 那三顆可繼承的插槽寫「等待上線同意」，但狀態照樣是異常（紅）——
+      // 文案不改變判定，眼睛與 `/v1/runs` 一樣不會因此就緒。
+      if (
+        !detail.resolved &&
+        UPLINE_SLOTS.includes(slot) &&
+        upline.application?.status === "pending"
+      ) {
+        error = "等待上線同意";
+      }
       let version: string | null = null;
       let cubeName: string | null = null;
       let update: SlotUpdate | null = null;

@@ -180,6 +180,24 @@ const ROBOT_CSS = `
  * 版本頁腳一律是面板的最後一個子元素（`margin-top:auto` 只有在直接掛在面板底下才貼得到
  * 底），刪除鈕插在它前面。兩者共用一條分隔線，否則兩條 1px 細線只隔幾 px 會像畫壞。
  */
+/**
+ * setup 精靈的進度條（`views/setup.ts` 的 `.steps`／`.step`）。
+ *
+ * 這幾個 class 不是 DaisyUI 的（這個專案沒有掛 daisyui，只掛 `presetWind4`），
+ * 是我們自己寫的：一條橫線＋圓點，走過的是實心、還沒到的是空心。
+ */
+const SETUP_CSS = `
+.steps{display:flex;width:100%;list-style:none;margin:0;padding:0;counter-reset:step}
+.step{position:relative;flex:1 1 0%;display:flex;align-items:center;gap:.375rem;font-size:.75rem;
+  color:color-mix(in srgb,currentColor 60%,transparent)}
+.step::before{content:"";width:.625rem;height:.625rem;border-radius:9999px;flex:none;
+  border:2px solid color-mix(in srgb,currentColor 45%,transparent);background:transparent}
+.step:not(:last-child)::after{content:"";position:absolute;left:calc(.625rem + .25rem);right:0;top:50%;
+  height:2px;background:color-mix(in srgb,currentColor 20%,transparent);z-index:-1}
+.step-primary{color:var(--c-primary)}
+.step-primary::before{border-color:var(--c-primary);background:var(--c-primary)}
+`;
+
 const RACK_CSS = `
 .rack-chip{--rack:var(--c-neutral);--rack-strong:var(--c-neutral-strong);position:relative;display:flex;width:132px;min-height:176px;padding:1.5px;background:var(--rack);clip-path:polygon(0 0,calc(100% - 17px) 0,100% 17px,100% 100%,17px 100%,0 calc(100% - 17px));transition:background .18s ease,transform .18s ease}
 .rack-chip[data-state="ok"]{--rack:var(--c-success);--rack-strong:var(--c-success-strong)}
@@ -461,6 +479,7 @@ const config: UserConfig = {
     { getCSS: () => RESET_CSS },
     { getCSS: () => TABLE_CSS },
     { getCSS: () => ROBOT_CSS },
+    { getCSS: () => SETUP_CSS },
     { getCSS: () => RACK_CSS },
     { getCSS: () => SKELETON_CSS },
     { getCSS: () => DIALOG_CSS },

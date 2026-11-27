@@ -1,10 +1,9 @@
-import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   createUser,
-  createWorkspace,
   deriveSubkey,
   ensureDirs,
   getActiveJwtKey,
@@ -16,17 +15,21 @@ import {
 import type { PlatformStore } from "@aicubes/kernel";
 import type { AppConfig, Deps } from "../config";
 import { createApp } from "../app";
-import { createStoreProxy, openWorkspaceStores } from "../services/workspace-store";
-import { bindSystemSlot, testDeps } from "../services/test-support";
+import { bindSlot, testDeps } from "../services/test-support";
+
+/** 專案根目錄：`/setup/init` 要從這裡種貨架（`cubes/` 是程式資產，不是資料）。 */
+const PROJECT_ROOT = join(import.meta.dir, "../../../..");
 
 /**
- * 平台登入＝系統工作區那個機器人的 auth-cube 會員（平台規劃書 §1.3）。
+ * 平台登入＝擁有者的本機憑證（單節點規格 §2）。
  *
- * `auth` 插槽還沒就緒時退回**本機管理員憑證**（setup 存進 `users` 的
- * argon2id），不是「所有人都變成管理員」——後者已經移除（原 `VIRTUAL_ADMIN`）。
+ * `auth` 插槽還沒就緒時退回**本機管理員憑證**（setup 存進 `users` 的 argon2id），
+ * 不是「所有人都變成管理員」——後者已經移除（原 `VIRTUAL_ADMIN`）。公開註冊也
+ * 一起拿掉了（沒有 `/register`）：一台機器人只有一個擁有者，帳號只能由 setup 建立。
+ *
  * 這裡走真的 HTTP 路徑，驗的是「洞關了、但人進得去」這兩件事同時成立。
  */
-describe("平台登入：auth 就緒前用本機管理員憑證", () => {
+describe("平台登入：auth 就緒前用本機擁有者憑證", () => {
   const PASSWORD = "correct-horse-8";
   let root: string;
   let store: PlatformStore;
@@ -46,6 +49,7 @@ describe("平台登入：auth 就緒前用本機管理員憑證", () => {
       internalPort: 0,
       nodeId: "test",
       paths,
+      assetsRoot: PROJECT_ROOT,
       masterKey,
       apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),
       masterKeyFile: paths.masterKeyFile,
@@ -82,30 +86,27 @@ describe("平台登入：auth 就緒前用本機管理員憑證", () => {
       memoryCost: 65536,
       timeCost: 3,
     });
-    // 新模型沒有 `bootstrapSystemAdmin()`：setup 就是「系統庫建目錄列、
-    // 工作區庫建管理員、標記 bootstrap 完成」這三步（`routes/setup.ts`）。
+    // 單節點沒有 `createWorkspace`：setup＝建擁有者那一列 ＋ 標記完成
+    //（`routes/setup.ts`）。
     await createUser(store, {
       email: "admin@example.com",
       displayName: "管理員",
       passwordHash,
       role: "owner",
     });
-    await createWorkspace(store, {
-      ownerEmail: "admin@example.com",
-      displayName: "管理員",
-      kind: "platform",
-    });
     await markSetupCompleted(store);
     expect((await app.request("/admin/settings")).status).toBe(401);
     expect((await app.request("/bindings")).status).toBe(401);
   });
 
-  test("auth 未綁定：/login 說明是本機管理員模式", async () => {
+  test("auth 未綁定：/login 說明是本機管理員模式，而且沒有公開註冊", async () => {
     const res = await app.request("/login", { headers: { accept: "text/html" } });
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain("尚未綁定");
     expect(html).not.toContain("免費註冊");
+    // 公開註冊整條路都沒有了（`/register` 不再是路由）。
+    expect((await app.request("/register", { headers: { accept: "text/html" } })).status).toBe(404);
   });
 
   test("auth 未綁定：錯的密碼不給進，對的密碼發憑證", async () => {
@@ -122,28 +123,10 @@ describe("平台登入：auth 就緒前用本機管理員憑證", () => {
     expect(authed.status).toBe(200);
   });
 
-  test("開發者不能用本機憑證登入（本機只認 system_admin）", async () => {
-    const passwordHash = await Bun.password.hash("dev-password-8", {
-      algorithm: "argon2id",
-      memoryCost: 65536,
-      timeCost: 3,
-    });
-    const dev = await createUser(store, {
-      email: "dev@example.com",
-      displayName: "開發者",
-      passwordHash,
-      role: "developer",
-    });
-    await createWorkspace(store, { ownerEmail: dev.email, displayName: "開發者" });
-
-    const res = await login("dev@example.com", "dev-password-8");
-    expect(res.status).toBe(401);
-  });
-
   test("auth 綁了但 cube 不可用：仍可用本機憑證救援（不鎖死）", async () => {
     // installationId 為 null：`loadAuthCube()` 會回 null，等於「綁定列存在但
     // 沒有可用實作」——真實世界是版本檔案被刪或載入失敗。
-    await bindSystemSlot(store, { slot: "auth", installationId: null, bindingMode: "none" });
+    await bindSlot(store, { slot: "auth", installationId: null, bindingMode: "none" });
     const res = await login("admin@example.com", PASSWORD);
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe("/overview");
@@ -151,72 +134,76 @@ describe("平台登入：auth 就緒前用本機管理員憑證", () => {
 });
 
 /**
- * `POST /setup` 是同一個請求裡建帳號＋簽 cookie（v1.43）。沒有這一步，刪掉
- * `VIRTUAL_ADMIN` 後管理員建完帳號就被鎖在 `/bindings` 外面。
+ * setup 精靈（`docs/規格草案-系統資料庫.md` §6）：0 初始化 → 1 端點名稱 →
+ * 2 擁有者 → 3 上線（可略過）→ 4 完成。
+ *
+ * 最後一步是同一個請求裡標記完成＋簽 cookie，否則建完帳號就被鎖在 `/overview`
+ * 外面。第 0 步要真的種貨架、裝插槽定義、建簽章金鑰 —— 那些是「開機那次跳過、
+ * 只有 setup 能補」的東西，少了它第一次對話就會 500 `JWT key not initialized`。
  */
-describe("POST /setup 直接簽發 session", () => {
-  const PROJECT_ROOT = join(import.meta.dir, "../../../..");
+describe("setup 精靈：完成時直接簽發 session", () => {
   let root: string;
-  let workspaces: Awaited<ReturnType<typeof openWorkspaceStores>>;
+  let store: PlatformStore;
   let app: ReturnType<typeof createApp>;
 
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), "aicubes-setup-cookie-"));
     const paths = resolvePaths(root);
     ensureDirs(paths);
-    // `/setup` 現在真的去開一個 db-cube，而且要把官方插槽／資源從**貨架**裝進來
-    // （`seedShelf()` 從 `cubes/` 打包）；暫存資料根裡沒有這一包（<2MB），從專案根
-    // 複製。官方市集 registry 已在 v0.13 拆掉，不需要再複製 `data/marketplace`。
-    cpSync(join(PROJECT_ROOT, "cubes"), join(paths.root, "cubes"), { recursive: true });
     const masterKey = getMasterKey(paths.masterKeyFile);
-    // 這個測試必須走**正式的兩個資料庫角色**（系統庫＋工作區庫）：`/setup`
-    // 自己就是「開一個新工作區庫」的那支流程，單一測試庫假不出這個狀態。
-    workspaces = await openWorkspaceStores(paths, masterKey);
-    const deps: Deps = {
-      store: createStoreProxy(workspaces),
-      system: workspaces.system,
-      workspaces,
-      config: {
-        port: 0,
-        hostname: "127.0.0.1",
-        publicUrl: "http://localhost:7000",
-        internalPort: 0,
-        nodeId: "test",
-        paths,
-        masterKey,
-        apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),
-        masterKeyFile: paths.masterKeyFile,
-      } as AppConfig,
-    };
+    store = await openStore(paths.systemDb);
+    const deps = testDeps(store, {
+      port: 0,
+      hostname: "127.0.0.1",
+      publicUrl: "http://localhost:7000",
+      internalPort: 0,
+      nodeId: "test",
+      paths,
+      // `/setup/init` 從**程式資產根**種貨架；資料目錄只放執行期資料。
+      assetsRoot: PROJECT_ROOT,
+      masterKey,
+      apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),
+      masterKeyFile: paths.masterKeyFile,
+    } as AppConfig);
     app = createApp(deps);
   });
 
   afterAll(async () => {
-    await workspaces?.close();
+    await store?.close();
     rmSync(root, { recursive: true, force: true });
   });
 
-  test("初始化完成就帶 cookie，不用再登入就能進總覽", async () => {
-    // 這條測試要驗的是「setup 會直接發 session」，不是「哪一顆 db-cube 能用」。
-    // 跑測試時沒有 MariaDB，所以打開那個**只給開發與測試**的逃生門，讓 setup
-    // 也能選內建的 sqlite cube（產品預設看不到它，見 `builtin-db-cubes.ts`）。
-    process.env.AICUBES_ALLOW_SQLITE_DB = "1";
-    const res = await app.request("/setup", {
+  const post = (path: string, body: Record<string, string>) =>
+    app.request(path, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        siteName: "測試站台",
-        displayName: "系統管理員",
-        email: "root@example.com",
-        password: "setup-password-8",
-        dbCube: "official.db.sqlite",
-        "config.path": join(root, "data", "workspace.db"),
-      }).toString(),
+      body: new URLSearchParams(body).toString(),
     });
-    expect(res.status).toBe(302);
-    expect(res.headers.get("location")).toContain("/overview");
 
-    const cookie = res.headers.get("set-cookie") ?? "";
+  test("走完 0 → 4：完成就帶 cookie，不用再登入就能進總覽", async () => {
+    const init = await post("/setup/init", {});
+    expect(init.status).toBe(302);
+    expect(init.headers.get("location")).toBe("/setup?step=1");
+
+    const step1 = await post("/setup/step/1", { siteName: "測試站台" });
+    expect(step1.headers.get("location")).toBe("/setup?step=2");
+
+    const step2 = await post("/setup/step/2", {
+      displayName: "系統管理員",
+      email: "root@example.com",
+      password: "setup-password-8",
+    });
+    expect(step2.headers.get("location")).toBe("/setup?step=3");
+
+    // 第 3 步略過：內網機器連不到上線，也照樣要能綁完六顆。
+    const step3 = await post("/setup/step/3", { skip: "1" });
+    expect(step3.headers.get("location")).toBe("/setup?step=4");
+
+    const done = await post("/setup/complete", {});
+    expect(done.status).toBe(302);
+    expect(done.headers.get("location")).toBe("/overview");
+
+    const cookie = done.headers.get("set-cookie") ?? "";
     expect(cookie).toContain("cf_session=");
 
     const authed = await app.request("/overview", {
@@ -225,9 +212,14 @@ describe("POST /setup 直接簽發 session", () => {
     expect(authed.status).toBe(200);
 
     // 內部執行信封的簽章金鑰只存在系統庫（`jwt_keys`），而開機那次建立金鑰的
-    // 程式在「還沒 setup」時整段跳過。setup 不自己補一次，第一次對話就會
-    // 500 `JWT key not initialized` —— 而且撐得到重啟才修好，中間每一步都失敗。
-    expect(await getActiveJwtKey(workspaces.system)).not.toBeNull();
+    // 程式在「還沒 setup」時整段跳過。setup 沒補就會在第一次對話 500。
+    expect(await getActiveJwtKey(store)).not.toBeNull();
     expect(existsSync(join(root, "data", "jwt-public.pem"))).toBe(true);
+  });
+
+  test("完成之後 /setup 直接導去 /login（不能重跑把擁有者蓋掉）", async () => {
+    const res = await app.request("/setup");
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/login");
   });
 });

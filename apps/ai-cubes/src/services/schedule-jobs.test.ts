@@ -30,7 +30,7 @@ import { installCubeFromDir } from "@aicubes/cube-loader";
 import type { AppConfig, Deps } from "../config";
 import { ensureSystemInstallation } from "./bootstrap";
 import { isKnownTarget, runScheduledJob, splitTarget } from "./schedule-jobs";
-import { bindSystemSlot, seedSystemWorkspace, testDeps } from "./test-support";
+import { bindSlot, seedOwner, testDeps } from "./test-support";
 
 describe("splitTarget", () => {
   test("拆成插槽與動作", () => {
@@ -147,7 +147,6 @@ describe("runScheduledJob：插槽動作路徑", () => {
         hint: "",
         cubeType: "worker-cube",
         core: false,
-        inheritable: false,
         place: "rack",
         capabilities: [{ capability: "worker.job", version: "^1.0" }],
         extraLinks: [],
@@ -164,7 +163,6 @@ describe("runScheduledJob：插槽動作路徑", () => {
         hint: "",
         cubeType: "worker-cube",
         core: false,
-        inheritable: false,
         place: "rack",
         capabilities: [{ capability: "worker.job", version: "^1.0" }],
         extraLinks: [],
@@ -174,17 +172,17 @@ describe("runScheduledJob：插槽動作路徑", () => {
     // 先寫好來源目錄再安裝：installCubeFromDir 會打包整個目錄。
     writeWorkerCube(join(root, "src-run"), true);
     writeWorkerCube(join(root, "src-silent"), false, "test.silent");
-    await seedSystemWorkspace(store);
+    await seedOwner(store);
     const runVersion = await installCubeFromDir(store, paths, join(root, "src-run"));
     const silentVersion = await installCubeFromDir(store, paths, join(root, "src-silent"));
 
     const runInstallation = await ensureSystemInstallation(deps, runVersion, { marker });
     const silentInstallation = await ensureSystemInstallation(deps, silentVersion, {});
-    await bindSystemSlot(store, {
+    await bindSlot(store, {
       slot: "worker",
       installationId: runInstallation,
     });
-    await bindSystemSlot(store, {
+    await bindSlot(store, {
       slot: "silent",
       installationId: silentInstallation,
     });

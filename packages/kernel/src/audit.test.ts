@@ -3,7 +3,7 @@ import { countAudit, listAudit, listAuditActions, purgeAudit, writeAudit } from 
 import { configureAuditSink } from "./audit-sink";
 import type { AuditAppendInput, AuditSink } from "./audit-sink";
 import type { AuditRow } from "./audit";
-import { createApiKey, createUser, createWorkspace, revokeApiKey } from "./auth";
+import { createApiKey, createUser, revokeApiKey } from "./auth";
 import { openStore } from "./db";
 
 /**
@@ -148,17 +148,14 @@ describe("有 audit sink 時", () => {
 
 async function fixture() {
   const store = await openStore(":memory:");
+  // 單節點只有一個擁有者：沒有 createWorkspace 那一層（單節點規格 §2）。
   const user = await createUser(store, {
     email: "dev@example.com",
     displayName: "Dev",
     passwordHash: "x",
-    role: "developer",
+    role: "owner",
   });
-  const workspace = await createWorkspace(store, {
-    ownerEmail: user.email,
-    displayName: "Dev",
-  });
-  return { store, user, workspace };
+  return { store, user };
 }
 
 describe("revokeApiKey", () => {

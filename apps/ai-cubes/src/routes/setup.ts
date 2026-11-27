@@ -80,7 +80,7 @@ export function setupRoutes(deps: Deps) {
     if (await isSetupCompleted(deps.store)) return c.redirect("/login");
     try {
       await ensureJwtKey(deps.store, deps.config.masterKey, deps.config.paths.jwtPublicPem);
-      const shelf = seedShelf(deps, { assetsRoot: deps.config.paths.root });
+      const shelf = seedShelf(deps, { assetsRoot: deps.config.assetsRoot });
       for (const failure of shelf.failed) {
         console.warn(`[ai-cubes] shelf seed failed: ${failure.ref} — ${failure.message}`);
       }

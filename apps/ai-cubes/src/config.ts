@@ -12,6 +12,14 @@ export interface AppConfig {
   internalPort: number;
   nodeId: string;
   paths: Paths;
+  /**
+   * **程式資產**的根目錄（`cubes/official`、`cubes/resources` 在這裡）。
+   *
+   * 跟 `paths.root` 不同：那是**資料**目錄（`AICUBES_ROOT`，可換、可掛載）。
+   * 官方基本貨隨程式附帶，Docker 也只把程式碼放進映像，所以它永遠跟著程式碼走。
+   * 以前把兩者混用，`AICUBES_ROOT` 一換就「貨架種 0 件」而畫面沒有明顯錯誤。
+   */
+  assetsRoot: string;
   masterKey: Buffer;
   apiKeyPepper: Buffer;
   masterKeyFile: string;
@@ -41,6 +49,7 @@ export function loadConfig(): AppConfig {
     internalPort: Number(process.env.AICUBES_INTERNAL_PORT || 8788),
     nodeId: process.env.AICUBES_NODE_ID || "node-01",
     paths,
+    assetsRoot: join(import.meta.dir, "..", "..", ".."),
     masterKey,
     apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),
     masterKeyFile: join(paths.dataDir, "master.key"),

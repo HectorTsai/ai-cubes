@@ -43,9 +43,14 @@ export async function overviewStats(
       "SELECT COUNT(*) AS n FROM runs WHERE started_at >= ?",
       Date.now() - WEEK_MS,
     ),
-    // 工作區數在系統庫，不在這個工作區的庫裡。
+    // 有效下線數（撤銷的不算）：單節點沒有工作區了，這張卡講的是「誰能來拿貨」。
     ...(scope === "platform"
-      ? { workspaces: await count(deps.store, "SELECT COUNT(*) AS n FROM workspaces") }
+      ? {
+          downlines: await count(
+            deps.store,
+            "SELECT COUNT(*) AS n FROM downlines WHERE revoked_at IS NULL",
+          ),
+        }
       : {}),
   };
 }

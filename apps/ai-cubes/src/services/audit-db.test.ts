@@ -82,7 +82,6 @@ function record(overrides: Record<string, unknown> = {}) {
     ts: Date.now(),
     actorType: "user",
     actorId: "usr_1",
-    workspaceId: null,
     action: "auth.login",
     resource: "session",
     result: "ok",
@@ -99,7 +98,7 @@ describe("official.audit.db（DB 稽核日誌）", () => {
   });
 
   test("表由 cube 自己建（不再由平台 schema 代建），重開也不會撞", async () => {
-    // 稽核 sink 的表是**這顆 cube 自己的**，不屬於 13 張工作區表
+    // 稽核 sink 的表是**這顆 cube 自己的**，不屬於系統庫的 21 張表
     // （`packages/kernel/src/schema.ts`）。平台只負責把資料庫插槽給它。
     const store = await openTestStore();
     const cube = await openCube({ slots: { db: store } });

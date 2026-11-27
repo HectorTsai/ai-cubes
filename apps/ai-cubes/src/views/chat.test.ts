@@ -13,10 +13,8 @@ const USER: SessionUser = {
   id: "u-dev",
   email: "dev@example.com",
   displayName: "開發者",
-  role: "developer",
+  role: "owner",
   status: "active",
-  workspaceId: "ws_1",
-  workspaceSlug: "dev",
 };
 
 function page(): string {

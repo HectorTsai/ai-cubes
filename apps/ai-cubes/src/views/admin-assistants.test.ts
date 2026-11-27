@@ -17,8 +17,6 @@ const ADMIN: SessionUser = {
   displayName: "管理員",
   role: "owner",
   status: "active",
-  workspaceId: null,
-  workspaceSlug: null,
 };
 
 function assistant(patch: Partial<AssistantRecord> & { id: string; slug: string }): AssistantRecord {

@@ -2,10 +2,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { ensureDirs, openStore, resolvePaths } from "@aicubes/kernel";
+import { ensureDirs, installSlot, openStore, resolvePaths } from "@aicubes/kernel";
 import type { PlatformStore } from "@aicubes/kernel";
 import { getTool, listToolSpecs, runToolCall } from ".";
-import { bindSystemSlot, seedSystemWorkspace, testResolver } from "../services/test-support";
+import { bindSlot } from "../services/test-support";
 import { capToolContent, TOOL_RESULT_MAX_BYTES } from "./types";
 import { validateToolArgs } from "./validate";
 
@@ -80,12 +80,8 @@ describe("runToolCall（宿主端唯一執行入口）", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  const ctx = () => ({
-    store,
-    workspaceId: "ws_test",
-    resolver: testResolver(store),
-    runId: "run_test",
-  });
+  // 單節點：工具拿到的就是那一個 store（沒有工作區解析器）。
+  const ctx = () => ({ store, runId: "run_test" });
 
   test("清單裡有一顆唯讀工具，且規格帶得出去", () => {
     const specs = listToolSpecs();
@@ -123,24 +119,39 @@ describe("runToolCall（宿主端唯一執行入口）", () => {
     expect(outcome.content).toContain("參數不正確");
   });
 
-  test("系統工作區：講「這就是平台本身」＋插槽狀態在總覽", async () => {
-    const systemId = await seedSystemWorkspace(store);
-    const outcome = await runToolCall(
-      { store, workspaceId: systemId, resolver: testResolver(store), runId: "run_sys" },
-      {
-        name: "workspace_status",
-        args: { include: "slots" },
-        allowed: ["workspace_status"],
+  test("插槽定義與綁定都讀資料庫：逐顆列出狀態，並指回 /overview", async () => {
+    // 插槽不是程式常數：定義裝了、綁了，工具才看得到（單節點規格 §4）。
+    await installSlot(store, {
+      resourceId: "official.slot.ai",
+      version: "1.0.0",
+      definition: {
+        key: "ai",
+        name: "人工智慧插槽",
+        hint: "",
+        cubeType: "ai-cube",
+        core: true,
+        capabilities: [{ capability: "ai.provider", version: "^1.0" }],
+        extraLinks: [],
       },
-    );
+    });
+    const outcome = await runToolCall(ctx(), {
+      name: "workspace_status",
+      args: { include: "slots" },
+      allowed: ["workspace_status"],
+    });
     expect(outcome.ok).toBe(true);
-    expect(outcome.content).toContain("這是系統工作區（＝平台本身）");
+    expect(outcome.content).toContain("工作區就緒：否");
+    expect(outcome.content).toContain("核心插槽（1 個）");
+    expect(outcome.content).toContain("- ai（人工智慧插槽）：未綁定");
+    expect(outcome.content).toContain("缺少的插槽：ai（人工智慧插槽）");
     expect(outcome.content).toContain("插槽與綁定狀態在總覽：/overview");
     // 舊路徑已經搬走，工具不可以再把它講出來。
     expect(outcome.content).not.toContain("/admin/bindings");
   });
 
   test("正常執行：回真的插槽狀態與用量（暫存 DB 沒插槽時的實話）", async () => {
+    // 這條驗的是「一個插槽定義都沒有」的實話：前面的測試可能裝過定義，先清掉。
+    await store.run("DELETE FROM slots");
     const outcome = await runToolCall(ctx(), {
       name: "workspace_status",
       args: { include: "all" },

@@ -37,7 +37,7 @@ import { createApp } from "../app";
 import { loadMarketplace } from "../services/marketplace";
 import { installShelfEntries } from "../services/shelf-import";
 import { addToShelf, readShelfIndex, seedShelf, shelfDir } from "../services/shelf";
-import { bindSystemSlot, systemInstallation, testDeps } from "../services/test-support";
+import { bindSlot, testInstallation, testDeps } from "../services/test-support";
 
 const PROJECT_ROOT = join(import.meta.dir, "../../../..");
 const CUBES = join(PROJECT_ROOT, "cubes", "official");
@@ -104,13 +104,13 @@ beforeAll(async () => {
   // 門（`downstream`）與貨（`marketplace`）各綁一顆真的官方 Cube。
   const door = await installOfficialCube("downstream-basic");
   const market = await installOfficialCube("marketplace-local");
-  const doorInstall = await systemInstallation(store, door.id, {});
-  const marketInstall = await systemInstallation(store, market.id, {
+  const doorInstall = await testInstallation(store, door.id, {});
+  const marketInstall = await testInstallation(store, market.id, {
     // 絕對路徑：Cube 的 `create()` 對相對路徑會接到 `process.cwd()`（那是 repo）。
     shelfDir: deps.config.paths.shelfDir,
   });
-  await bindSystemSlot(store, { slot: "downstream", installationId: doorInstall.id });
-  await bindSystemSlot(store, { slot: "marketplace", installationId: marketInstall.id });
+  await bindSlot(store, { slot: "downstream", installationId: doorInstall.id });
+  await bindSlot(store, { slot: "marketplace", installationId: marketInstall.id });
 
   const created = await createDownline(store, { label: "A 店的機器人" }, deps.config.apiKeyPepper);
   token = created.plain;
@@ -134,24 +134,34 @@ describe("對下線的市集端點", () => {
         applyOpen: boolean;
         apply?: string;
         status: string;
+        /** 審查方式（`auto` 時受理那一次就是結論）。 */
+        review: "auto" | "manual";
       };
+      /** 這台真的拿得出來的核心插槽（下線靠它解析上線繼承）。 */
+      upline: { provides: string[] };
       signingKey: { alg: string; kid: string; pem: string };
-      marketplace: { open: boolean; endpoint: string; auth: string };
+      marketplace: { open: boolean; endpoint: string; auth: string; indexUrl: string };
     };
     expect(body.service).toBe("ai-cubes");
     // 申請端點只在「有門又有貨」時才廣告（路由跟隨 Cube，不是寫死）。
+    // `review` 是審查方式：預設人工，對方要等這一台按同意。
     expect(body.downstream).toEqual({
       open: true,
       cube: "official.downstream.basic",
       applyOpen: true,
       apply: "/api/downline/apply",
       status: "/api/downline/status",
+      review: "manual",
     });
+    // 上線提供哪幾顆：只有本機真的綁了的那幾顆才會被廣告（門與貨都還沒綁這裡的
+    // core 插槽，所以是空的）。
+    expect(body.upline).toEqual({ provides: [] });
     expect(body.signingKey).toMatchObject({ alg: "EdDSA" });
     expect(body.signingKey.pem).toContain("BEGIN PUBLIC KEY");
     expect(body.marketplace.open).toBe(true);
     expect(body.marketplace.endpoint).toBe("/api/marketplace");
     expect(body.marketplace.auth).toBe("bearer");
+    expect(body.marketplace.indexUrl).toBe("/api/marketplace/index.json");
     // 沒有任何貨，也沒有名冊（還沒拿到憑據的人不該看到這些）。
     expect(JSON.stringify(body)).not.toContain("official.slot.agent");
   });
@@ -250,10 +260,10 @@ describe("對下線的市集端點", () => {
     const doorVersion = (await store.get<{ id: string }>(
       "SELECT id FROM cube_versions WHERE cube_id = 'official.downstream.basic' LIMIT 1",
     ))!;
-    const strict = await systemInstallation(store, doorVersion.id, {
+    const strict = await testInstallation(store, doorVersion.id, {
       allow: "dl_someone_else",
     });
-    await bindSystemSlot(store, { slot: "downstream", installationId: strict.id });
+    await bindSlot(store, { slot: "downstream", installationId: strict.id });
     try {
       const res = await app.request("/api/marketplace/index.json", { headers: auth(token) });
       expect(res.status).toBe(401);
@@ -262,15 +272,15 @@ describe("對下線的市集端點", () => {
       expect(body.error.message).toContain("不同意");
 
       // 白名單填「名字」也放行：管理員看的是名字，不是 id。
-      const byLabel = await systemInstallation(store, doorVersion.id, {
+      const byLabel = await testInstallation(store, doorVersion.id, {
         allow: "A 店的機器人",
       });
-      await bindSystemSlot(store, { slot: "downstream", installationId: byLabel.id });
+      await bindSlot(store, { slot: "downstream", installationId: byLabel.id });
       expect(
         (await app.request("/api/marketplace/index.json", { headers: auth(token) })).status,
       ).toBe(200);
     } finally {
-      await bindSystemSlot(store, {
+      await bindSlot(store, {
         slot: "downstream",
         installationId: original.installation_id,
       });
@@ -299,7 +309,7 @@ describe("對下線的市集端點", () => {
       expect(body.error.code).toBe("downstream.no_marketplace");
       expect(body.error.message).toContain("沒有貨");
     } finally {
-      await bindSystemSlot(store, {
+      await bindSlot(store, {
         slot: "marketplace",
         installationId: binding!.installation_id,
       });
@@ -325,7 +335,7 @@ describe("對下線的市集端點", () => {
       // 貨還在：兩個開關是獨立的（「有貨沒門」也是合法狀態）。
       expect(wellKnown.marketplace.open).toBe(true);
     } finally {
-      await bindSystemSlot(store, {
+      await bindSlot(store, {
         slot: "downstream",
         installationId: binding!.installation_id,
       });
@@ -353,7 +363,7 @@ describe("下線與上線真的接起來（一台的出口＝另一台的來源�
     const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: app.fetch });
     try {
       const uplineCube = await installOfficialCube("upline-http");
-      const uplineInstall = await systemInstallation(store, uplineCube.id, {
+      const uplineInstall = await testInstallation(store, uplineCube.id, {
         baseUrl: `http://127.0.0.1:${server.port}/api/marketplace`,
       });
       // 憑據照正式路徑加密存進 installation 的 secrets（`loadSlotCube()` 會解出來）。
@@ -363,7 +373,7 @@ describe("下線與上線真的接起來（一台的出口＝另一台的來源�
         "UPLINE_TOKEN",
         encryptSecret(token, masterKey),
       );
-      await bindSystemSlot(store, { slot: "upline", installationId: uplineInstall.id });
+      await bindSlot(store, { slot: "upline", installationId: uplineInstall.id });
 
       const loaded = await loadMarketplace(deps);
       expect(loaded?.source).toBe("upline");
@@ -394,7 +404,7 @@ describe("下線與上線真的接起來（一台的出口＝另一台的來源�
     const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: app.fetch });
     try {
       const uplineCube = await installOfficialCube("upline-http");
-      const uplineInstall = await systemInstallation(store, uplineCube.id, {
+      const uplineInstall = await testInstallation(store, uplineCube.id, {
         baseUrl: `http://127.0.0.1:${server.port}/api/marketplace`,
       });
       await upsertInstallationSecret(
@@ -403,7 +413,7 @@ describe("下線與上線真的接起來（一台的出口＝另一台的來源�
         "UPLINE_TOKEN",
         encryptSecret("dl_live_dl_nope_wrong", masterKey),
       );
-      await bindSystemSlot(store, { slot: "upline", installationId: uplineInstall.id });
+      await bindSlot(store, { slot: "upline", installationId: uplineInstall.id });
 
       const loaded = await loadMarketplace(deps);
       try {

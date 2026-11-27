@@ -21,8 +21,6 @@ const USER: SessionUser = {
   displayName: "測試",
   role: "owner",
   status: "active",
-  workspaceId: null,
-  workspaceSlug: null,
 };
 
 function entry(patch: Partial<MarketplaceCubeEntry> & { id: string }): MarketplaceCubeEntry {

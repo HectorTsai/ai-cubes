@@ -2,7 +2,7 @@
  * 市集「更新」對 Cube 的那一步：就地換版本、只動平台綁定。
  *
  * 2026-11-23 的決定：
- * - 誰按更新就只更新誰：工作區安裝不動，只回報數量；
+ * - 誰按更新就只更新誰：沒綁定的安裝不動，只回報數量；
  * - 先驗契約（與必填設定）再換，失敗保留舊版本；
  * - `db` 插槽不自動換（要走資料庫插槽頁的搬移／重啟流程）。
  *
@@ -27,7 +27,7 @@ import type { PlatformStore } from "@aicubes/kernel";
 import type { SlotDefinition } from "@aicubes/shared";
 import type { AppConfig, Deps } from "../config";
 import { rebindPlatformCubeVersion } from "./marketplace-update";
-import { bindSystemSlot, testDeps } from "./test-support";
+import { bindSlot, testDeps } from "./test-support";
 
 const AI_SLOT: SlotDefinition = {
   key: "ai",
@@ -36,7 +36,6 @@ const AI_SLOT: SlotDefinition = {
   hint: "語言模型的呼叫端點與金鑰。",
   cubeType: "ai-cube",
   core: true,
-  inheritable: true,
   place: "head",
   capabilities: [{ capability: "ai.provider", version: "^1.0" }],
   extraLinks: [],
@@ -49,7 +48,6 @@ const DB_SLOT: SlotDefinition = {
   hint: "資料的存取端點。",
   cubeType: "db-cube",
   core: true,
-  inheritable: false,
   place: "footLeft",
   capabilities: [{ capability: "db.platform", version: "^1.0" }],
   extraLinks: [],
@@ -135,7 +133,7 @@ describe("rebindPlatformCubeVersion", () => {
       config: { baseUrl: "http://ai.local", model: "mock-1" },
       status: "active",
     });
-    await bindSystemSlot(store, {
+    await bindSlot(store, {
       slot: "ai",
       installationId: installation.id,
     });
@@ -157,7 +155,7 @@ describe("rebindPlatformCubeVersion", () => {
       versionId: oldId,
       status: "active",
     });
-    await bindSystemSlot(store, { slot: "ai", installationId: installation.id });
+    await bindSlot(store, { slot: "ai", installationId: installation.id });
 
     const result = await rebindPlatformCubeVersion(deps, CUBE_ID, "2.0.0");
 
@@ -173,14 +171,14 @@ describe("rebindPlatformCubeVersion", () => {
     const oldId = await insertVersion(store, { id: "cv_ai_100", version: "1.0.0" });
     const newId = await insertVersion(store, { id: "cv_ai_110", version: "1.1.0" });
     const bound = await createInstallation(store, { versionId: oldId, status: "active" });
-    await bindSystemSlot(store, { slot: "ai", installationId: bound.id });
+    await bindSlot(store, { slot: "ai", installationId: bound.id });
     // 沒綁定的舊版安裝：換版只動 `bindings` 指到的那一個，不掃全部安裝。
     const untouched = await createInstallation(store, { versionId: oldId, status: "active" });
 
     const result = await rebindPlatformCubeVersion(deps, CUBE_ID, "1.1.0");
 
     expect(result.rebound).toEqual([{ slot: "ai", from: "1.0.0", to: "1.1.0" }]);
-    // 這個 store 就是系統工作區自己，沒有「別的工作區在舊版」可回報。
+    // 單節點：這個 store 就是這一台機器人自己，沒有「別台在舊版」可回報。
     expect(result.workspaceInstalls).toBe(0);
     expect((await getInstallation(store, bound.id))!.version.id).toBe(newId);
     expect((await getInstallation(store, untouched.id))!.version.id).toBe(oldId);

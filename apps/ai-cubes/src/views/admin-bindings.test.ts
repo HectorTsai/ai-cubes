@@ -18,8 +18,6 @@ const USER: SessionUser = {
   displayName: "測試",
   role: "owner",
   status: "active",
-  workspaceId: null,
-  workspaceSlug: null,
 };
 
 const AGENT: SlotUpdate = {
@@ -42,7 +40,7 @@ const DB: SlotUpdate = {
   blockedReason: "資料庫插槽要搬移平台資料並重啟，請從插槽頁手動改綁",
 };
 
-const EMPTY_STATS = { cubes: 0, skills: 0, assistants: 0, runs7d: 0, workspaces: 1 };
+const EMPTY_STATS = { cubes: 0, skills: 0, assistants: 0, runs7d: 0 };
 
 function page(updates: SlotUpdate[]): string {
   // 負向斷言只看得到畫面上的字：頁面資料（JSON）不算文案，見 `visibleHtml()`。

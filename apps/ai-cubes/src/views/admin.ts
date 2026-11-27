@@ -75,9 +75,7 @@ const typeNames: Record<string, string> = {
  * 改了一邊就會出現「畫面寫訪客、助手說 guest」這種不一致。
  */
 function userRoleLabel(role: string): string {
-  if (role === "owner") return "系統管理員";
-  if (role === "developer") return "開發者";
-  return "訪客";
+  return role === "owner" ? "擁有者" : "訪客";
 }
 
 export function adminCubesPage(input: {
@@ -823,9 +821,11 @@ function robotBlock(statuses: SlotStatus[]): string {
     <div class="mt-3">${extensionRack(statuses)}</div>
     <div class="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-base-content/50" aria-hidden="true">${legend}</div>
     <p class="mb-6 mt-2 text-center text-[11px] text-base-content/50">
-      左右手不是插槽，點下去直接進入 <a class="link text-primary" href="/skills">Skill 管理</a> 與
-      <a class="link text-primary" href="/assistants">Assistant 管理</a>。這兩個入口沒有東西可以綁，所以固定是綠的；
-      它們不在左側選單裡，從這裡進去就好。
+      左手是嵌入模型（<span class="font-mono">embedding</span>）、右手是決策模型（<span class="font-mono">systemone</span>）：
+      兩隻手都是插槽，沒綁就是灰的。借上線的只有頭、身體與右手（<span class="font-mono">ai</span>／
+      <span class="font-mono">agent</span>／<span class="font-mono">systemone</span>）；
+      <a class="link text-primary" href="/skills">技能</a>與
+      <a class="link text-primary" href="/assistants">助手</a>在左側選單。
     </p>`;
 }
 
@@ -859,16 +859,16 @@ export function adminOverviewPage(input: {
    * 這一頁的資料，一份給畫面、一份給右側助手（`PageModel`）。
    *
    * 助手原本只知道「你在 /overview」，問「機器人是做什麼用的」時它看不到頁面，
-   * 只能判定超範圍而婉拒。這裡把機器人＝插槽狀態圖、顏色與眼睛的意義、左右手是
-   * 捷徑、兩個頁籤的差別寫成事實，問什麼都有依據。
+   * 只能判定超範圍而婉拒。這裡把機器人＝插槽狀態圖、顏色與眼睛的意義、六顆核心、
+   * 兩個頁籤的差別寫成事實，問什麼都有依據。
    */
   const facts = [
     "這一頁叫「總覽」，是系統管理員登入後的首頁：上面是這一顆機器人的數字與資料庫狀態，下面是機器人圖與插槽列表。",
-    "機器人只是插槽綁定狀態的圖：身上每個部位就是一個插槽（頭、身體、左右腳、左上星星、右上盾牌、左右腳旁的包包與鬧鐘），點部位或下方插槽列表的那一列，會進到那一插槽自己的綁定與設定頁。",
+    "機器人只是插槽綁定狀態的圖：身上每個部位就是一個插槽（頭 ai、身體 agent、左手 embedding、右手 systemone、左腳 policy、右腳 schedule），點部位或下方插槽列表的那一列，會進到那一插槽自己的綁定與設定頁。",
     "顏色代表狀態：綠＝就緒、橘＝待設定、紅＝異常、灰＝未綁定；藍色只是部位右上角的小角標，代表「這顆 Cube 有新版可更新」，不是第五種狀態。",
     "眼睛是全部核心插槽的總狀態，全綠才代表機器人正常執行中；選配插槽（下方擴充排）異常不影響眼睛。",
-    "左右手不是插槽，點下去分別直接進 Skill 管理（/skills）與 Assistant 管理（/assistants），固定是綠的；這兩個入口不在左側選單裡。",
-    "這一頁決定「全平台預設」要用哪個 Cube；工作區可以覆寫可繼承的插槽。頁面上沒有任何綁定表單，只有「有新版可更新」的橫幅能一鍵全部更新（更新會沿用目前的設定與金鑰）。",
+    "左右手是真的插槽：左手是嵌入模型（embedding）、右手是決策模型（systemone），沒綁就是灰的；技能與助手在左側選單，不在手上。頭、身體與右手可以借上線的（source: upline），左手、兩腳不可以。",
+    "這一頁決定每一顆插槽要用哪個 Cube；沒有工作區覆寫這一層了（單節點）。頁面上沒有任何綁定表單，只有「有新版可更新」的橫幅能一鍵全部更新（更新會沿用目前的設定與金鑰）。",
     "「插槽狀態」表格可以在這裡直接跳去任何一個插槽：狀態欄寫的是解析後實際生效的安裝，右邊那顆連到 /bindings/<插槽>。",
     "上方兩個頁籤：機器人＝這一頁，看綁定狀態；骨架（/skeleton）＝插槽定義本身，看有哪些插槽、各自的定義版本，沒有狀態色。",
     `目前核心插槽已綁定 ${bodySlots.filter((slot) => slot.bound).length} / ${bodySlots.length}，擴充插槽 ${rackSlots.length} 個。`,
@@ -1917,7 +1917,7 @@ export function adminSkillsPage(input: {
             }）`,
         ),
       ),
-      "入口在「平台綁定」機器人的左右手：左手是 Skill 管理、右手是 Assistant 管理，這兩個不在左側選單裡。",
+      "入口在左側選單的「技能」（/skills）與「助手」（/assistants）。",
       "上方表單新增 skill：名稱、slug（小寫英數與連字號）、說明、內容（Markdown，上限 40000 字）與是否立即啟用。",
       "列表每列的「編輯」進到該 skill 的內容頁，「啟用／停用」直接切換狀態；停用的 skill 不會被放進任何執行計畫。",
       "助手只有在 use_tools 打開、且 skill_slugs 有列出這個 skill 時才會帶它。",

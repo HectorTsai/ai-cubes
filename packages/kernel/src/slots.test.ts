@@ -13,7 +13,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SlotDefinition } from "@aicubes/shared";
 import { openStore } from "./db";
-import { getSlot, getSlotByCubeType, installSlot, isSlotInheritable, listSlots, removeSlot } from "./slots";
+import { getSlot, getSlotByCubeType, installSlot, listSlots, removeSlot } from "./slots";
 
 /**
  * `extraHref`／`extraLabel` 是 v7.18 以前的舊欄位（`SlotDefinition` 已經不收），
@@ -29,7 +29,6 @@ function definition(
     hint: "稽核日誌的儲存後端",
     cubeType: "audit-cube",
     core: false,
-    inheritable: false,
     capabilities: [{ capability: "audit.entry", version: "^1.0" }],
     extraLinks: [],
     ...patch,
@@ -260,22 +259,20 @@ describe("附屬頁面（extraLinks）", () => {
     // 模擬 v9 寫進去的列：definition_json 是舊格式、extra_links_json 是 NULL。
     await store.run(
       `INSERT INTO slots
-        (\`key\`, resource_id, name, hint, cube_type, is_core, inheritable, place,
-         capabilities_json, optional_capabilities_json, extra_href, extra_label,
+        (\`key\`, resource_id, name, hint, cube_type, is_core, place,
+         capabilities_json, optional_capabilities_json, extra_links_json,
          sort_order, version, definition_json, installed_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       "audit",
       "official.slot.audit",
       "稽核插槽",
       "",
       "audit-cube",
       0,
-      0,
       "rack",
       "[]",
       "[]",
-      "/admin/audit",
-      "稽核紀錄",
+      null,
       80,
       "1.1.0",
       JSON.stringify({
@@ -284,7 +281,6 @@ describe("附屬頁面（extraLinks）", () => {
         hint: "",
         cubeType: "audit-cube",
         core: false,
-        inheritable: false,
         place: "rack",
         capabilities: [],
         extraHref: "/admin/audit",
@@ -362,33 +358,6 @@ describe("listSlots / getSlotByCubeType", () => {
     });
     expect((await getSlotByCubeType(store, "audit-cube"))?.definition.key).toBe("audit");
     expect(await getSlotByCubeType(store, "sandbox-cube")).toBeNull();
-    await store.close();
-  });
-});
-
-describe("isSlotInheritable", () => {
-  test("只有定義明確說可以才回 true", async () => {
-    const store = await memoryStore();
-    await installSlot(store, {
-      resourceId: "official.slot.ai",
-      version: "1.0.0",
-      definition: definition({
-        key: "ai",
-        name: "人工智慧插槽",
-        cubeType: "ai-cube",
-        core: true,
-        inheritable: true,
-      }),
-    });
-    await installSlot(store, {
-      resourceId: "official.slot.db",
-      version: "1.0.0",
-      definition: definition({ key: "db", name: "資料庫插槽", cubeType: "db-cube", core: true }),
-    });
-    expect(await isSlotInheritable(store, "ai")).toBe(true);
-    expect(await isSlotInheritable(store, "db")).toBe(false);
-    // 查不到的插槽一律 false：繼承是特許，不是預設值。
-    expect(await isSlotInheritable(store, "no-such-slot")).toBe(false);
     await store.close();
   });
 });

@@ -27,8 +27,6 @@ const USER: SessionUser = {
   displayName: "測試",
   role: "owner",
   status: "active",
-  workspaceId: null,
-  workspaceSlug: null,
 };
 
 /** 抽出頁面內嵌的 `pageModel`；順便驗它合 schema（不合會在 `/app/chat` 直接 400）。 */
@@ -287,7 +285,7 @@ describe("頁面資料含清單：總覽", () => {
     const model = pageModelOf(
       adminOverviewPage({
         user: USER,
-        stats: { cubes: 3, skills: 1, assistants: 1, runs7d: 7, workspaces: 2 },
+        stats: { cubes: 3, skills: 1, assistants: 1, runs7d: 7, downlines: 2 },
         runs: [],
         systemDbPath: "/tmp/platform.db",
         slots: [

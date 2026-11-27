@@ -27,8 +27,6 @@ const USER: SessionUser = {
   displayName: "測試",
   role: "owner",
   status: "active",
-  workspaceId: null,
-  workspaceSlug: null,
 };
 
 function slot(
@@ -54,14 +52,17 @@ function slot(
   };
 }
 
-/** 六個身上部位 ＋ 兩個擴充插槽（一個核心、一個可刪除）。 */
+/**
+ * 六個身上部位（六顆核心：ai／agent／embedding／systemone／policy／schedule）
+ * ＋ 兩個擴充插槽（一個核心、一個可刪除）。
+ */
 const SLOTS: SkeletonSlot[] = [
   slot("ai", "head"),
   slot("agent", "body"),
-  slot("db", "footLeft"),
-  slot("store", "footRight"),
-  slot("auth", "badgeLeft"),
-  slot("policy", "badgeRight"),
+  slot("embedding", "handLeft"),
+  slot("systemone", "handRight"),
+  slot("policy", "footLeft"),
+  slot("schedule", "footRight"),
   slot("marketplace", "rack"),
   slot("audit", "rack", { core: false }),
 ];
@@ -110,18 +111,22 @@ describe("骨架檢視：顏色不是狀態", () => {
     expect(page()).not.toContain('href="/bindings/ai"');
   });
 
-  test("左右手照畫但不包連結：點手不會有任何反應", () => {
+  test("左右手是真的插槽：點手送的是更新定義，不是 Skill／Assistant 連結", () => {
     const html = page();
-    // 手是機器人的一部分，切掉會變成斷手 —— 所以手要畫出來。
-    expect(html).toContain("part-handLeft");
-    expect(html).toContain("part-handRight");
-    // 但那一頁只處理插槽定義，手不是插槽、沒有定義可以更新：不能點。
-    expect(html).not.toContain('href="/skills"');
-    expect(html).not.toContain('href="/assistants"');
-    // 沒有 `<a>` 就沒有 hover 高亮、游標也不變手指。
-    expect(html).not.toContain('class="part-link" href="/skills"');
-    // 七個核心插槽的部位與手一樣照畫。
-    expect(html).toContain('class="part part-head"');
+    // 只看機器人那張 SVG：左側選單本來就有 /skills、/assistants 兩個入口。
+    const start = html.indexOf('<svg class="robot');
+    const svg = html.slice(start, html.indexOf("</svg>", start));
+    // 手是機器人的一部分，也是插槽（embedding／systemone）：一定要畫出來。
+    expect(svg).toContain('class="part part-handLeft" data-slot="embedding"');
+    expect(svg).toContain('class="part part-handRight" data-slot="systemone"');
+    // 點手＝把那個插槽的定義更新到市集最新版，不是跳去 /skills 或 /assistants。
+    expect(svg).toContain("f.elements.slot.value='embedding'");
+    expect(svg).toContain("f.elements.slot.value='systemone'");
+    expect(svg).not.toContain('href="/skills"');
+    expect(svg).not.toContain('href="/assistants"');
+    // 六個核心插槽的部位都在（含頭與右腳）。
+    expect(svg).toContain('class="part part-head"');
+    expect(svg).toContain('class="part part-footRight"');
   });
 
   test("晶片裡沒有 Cube 的資料頁連結（那是機器人頁在做的事）", () => {

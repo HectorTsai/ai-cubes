@@ -17,8 +17,6 @@ const USER: SessionUser = {
   displayName: "測試",
   role: "owner",
   status: "active",
-  workspaceId: null,
-  workspaceSlug: null,
 };
 
 function version(cubeId: string, version: string): CubeVersionRecord {

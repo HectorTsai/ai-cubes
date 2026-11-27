@@ -39,7 +39,7 @@ await loadDownstreamState(deps);
 
 // 我的貨架（`data/shelf/`）：純檔案操作，還沒 setup 也要先種好 ——
 // setup 第 0 步的第一件事就是「貨架上有貨」。
-const shelfSeed = seedShelf(deps, { assetsRoot: config.paths.root });
+const shelfSeed = seedShelf(deps, { assetsRoot: config.assetsRoot });
 if (shelfSeed.added > 0) {
   console.log(`[ai-cubes] seeded ${shelfSeed.added} basic item(s) onto the shelf`);
 }
@@ -49,7 +49,7 @@ for (const failure of shelfSeed.failed) {
 
 // 官方 Cube 進資源庫（插槽仍由擁有者手動綁定）。每次開機都掃一次：
 // `seedOfficialCubes()` 本身冪等（已裝的 version 會跳過）。
-const seeded = await seedOfficialCubes(store, config.paths, config.paths.root);
+const seeded = await seedOfficialCubes(store, config.paths, config.assetsRoot);
 if (seeded.installed.length > 0) {
   console.log(`[ai-cubes] seeded ${seeded.installed.length} official cube(s) into the library`);
 }

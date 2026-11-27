@@ -25,8 +25,6 @@ const USER: SessionUser = {
   displayName: "管理員",
   role: "owner",
   status: "active",
-  workspaceId: null,
-  workspaceSlug: null,
 };
 
 type SettingsInput = Parameters<typeof adminSettingsPage>[0];

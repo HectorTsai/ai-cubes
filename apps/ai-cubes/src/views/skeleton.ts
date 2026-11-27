@@ -253,9 +253,8 @@ function robotOptions(slots: SkeletonSlot[]) {
     // 骨架沒有狀態色（整台藍），所以不寫 `data-state`／`data-eye`：留著的話「未綁定」
     // 還會畫成虛線，看起來像這一塊有問題。
     withState: false,
-    // 左右手照畫，但不包連結：手不是插槽、沒有定義可以更新，點它不該有反應；
+    // 左右手照畫，但不包連結：這一頁只處理插槽定義，手沒有狀態也沒有入口；
     // 可是切掉就變成斷手，所以留著當身體的一部分（純裝飾，不能點）。
-    handLink: false,
     hrefOf: () => "#",
     anchorAttrs: (status: SlotStatus) => clickUpdate(status.slot),
     // 滑鼠提示的尾句也照狀態：已經是最新時不寫「點一下更新定義」（那句話等於宣告

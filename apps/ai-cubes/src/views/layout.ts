@@ -515,8 +515,8 @@ export function layout(input: {
   pageModel?: PageModel;
 }): string {
   const { title, user, active = "", content, flash, pageModel } = input;
-  const roleLabel =
-    user?.role === "owner" ? "系統管理員" : user?.role === "developer" ? "開發者" : "訪客";
+  // 單節點只有擁有者；沒登入就是訪客（沒有第三種角色）。
+  const roleLabel = user ? "擁有者" : "訪客";
   // 站名來自系統設定（`services/platform-settings.ts`）；測試與尚未載入時是 "Ai-Cubes"。
   const siteName = currentPlatformSettings().siteName;
   const hasChat = Boolean(user && user.id !== "system");

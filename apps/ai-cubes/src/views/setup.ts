@@ -24,7 +24,7 @@ export interface SetupViewState {
 const STEPS = ["初始化", "歡迎", "擁有者", "上線", "完成"] as const;
 
 function stepper(step: number): string {
-  return `<ol class="steps steps-horizontal w-full text-xs">
+  return `<ol class="steps w-full text-xs">
     ${STEPS.map(
       (label, index) => `<li class="step ${index <= step ? "step-primary" : ""}">${esc(label)}</li>`,
     ).join("")}

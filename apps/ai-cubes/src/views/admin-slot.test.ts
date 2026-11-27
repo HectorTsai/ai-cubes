@@ -20,8 +20,6 @@ const USER: SessionUser = {
   displayName: "測試",
   role: "owner",
   status: "active",
-  workspaceId: null,
-  workspaceSlug: null,
 };
 
 /**
@@ -36,7 +34,6 @@ function slotDefinition(key: string): SlotDefinition {
     nameEn: `${key}-slot`,
     hint: "",
     core: true,
-    inheritable: false,
     capabilities: [],
     extraLinks: [],
   };
@@ -97,7 +94,6 @@ const DOC: ConfigSchemaDoc = {
 
 const INSTALLATION = {
   id: "inst-test",
-  workspaceId: null,
   cubeVersionId: "ver-test",
   config: { host: "db.local", port: 3306 },
   status: "active",
@@ -127,7 +123,6 @@ function page(extra: Partial<Parameters<typeof adminSlotPage>[0]>): string {
     tab: "config",
     versions: [],
     installation: INSTALLATION,
-    developerAccess: "off",
     ...extra,
   });
 }
@@ -183,7 +178,6 @@ describe("插槽設定頁：schema 欄位表單", () => {
       tab: "config",
       versions: [],
       installation: null,
-      developerAccess: "off",
     });
     expect(html).not.toContain('action="/bindings/db/settings"');
     expect(html).toContain("先在「綁定與版本」頁籤選一個版本");
@@ -391,7 +385,6 @@ describe("插槽綁定頁：缺必要插槽的版本", () => {
       tab: "bind",
       versions: [AUDIT_DB, AUDIT_JSONL],
       installation: null,
-      developerAccess: "off",
       ...extra,
     });
   }
@@ -457,7 +450,6 @@ describe("插槽設定頁：金鑰欄的回填與「存了但沒完成」的提�
       tab: "config",
       versions: [],
       installation: INSTALLATION,
-      developerAccess: "off",
       hasSecret: false,
       values: { baseUrl: "http://127.0.0.1:11434/v1", model: "qwen" },
       secretValue: "sk-typed-once",
@@ -473,7 +465,6 @@ describe("插槽設定頁：金鑰欄的回填與「存了但沒完成」的提�
       tab: "config",
       versions: [],
       installation: INSTALLATION,
-      developerAccess: "off",
       hasSecret: true,
       values: { baseUrl: "http://127.0.0.1:11434/v1", model: "qwen" },
     });

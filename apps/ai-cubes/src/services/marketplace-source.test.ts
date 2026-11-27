@@ -32,7 +32,7 @@ import {
 import { seedShelf, readShelfIndex } from "./shelf";
 import { loadUplineState, resetUplineStateForTests } from "./upline";
 import { listUplineEntries, UPLINE_CACHE_TTL_MS } from "./upline-cache";
-import { bindSystemSlot, systemInstallation, testDeps } from "./test-support";
+import { bindSlot, testDeps, testInstallation } from "./test-support";
 
 /** 專案根目錄；`cubes/official` 於此。檔案位於 apps/ai-cubes/src/services。 */
 const PROJECT_ROOT = join(import.meta.dir, "../../../..");
@@ -126,8 +126,8 @@ describe("貨架就是本機的貨源", () => {
 /**
  * 把上線插槽綁到官方那顆「HTTP 上線」，設定指到 `baseUrl`。
  *
- * 這是產品裡真正的路徑：插槽定義進 `slots`、Cube 從 zip 進資源庫、平台安裝掛在
- * 系統工作區、綁定一條 `upline`。少了任一步，`loadSlotCube()` 都會安靜地回 `null`。
+ * 這是產品裡真正的路徑：插槽定義進 `slots`、Cube 從 zip 進資源庫、建立一筆安裝、
+ * 綁定一條 `upline`。少了任一步，`loadSlotCube()` 都會安靜地回 `null`。
  */
 async function bindHttpUpline(baseUrl: string): Promise<void> {
   const resource = JSON.parse(
@@ -144,8 +144,8 @@ async function bindHttpUpline(baseUrl: string): Promise<void> {
     packCubeDir(join(PROJECT_ROOT, "cubes", "official", "upline-http")),
     { status: "published" },
   );
-  const installation = await systemInstallation(store, cube.id, { baseUrl });
-  await bindSystemSlot(store, { slot: "upline", installationId: installation.id });
+  const installation = await testInstallation(store, cube.id, { baseUrl });
+  await bindSlot(store, { slot: "upline", installationId: installation.id });
 }
 
 /** 一台靜態檔案伺服器：把貨架目錄當成「上線」。上線不必是 Ai-Cubes。 */

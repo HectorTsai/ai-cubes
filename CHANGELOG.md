@@ -8,6 +8,26 @@
 
 ## [Unreleased]
 
+### 單節點重構落地：一個資料庫、六顆核心、setup 五步（平台 v8.27／應用層 v1.64／系統資料庫 v0.6／單節點 v0.19）
+
+使用者：「那就先這樣，開始動手吧」（接續 v8.26 的決定：第一版市集 cube 先不做）。這輪把 [`docs/規格草案-系統資料庫.md`](docs/規格草案-系統資料庫.md) §7 的 **P1–P6 施工清單一次做完**，也是這個專案第一次真的動到 Store 層。
+
+**P1 kernel（21 表）**：`packages/kernel/src/schema.ts` 合併成單一 `SYSTEM_SCHEMA_STATEMENTS`（`SYSTEM_SCHEMA_VERSION = 3`，`data/system.db`）。移除 `workspaces`（含 `db`／`schema_version`）、`agent_nodes`、`bindings.developer_access`、`slots.inheritable`、`sessions.workspace_id`；新增 `immutable_settings`（凍結鎖第二道）與 `vectors`（平台向量索引）。`platform-tables.ts` 只剩 `PLATFORM_TABLES`（21 筆）。沒有 migration 鏈：版本落後只補表並示警。
+
+**P2 應用層（一個庫）**：刪 `services/workspace-store.ts`（router／proxy／`AsyncLocalStorage`）、`services/workspace-db.ts`、`services/builtin-db-cubes.ts`；`Deps` 收成 `{ store, config }`，`deps.system`／`deps.workspaces` 消失，`sessionMiddleware` 一行 `getSessionUser(deps.store, token)`；`platform-auth.ts` 只剩 `platformLogin()`（本機 argon2id 密碼），auth-cube 分支與 `/register` 一起刪；`Role` 收成 `"owner"`、`requireAdmin()` → `requireOwner()`；`Paths.platformDb` → `systemDb`；`api-key-auth.ts` 不再逐一問每個工作區；`resolveSlot`／`resolveSlotDetail`／`verifyAgainstScope`／`slotStatuses`／`isPlatformReady` 等全部拿掉 `SlotResolver` 參數。
+
+**P3 setup 精靈（0 → 4）**：`POST /setup/init`（建表＋`ensureJwtKey`＋`seedShelf`＋`ensureOfficialSlots`＋`bootstrapOfficialResources`，冪等）→ `/setup/step/1` 端點名稱 → `/setup/step/2` 擁有者（重跑＝更新）→ `/setup/step/3` 裝／綁 `official.upline.http` 再 `applyForUpline()`（可略過、失敗不擋）→ `/setup/complete`（`meta.setup_completed`＋簽 cookie＋導 `/overview`）。「已完成」判定從「有沒有擁有者」改成 `meta.setup_completed`。`seedShelf()` 移到開機無條件跑；新增 `config.assetsRoot`，把**程式資產**（`cubes/`）與 `AICUBES_ROOT`（資料）分開——隔離環境實測時舊寫法會讓貨架「安靜地種 0 件」。
+
+**P4 六顆核心與機器人**：插槽定義改成 `ai`(head)／`agent`(body)／`embedding`(handLeft)／`systemone`(handRight)／`policy`(footLeft)／`schedule`(footRight)；`db`／`store`／`auth` 退 `rack`、`core:false`；`SLOT_PLACES` 只剩六個部位＋`rack`（`bagLeft`／`clockRight`／兩個徽章刪除）。左右手成為**真插槽**（`ROBOT_LINKS`／`handLink` 刪除，未綁＝灰虛線且進眼睛），`技能`／`助手` 進左側選單。新 cube：`official.embedding.openai-compatible` 1.0.0（`embed({texts})`→`{vectors,model,dim}`）與 `official.systemone.jev-compatible` 1.0.0（Jev 形狀 `decide()`），貨架 32 項、資源庫 15 顆、插槽定義 13 個。
+
+**P5 上線繼承**：`resolveSlotDetail(store, slot, { upline })` 多一種來源 `upline`（常數 `UPLINE_SLOTS = ai／agent／systemone`），`SlotResolution` 多了 `resolved` 讓「解析得到」不等於「有 installation」；`services/upline.ts` 用那顆 Cube 的 `describe()` 讀 `upline.provides`（讀不到＝空陣列，降級不壞）；`/.well-known/aicubes` 廣播 `upline.provides`。上線申請 `pending` 時那三顆寫「**等待上線同意**」，但**狀態照樣是紅**（文案不改變判定，v0.17）。
+
+**P6 審查方式**：`settings.downline.review`（`manual` 預設／`auto`）＋ `/downline` 卡片 ＋ `POST /downline/review`；`auto` 時 `POST /api/downline/apply` **同一次回應**就 `200 {status:"approved", sealed}`（`decideDownlineApplication(..., 'auto')`＋`sealToPublicKey`），名冊上限 `MAX_AUTO_DOWNLINES = 200`（超過 429），稽核 `downstream.auto_approve`，`/.well-known/aicubes` 多 `downstream.review`。切回 `manual` 只影響之後的申請。
+
+**刻意留白（寫進文件，不假裝做完）**：上線繼承只到「解析／眼睛／就緒」，`/v1/runs` 仍要求三顆在本機綁定（不代執行）；`immutable_settings` 只建表、存檔比對未接；`vectors` 表與嵌入搜尋未接（`embedding` cube 已就位）。
+
+**驗證**：`bun test` **599 pass / 0 fail**（53 檔）、`bunx tsc --noEmit` 乾淨；隔離目錄（`AICUBES_ROOT=/tmp/...`）e2e 走完 setup 0→4：`data/system.db` **21 張表**、無 `workspaces`、`sessions` 無 `workspace_id`、`users` 一列 `role='owner'`、`slots` 13、`skills` 2、`assistants` 2、六顆核心就位、眼睛 `data-eye="unset"`、`/bindings/<slot>` 六頁皆 200、有效 API Key 打 `/v1/runs` 回 503 `platform.not_ready`、`/.well-known/aicubes` 有 `downstream.review` 與 `upline.provides`。
+
 ### 規格：授權數（`seats`）第一版不做，位置先定（平台 v8.26／應用層 v1.63／系統資料庫 v0.5／單節點 v0.18）
 
 使用者：「目前套件（cube/skill/slot/assistant）含有授權就不顯示在下線市集這段應該是硬編碼吧！要不要修改一下，有沒有可能做成授權數，例如某個公司跟官方買這個 agent，但要可以授權給 10 個下線，這樣要怎麼做，我的初步想法是該公司的第一個端點連上官網買 10 個授權，下載放在他的貨架上，他的下線連上後可以在市集看到，但是安裝超過 10 台之後的就看不到，除非第一個端點那邊去刪除授權者，目前不用做到這麼複雜，但是都要預留機制」，接著拍板：「還是第一版的市集 cube 先不做，留給後面的版本處理」。

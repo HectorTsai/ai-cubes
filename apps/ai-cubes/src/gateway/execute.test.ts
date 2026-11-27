@@ -36,14 +36,7 @@ import { executeRun } from "../gateway/execute";
 import { ensureSystemInstallation, ensureOfficialSlots, isPlatformReady } from "../services/bootstrap";
 import { seedShelf } from "../services/shelf";
 import { listSlots } from "@aicubes/kernel";
-import {
-  bindSystemSlot,
-  seedSystemWorkspace,
-  SYSTEM_WORKSPACE_ID,
-  testDeps,
-  testResolver,
-} from "../services/test-support";
-import { dbInstallationView } from "../services/workspace-store";
+import { bindSlot, seedOwner, testDeps, TEST_OWNER_ID } from "../services/test-support";
 
 /** 專案根目錄；`cubes/official` 於此。檔案位於 apps/ai-cubes/src/gateway。 */
 const PROJECT_ROOT = join(import.meta.dir, "../../../..");
@@ -94,7 +87,8 @@ async function openCubeSink(dir: string): Promise<AuditSink> {
  * `marketplace` 不在這裡：它是**選配**插槽（`core: false`），沒綁就是「沒有貨給下線」，
  * 不影響平台就緒，所以這一組 e2e 不必為它準備綁定。
  */
-const SLOT_TYPE_KEYS = ["ai", "agent", "policy", "db", "store", "auth", "schedule"];
+/** 六顆核心插槽（頭、身體、兩隻手、兩隻腳）。 */
+const SLOT_TYPE_KEYS = ["ai", "agent", "embedding", "systemone", "policy", "schedule"];
 
 /** 極簡 OpenAI 相容 mock：回傳固定 SSE 串流。 */
 /**
@@ -234,9 +228,9 @@ describe("executeRun 平台就緒閘門", () => {
       masterKeyFile: paths.masterKeyFile,
     } as AppConfig;
     const deps: Deps = testDeps(store, config);
-    // 閘門測的是「就緒前擋下」：先鋪一個真的工作區與金鑰，才走得到閘門
+    // 閘門測的是「就緒前擋下」：先鋪一個擁有者與金鑰，才走得到閘門
     // （不存在的 key 會在 `resolveActor()` 就回 401）。
-    expect(await seedSystemWorkspace(store)).toBe(SYSTEM_WORKSPACE_ID);
+    expect(await seedOwner(store)).toBe(TEST_OWNER_ID);
     const key = await createApiKey(
       store,
       "admin@test.local",
@@ -298,9 +292,7 @@ describe("executeRun 執行路徑 e2e", () => {
     store = await openStore(paths.systemDb);
     await ensureJwtKey(store, masterKey, paths.jwtPublicPem);
 
-    // `db` 插槽的綁定不在 `bindings`，而是系統庫的 `workspaces.db`；
-    // 應用層翻成 `resolver.db` 交進來（規劃書 §3），所以這個 e2e 自己合成一條。
-    let dbView: InstallationView | null = null;
+    // 單節點只有一個庫：`Deps` 就是 `{ store, config }`，沒有工作區解析器。
     const base = testDeps(store, {
       port: 0,
       hostname: "127.0.0.1",
@@ -312,17 +304,7 @@ describe("executeRun 執行路徑 e2e", () => {
       apiKeyPepper: deriveSubkey(masterKey, "api-key-pepper"),
       masterKeyFile: paths.masterKeyFile,
     } as AppConfig);
-    deps = {
-      ...base,
-      workspaces: {
-        ...base.workspaces,
-        resolver: async () => ({
-          ...testResolver(store),
-          workspaceId: SYSTEM_WORKSPACE_ID,
-          db: dbView,
-        }),
-      },
-    };
+    deps = base;
 
     server = startMockOpenAi();
     const baseUrl = `http://127.0.0.1:${server.port}`;
@@ -343,9 +325,8 @@ describe("executeRun 執行路徑 e2e", () => {
     const coreSlots = (await listSlots(store, { core: true })).map((slot) => slot.definition);
     expect(coreSlots.length).toBe(SLOT_TYPE_KEYS.length);
 
-    // 系統管理員＋系統工作區要先建：平台安裝與平台綁定都掛在「系統工作區」底下
-    // （平台就是第一個工作區）。
-    await seedSystemWorkspace(store);
+    // 擁有者要先建（安裝與綁定都是這台機器人的事）。
+    await seedOwner(store);
     const user = (await findUserByEmail(store, "admin@test.local"))!;
 
     const versions = await listCubeVersions(store, { status: "published" });
@@ -353,32 +334,15 @@ describe("executeRun 執行路徑 e2e", () => {
     for (const slot of coreSlots) {
       const version = versions.find((candidate) => candidate.type === slot.cubeType);
       if (!version) throw new Error(`缺少官方 ${slot.key} cube`);
-      if (slot.key === "db") {
-        // `db` 只存在 `workspaces.db`（＝這裡的 `resolver.db`），
-        // `bindings` 不會有這一列，`cube_installations` 也沒有它的資料列。
-        dbView = dbInstallationView(
-          SYSTEM_WORKSPACE_ID,
-          {
-            kind: "cube",
-            cubeId: version.cubeId,
-            version: version.version,
-            entry: version.manifest.entry ?? "dist/index.js",
-            config: (version.manifest.defaultConfig as Record<string, unknown> | undefined) ?? {},
-          },
-          version.manifest,
-        );
-        continue;
-      }
       const installationId = await ensureSystemInstallation(
         deps,
         version,
         slot.key === "ai" ? { baseUrl, model: "mock-1" } : {},
       );
-      await bindSystemSlot(store, {
+      await bindSlot(store, {
         slot: slot.key,
         installationId,
         bindingMode: "bound",
-        developerAccess: slot.inheritable ? "fallback" : "off",
       });
     }
     await verifyBoundScope(store);

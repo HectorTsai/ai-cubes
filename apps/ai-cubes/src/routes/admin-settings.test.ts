@@ -35,7 +35,7 @@ import type { AppConfig, Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { ensureSystemInstallation } from "../services/bootstrap";
 import { adminRoutes } from "./admin";
-import { bindSystemSlot, seedSystemWorkspace, testDeps } from "../services/test-support";
+import { bindSlot, seedOwner, testDeps } from "../services/test-support";
 
 /** 專案根目錄；官方 cubes 在 `cubes/official`。檔案位於 apps/ai-cubes/src/routes。 */
 const PROJECT_ROOT = join(import.meta.dir, "../../../..");
@@ -46,8 +46,6 @@ const USER: SessionUser = {
   displayName: "測試管理員",
   role: "owner",
   status: "active",
-  workspaceId: null,
-  workspaceSlug: null,
 };
 
 /** `slots` 裡「已安裝的 ai 插槽」長什麼樣子（正式流程由市集安裝）。 */
@@ -58,7 +56,6 @@ const AI_SLOT: SlotDefinition = {
   hint: "語言模型的呼叫端點與金鑰。",
   cubeType: "ai-cube",
   core: true,
-  inheritable: true,
   place: "head",
   capabilities: [{ capability: "ai.provider", version: "^1.0" }],
   extraLinks: [],
@@ -131,7 +128,7 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
       masterKeyFile: paths.masterKeyFile,
     } as AppConfig);
 
-    await seedSystemWorkspace(store);
+    await seedOwner(store);
     await seedOfficialCubes(store, paths, PROJECT_ROOT);
     await installSlot(store, { resourceId: "official.slot.ai", version: "1.1.0", definition: AI_SLOT });
 
@@ -145,7 +142,7 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
       baseUrl,
       model: "mock-1",
     });
-    await bindSystemSlot(store, {
+    await bindSlot(store, {
       slot: "ai",
       installationId,
     });
