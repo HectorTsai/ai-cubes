@@ -601,6 +601,14 @@ export async function enrichMarketplaceListing(
   deps: Deps,
   loaded: LoadedMarketplace,
   items: Array<Partial<MarketplaceCubeEntry> & { id: string; version: string }>,
+  /**
+   * 只補這一種狀態的明細。
+   *
+   * 頁面切到「已最新」時，畫面上不會出現任何新商品／可更新——為它們付的 detail
+   * 傳輸就是純浪費。所以呼叫端把目前的篩選帶進來，其餘的留在「只有 id 與版本」。
+   * 沒帶＝每一筆差集都要（預設的「全部」檢視）。
+   */
+  options: { only?: MarketplaceListingState | null } = {},
 ): Promise<MarketplaceListing> {
   // 本機貨架：有貨就知道名稱／類型，也看得出「有沒有新版」。讀不到就當成空的
   // （貨架壞掉不該讓整頁掛掉，只是每筆都會變成「新商品」）。
@@ -645,6 +653,23 @@ export async function enrichMarketplaceListing(
             versions: [{ version: item.version }],
             sizeBytes: undefined,
             checksum: undefined,
+          },
+          state,
+          localVersion,
+        };
+        continue;
+      }
+      // 這一種狀態現在不會被畫出來：不必為它問明細。
+      if (options.only && options.only !== state) {
+        rows[index] = {
+          entry: {
+            ...(local ?? {}),
+            id: item.id,
+            name: local?.name ?? item.id,
+            version: item.version,
+            type: (local?.type ?? "cube") as MarketplaceCubeEntry["type"],
+            ...(local?.kind ? { kind: local.kind } : {}),
+            versions: [{ version: item.version }],
           },
           state,
           localVersion,

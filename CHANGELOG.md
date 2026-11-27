@@ -28,7 +28,7 @@
 
 **`official.upline.http` 1.2.0**：`listInventory()` 只打 `list.json`（**不順便拉明細**）；`describeCube()` 打 `detail`（一筆，實例內快取，之後抓檔案沿用同一份）；`listCubes()` 才是「清單 ＋ 每筆明細」（併發 4，對應 manifest 的 `maxConcurrency`）。`list.json` 或 `detail` 回 404 就退回 `index.json`——**一台純靜態目錄（nginx、USB）照樣能當上線**。
 
-**下線的市集頁多了「進貨狀態」**：`全部／新商品／可更新／已最新`（`?state=`），與分類 chip 兩個維度互相保留。`enrichMarketplaceListing()` 把庫存分成三種，**只有 `new`／`update` 才問 detail**；已經最新的用本機貨架的名稱與類型、**一個請求都不發**。問過的明細用 `rememberUplineEntries()` 併回上線清單暫存，同一個五分鐘視窗再開同一頁連明細都不必重問（實測：第二趟只有 `/.well-known/aicubes` 一個請求）。
+**下線的市集頁多了「進貨狀態」**：`全部／新商品／可更新／已最新`（`?state=`），與分類 chip 兩個維度互相保留。`enrichMarketplaceListing()` 把庫存分成三種，**只有 `new`／`update` 才問 detail**；已經最新的用本機貨架的名稱與類型、**一個請求都不發**；而且**切到某一種狀態時，其他狀態的差集連明細都不問**（`?state=same` 不會去抓新商品的說明）。分類 chip 的計數也改成算在**目前狀態之內**（否則會出現「chip 寫 5、點進去 0 張卡」）。問過的明細用 `rememberUplineEntries()` 併回上線清單暫存，同一個五分鐘視窗再開同一頁連明細都不必重問（實測：第二趟只有 `/.well-known/aicubes` 一個請求）。
 
 **順手修掉一個真 bug**：`installedVersionOf()`（`routes/admin.ts`）還在 `JOIN workspaces w`／`JOIN users u`，那兩張表在 P1–P6 單節點重構時已刪除——所以**每一次從市集下載 Cube 都會失敗**（`no such table: workspaces`，被 `catch` 接成「下載失敗」的紅字）。改成單節點寫法（`bindings → cube_installations → cube_versions`）。這個 bug 是這輪補 `POST /marketplace/:id/download` 的整合測試時踩出來的。
 

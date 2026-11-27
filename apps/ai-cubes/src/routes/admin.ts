@@ -1896,7 +1896,13 @@ export function adminRoutes(deps: Deps) {
           fresh: selfReferential || refresh,
         });
         cacheNote = listing.warning ?? null;
-        const enriched = await enrichMarketplaceListing(deps, loaded, listing.entries);
+        // 畫面上不會出現的狀態就不必為它問明細（`?state=same` 不必抓新商品的說明）。
+        const requestedState = c.req.query("state");
+        const only =
+          requestedState === "new" || requestedState === "update" || requestedState === "same"
+            ? requestedState
+            : null;
+        const enriched = await enrichMarketplaceListing(deps, loaded, listing.entries, { only });
         entries = enriched.rows.map((row) => row.entry);
         listingStates = Object.fromEntries(
           enriched.rows.map((row) => [row.entry.id, row.state]),

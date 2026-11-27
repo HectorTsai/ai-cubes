@@ -163,6 +163,23 @@ describe("清單 → 卡片", () => {
     expect(listing.rows[0]?.entry.version).toBe("1.0.0");
   });
 
+  test("切到某一種狀態時，其他狀態的差集連明細都不問（?state=same 不抓新商品的說明）", async () => {
+    const available = [entry("official.brand.new", "1.0.0")];
+    const { loaded, asked } = fakeUpline(available);
+    const listing = await enrichMarketplaceListing(
+      deps,
+      loaded,
+      [{ id: "official.brand.new", version: "1.0.0" }],
+      { only: "same" },
+    );
+    expect(asked).toEqual([]);
+    // 狀態照樣算得出來（畫面要顯示「新商品 1」這個數字），只是沒有去要明細。
+    expect(listing.rows[0]?.state).toBe("new");
+    // **不編名字**：沒有明細就只有 id 與版本。
+    expect(listing.rows[0]?.entry.name).toBe("official.brand.new");
+    expect(listing.rows[0]?.entry.version).toBe("1.0.0");
+  });
+
   test("來源本來就給完整條目（貨架、舊上線、自己當上線）：一個 detail 都不問", async () => {
     const { loaded, asked } = fakeUpline([]);
     const complete = entry("official.slot.agent", "9.0.0");

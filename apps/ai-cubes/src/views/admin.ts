@@ -355,18 +355,6 @@ export function adminMarketplacePage(input: {
   const { user, available, entries, installedRefs, ok, error } = input;
   const upline = input.upline ?? { cubeId: null, version: null, name: null };
 
-  // 分類只列真的有的類型，而且順序固定，不跟著市集回傳的順序跳。
-  const counts = new Map<string, number>();
-  for (const entry of entries) counts.set(entry.type, (counts.get(entry.type) ?? 0) + 1);
-  // 網址上的分類如果已經不存在（市集換版、手打錯），就當作「全部」，
-  // 不要停在一個永遠空白的頁面。
-  const filterType = input.filterType && counts.has(input.filterType) ? input.filterType : null;
-  const knownTypes = MARKETPLACE_TYPE_ORDER.filter((type) => counts.has(type));
-  const unknownTypes = [...counts.keys()]
-    .filter((type) => !MARKETPLACE_TYPE_ORDER.includes(type))
-    .sort();
-  const types = [...knownTypes, ...unknownTypes];
-
   // 卡片順序跟分類 chip 一致：先插槽、再 Cube、最後 Skill／Assistant；
   // 同一類別裡照中文主名排，捲動時不會覺得資源跳來跳去。
   const rank = (type: string): number => {
@@ -400,7 +388,28 @@ export function adminMarketplacePage(input: {
   const stateFiltered = showState
     ? ordered.filter((entry) => listingStates?.[entry.id] === showState)
     : ordered;
-  const filtered = filterType ? stateFiltered.filter((entry) => entry.type === filterType) : stateFiltered;
+
+  // 分類只列真的有的類型，而且順序固定，不跟著市集回傳的順序跳。
+  //
+  // 計數算在**目前的狀態篩選之內**：切到「新商品」時 chip 說的是「新商品裡有幾個
+  // 插槽」。跨維度算總數會出現「chip 寫 5、點進去 0 張卡」——而且那幾筆的類型
+  // 可能是猜的（沒問明細時新商品只知道 id 與版本）。
+  const counts = new Map<string, number>();
+  for (const entry of stateFiltered) {
+    counts.set(entry.type, (counts.get(entry.type) ?? 0) + 1);
+  }
+  // 網址上的分類如果已經不存在（市集換版、手打錯），就當作「全部」，
+  // 不要停在一個永遠空白的頁面。
+  const filterType = input.filterType && counts.has(input.filterType) ? input.filterType : null;
+  const knownTypes = MARKETPLACE_TYPE_ORDER.filter((type) => counts.has(type));
+  const unknownTypes = [...counts.keys()]
+    .filter((type) => !MARKETPLACE_TYPE_ORDER.includes(type))
+    .sort();
+  const types = [...knownTypes, ...unknownTypes];
+
+  const filtered = filterType
+    ? stateFiltered.filter((entry) => entry.type === filterType)
+    : stateFiltered;
   const pageCount = Math.ceil(filtered.length / MARKETPLACE_PER_PAGE);
   const page = Math.min(Math.max(1, input.page ?? 1), Math.max(1, pageCount));
   const visible = filtered.slice((page - 1) * MARKETPLACE_PER_PAGE, page * MARKETPLACE_PER_PAGE);
@@ -671,7 +680,7 @@ export function adminMarketplacePage(input: {
     : "";
 
   const chips = `${stateChips}<div class="mb-4 flex flex-wrap items-center gap-2" aria-label="資源分類">
-    ${chip(null, "All", entries.length)}
+    ${chip(null, "All", stateFiltered.length)}
     ${types.map((type) => chip(type, marketplaceTypeName(type), counts.get(type) ?? 0)).join("")}
   </div>`;
 
