@@ -18,7 +18,7 @@
  */
 
 import type { PageModel, SessionUser } from "@aicubes/shared";
-import { publicKeyFingerprint } from "@aicubes/kernel";
+import { MAX_AUTO_DOWNLINES, publicKeyFingerprint } from "@aicubes/kernel";
 import type {
   DownlineApplicationState,
   DownlineApplicationView,
@@ -226,7 +226,8 @@ export function downlinePage(input: {
             <div class="text-sm font-semibold">審查方式</div>
             <p class="text-xs text-base-content/60">
               <b>人工</b>：每一筆都要你按同意（預設）。<b>自動</b>：受理後當場核准、同一次回應就給憑據，
-              名冊上限 200 台；切回人工不會撤銷先前自動核准的那幾台。
+              名冊上限 ${MAX_AUTO_DOWNLINES} 台（只是防呆值，不是容量上限）；申請端點另有速率上限。
+              切回人工不會撤銷先前自動核准的那幾台。
             </p>
           </div>
           <div class="flex gap-2">

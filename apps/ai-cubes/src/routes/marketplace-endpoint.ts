@@ -56,6 +56,20 @@
  * 同意的動作在管理員那一側（`/downline`）：那時才產生憑據，並把同一段密文放進
  * 簽章的 JWT 推回給對方（推不到就靠對方來查，兩條路回的是同一段密文）。
  *
+ * ## 免認證的入口要有天花板（而且放對地方）
+ *
+ * 申請端點是公開的，所以每一層都要講清楚自己擋什麼：
+ *
+ * | 層 | 擋什麼 | 在哪 |
+ * | --- | --- | --- |
+ * | 速率 | 打多快 | 這支檔案裡的兩道 `SlidingWindow`（每個 app 一份，重啟即清零） |
+ * | 列數 | 表的總量 | kernel 的保留策略（`pruneApplicationsForSource()`，每個 `source` 留 1 筆 pending ＋ 3 筆歷史） |
+ * | 核准數 | 發出去幾支有效憑據 | `MAX_AUTO_DOWNLINES`（防呆值，不是容量上限） |
+ *
+ * 三個都不在「沒開門」之前判斷：先 404（這台不收下線），再 400（請求本身壞了），
+ * 然後才是 429——順序反過來的話，外面可以從錯誤碼反推這台開不開放收下線。
+ * 而且三個 429 都在**寫入之前**，被擋下的請求不會在 `downline_applications` 留垃圾列。
+ *
  * ## 三種「不行」要分開講（下線才修得動）
  *
  * | 情況 | 回應 |
@@ -65,6 +79,8 @@
  * | 門／市集插槽壞了（載不起來、回了怪東西） | 502 `downstream.*`／`marketplace.*` |
  */
 import { Hono } from "hono";
+import type { Context } from "hono";
+import { getConnInfo } from "hono/bun";
 import {
   MAX_AUTO_DOWNLINES,
   UPLINE_SLOTS,
@@ -95,6 +111,7 @@ import {
   loadDownstreamState,
 } from "../services/downstream";
 import { currentPlatformSettings } from "../services/platform-settings";
+import { SlidingWindow } from "../services/rate-limit";
 import { openDownstream } from "../services/downstream";
 
 /** 市集端點的根路徑（`index.json` 與檔案都在它底下）。 */
@@ -158,8 +175,58 @@ async function applicationsOpen(deps: Deps): Promise<boolean> {
   return Boolean(market?.installation_id);
 }
 
+/** 環境變數裡的正整數，讀不到就用預設（照 `AICUBES_INTERNAL_MAX_CONCURRENCY` 的慣例）。 */
+function envNumber(name: string, fallback: number): number {
+  const raw = Number(process.env[name]);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : fallback;
+}
+
+/**
+ * 誰在打（給限流用）。
+ *
+ * 順序刻意是「標頭 → 真 socket」：跑在反向代理後面時，socket 那一端每一台都是
+ * 代理自己（127.0.0.1），用 socket 會讓所有下線共用一個桶。標頭可以被偽造，
+ * 所以**不是**靠它當牆——真正的天花板是那道全域視窗。
+ *
+ * 三種都沒有時回 `"unknown"`（`app.request()` 的測試就是這一種）：那是刻意留的
+ * 共用桶，寧可一起被限，也不要變成「沒有 IP 就完全沒有限制」。
+ */
+function clientIp(c: Context<AppEnv>): string {
+  const forwarded = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
+  if (forwarded) return forwarded;
+  const real = c.req.header("x-real-ip")?.trim();
+  if (real) return real;
+  try {
+    const address = getConnInfo(c).remote.address;
+    if (address) return address;
+  } catch {
+    // 沒有真的 socket（`app.request()`、或換了 adapter）：當成同一個來源。
+  }
+  return "unknown";
+}
+
 export function marketplaceEndpointRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
+
+  /**
+   * 申請端點的兩道視窗。
+   *
+   * **為什麼需要**：`/api/downline/apply` 是免認證的，所以任何人都能讓
+   * `downline_applications` 多一列。名冊有上限（`MAX_AUTO_DOWNLINES`）擋
+   * 核准數，`MAX_PENDING_APPLICATIONS` 擋待決定數，但「同一台一直重送」
+   * 會走 superseded 那條路繞過 pending 的計數——所以入口自己也要有速率。
+   *
+   * 分工：
+   * - `applyPerIp`：一台狂送。擋的是「一個人把 50 筆待決定佔滿」這種不公平，
+   *   不是容量（列數上限在 kernel 的保留策略）。
+   * - `applyGlobal`：換 IP 灌水。IP 來自標頭、可以偽造，所以**真正靠得住的是這道**。
+   *
+   * 兩個都是**每個 app 一份**（不是模組級）：重啟即清零，測試之間也互不干擾。
+   */
+  const applyPerIpLimit = envNumber("AICUBES_DOWNLINE_APPLY_PER_IP", 6);
+  const applyGlobalLimit = envNumber("AICUBES_DOWNLINE_APPLY_PER_HOUR", 120);
+  const applyPerIp = new SlidingWindow({ limit: applyPerIpLimit, windowMs: 10 * 60_000 });
+  const applyGlobal = new SlidingWindow({ limit: applyGlobalLimit, windowMs: 60 * 60_000 });
 
   /**
    * 免認證的自我介紹：讓下線分得清「網址填錯」與「對面沒開門」。
@@ -257,6 +324,37 @@ async function providedSlots(deps: Deps): Promise<string[]> {
     } catch {
       throw Errors.badRequest("申請要送 JSON（content-type: application/json）");
     }
+    // 限流放在「有沒有這條路」的判斷之後：沒開門的機器本來就 404，不必也不能
+    // 讓外面從「429 還是 404」看出它有沒有在收下線。放在解析之後：解析失敗是
+    // 對方程式的錯，重送一百次還是錯，先回 400 比較好修。
+    const ip = clientIp(c);
+    const ipDecision = applyPerIp.check(ip);
+    if (!ipDecision.ok) {
+      throw Errors.quota(
+        `申請太頻繁（同一來源 10 分鐘內最多 ${applyPerIpLimit} 次）：請 ${Math.ceil(ipDecision.retryAfterMs / 1000)} 秒後再試`,
+      );
+    }
+    const globalDecision = applyGlobal.check("all");
+    if (!globalDecision.ok) {
+      // 這一台今天收到太多申請了。回「稍後再試」而不是「拒絕」：對下線來說
+      // 這不是它的問題，過一小時再按就會過。
+      throw Errors.quota(
+        `這台目前收到的申請過多（每小時上限 ${applyGlobalLimit} 筆）：請稍後再試`,
+      );
+    }
+    // 名冊滿了就**不要**先寫申請列：429 之後對方一定會重送，多留一列只是垃圾。
+    // （只有 `auto` 會遇到：手動審查的名冊是擁有者自己一台一台按出來的。）
+    const review = await currentDownlineReview(deps);
+    if (review === "auto") {
+      const active = countActiveDownlines(await listDownlines(deps.store));
+      if (active >= MAX_AUTO_DOWNLINES) {
+        // 這是防呆值，不是容量限制（驗憑據是單列查、拿貨不讀名冊）：到這裡代表
+        // 這台已經發了 5000 支有效的下線憑據，該有人看一眼名冊了。
+        throw Errors.quota(
+          `自動核准的名冊已滿（${MAX_AUTO_DOWNLINES} 台）：請在「下線」頁撤銷不再使用的憑據，或把審查方式切回人工`,
+        );
+      }
+    }
     const application = await applyDownline(deps.store, {
       id: String(body.id ?? ""),
       label: String(body.label ?? ""),
@@ -266,15 +364,8 @@ async function providedSlots(deps: Deps): Promise<string[]> {
     });
     const settings = currentPlatformSettings();
     // 自動審查（規格 §4〈審查方式〉）：受理後**當場**同意，同一次回應就給密文，
-    // 不新增端點、也不讓對方多等一輪輪詢。名冊上限到了就 429（不靜默改回人工）。
-    const review = await currentDownlineReview(deps);
+    // 不新增端點、也不讓對方多等一輪輪詢。名冊上限已經在上面擋掉了。
     if (review === "auto") {
-      const active = countActiveDownlines(await listDownlines(deps.store));
-      if (active >= MAX_AUTO_DOWNLINES) {
-        throw Errors.quota(
-          `自動核准的名冊已滿（${MAX_AUTO_DOWNLINES} 台）：請把審查方式切回人工，或撤銷幾台下線`,
-        );
-      }
       let sealed = "";
       const decided = await decideDownlineApplication(deps.store, application.id, "approved", "auto", {
         pepper: deps.config.apiKeyPepper,

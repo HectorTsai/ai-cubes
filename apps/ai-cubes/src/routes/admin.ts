@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import {
+  MAX_AUTO_DOWNLINES,
   applicationState,
   assistantIsLocallyModified,
   clearPageAssistant,
@@ -2208,7 +2209,7 @@ export function adminRoutes(deps: Deps) {
     return c.redirect(
       `/downline?ok=${encodeURIComponent(
         review === "auto"
-          ? "已改成自動審查：受理後當場核准（名冊上限 200 台）"
+          ? `已改成自動審查：受理後當場核准（名冊上限 ${MAX_AUTO_DOWNLINES} 台）`
           : "已改回人工審查：先前自動核准的下線不受影響",
       )}`,
     );

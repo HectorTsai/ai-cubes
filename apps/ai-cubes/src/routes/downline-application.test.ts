@@ -15,22 +15,28 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
+  MAX_AUTO_DOWNLINES,
+  authenticateDownline,
   createSession,
   createUser,
   decideDownlineApplication,
   deriveSubkey,
   ensureDirs,
   ensureJwtKey,
+  generateDeviceKeyPair,
   getActiveJwtKey,
   getCubeVersionByRef,
   getMasterKey,
   listDownlineApplications,
+  listDownlines,
   markSetupCompleted,
   openStore,
+  openWithPrivateKey,
   publicKeyFingerprint,
   resolvePaths,
   signDownlineDecision,
 } from "@aicubes/kernel";
+import { saveDownlineReview } from "../services/downstream";
 import { configureAuditSink } from "@aicubes/kernel";
 import type { AuditSink, PlatformStore } from "@aicubes/kernel";
 import { installCubeFromZip, packCubeDir } from "@aicubes/cube-loader";
@@ -598,5 +604,131 @@ describe("管理員在 /downline 按下同意（真的走 session 與表單）",
     });
     expect(again.status).toBe(302);
     expect((await a.store.all("SELECT id FROM downlines")).length).toBe(1);
+  });
+});
+
+/**
+ * 自動審查（`settings.downline.review = 'auto'`）＋ 兩道上限。
+ *
+ * 這一組之前**完全沒有測試**：`auto` 是 P6 加的功能，卻只有文件在描述它。
+ * 三件事在這裡釘住——
+ *
+ * 1. `auto` ＝受理那一次就是結論（`200 {status:'approved', sealed}`），而且那支
+ *    密文解得開、能拿去拿貨（否則「核准」只是畫面上的一句話）。
+ * 2. 申請端點免認證，所以**入口要有速率**：同一來源一直打會被 429，而且那個 429
+ *    不能順手把 `downline_applications` 灌長。
+ * 3. 名冊滿了（`MAX_AUTO_DOWNLINES`）就不再寫申請列，直接 429——不是靜默改回人工，
+ *    也不是先寫一列垃圾再說「滿了」。
+ */
+describe("自動審查：受理即核准，而且有兩道上限", () => {
+  test("auto：同一次回應就 approved，密文解得開、憑據真的能拿貨", async () => {
+    const a = await makeNode("aicubes-auto-approve-");
+    nodes.push(a);
+    await bindDoorAndGoods(a);
+    await saveDownlineReview(a.deps, "auto");
+
+    const keys = generateDeviceKeyPair();
+    const res = await a.app.request("/api/downline/apply", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        id: "autoapprove000000001",
+        label: "直接進來的 B 店",
+        source: "http://auto.example",
+        publicKey: keys.publicPem,
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { status: string; sealed: string };
+    expect(body.status).toBe("approved");
+    expect(typeof body.sealed).toBe("string");
+
+    // 憑據只在對方那一端解得開：本機用自己的私鑰解回明文。
+    const plain = openWithPrivateKey(keys.privatePem, body.sealed);
+    expect(plain.startsWith("dl_live_")).toBe(true);
+
+    // 名冊真的多了一台，而且那支憑據是有效的那一支（不是只寫了 label）。
+    const rows = await listDownlines(a.deps.store);
+    expect(rows.map((row) => row.label)).toEqual(["直接進來的 B 店"]);
+    const authenticated = await authenticateDownline(a.deps.store, plain, a.deps.config.apiKeyPepper);
+    expect(authenticated?.id).toBe(rows[0].id);
+
+    // 稽核留下「這筆沒有人按過」的記號。
+    const decidedBy = await a.store.get<{ decided_by: string }>(
+      "SELECT decided_by FROM downline_applications WHERE id = 'autoapprove000000001'",
+    );
+    expect(decidedBy?.decided_by).toBe("auto");
+  });
+
+  test("同一來源狂送：第 7 次起 429，而且被擋下的那些沒有寫進申請表", async () => {
+    const a = await makeNode("aicubes-apply-ratelimit-");
+    nodes.push(a);
+    await bindDoorAndGoods(a);
+
+    const keys = generateDeviceKeyPair();
+    const send = (n: number) =>
+      a.app.request("/api/downline/apply", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          id: `ratelimit${String(n).padStart(15, "0")}`,
+          label: `第 ${n} 次`,
+          source: "http://flood.example",
+          publicKey: keys.publicPem,
+        }),
+      });
+
+    // 視窗內 6 次（`AICUBES_DOWNLINE_APPLY_PER_IP` 的預設）。
+    for (let i = 1; i <= 6; i += 1) {
+      expect((await send(i)).status).toBe(202);
+    }
+    const blocked = await send(7);
+    expect(blocked.status).toBe(429);
+    const error = (await blocked.json()) as { error: { code: string } };
+    expect(error.error.code).toBe("quota.exceeded");
+
+    // 被擋的那次沒有留下任何一列（限流在 applyDownline 之前）。
+    const rows = await a.store.all<{ id: string }>("SELECT id FROM downline_applications");
+    expect(rows.map((row) => row.id)).not.toContain("ratelimit0000000000007");
+    // 而且那 6 次也沒有把表灌成 6 列：同一台的歷史被保留策略壓在 3 筆＋1 筆待決定。
+    expect(rows).toHaveLength(4);
+  });
+
+  test("名冊滿了：429，而且不會先寫一筆申請列", async () => {
+    const a = await makeNode("aicubes-auto-rosterfull-");
+    nodes.push(a);
+    await bindDoorAndGoods(a);
+    await saveDownlineReview(a.deps, "auto");
+
+    // 直接把名冊塞到上限（真的發 5000 支太慢；這裡要驗的是「滿了會怎樣」）。
+    await a.store.run(
+      `INSERT INTO downlines (id, label, note, prefix, token_hash, scopes, created_at)
+       SELECT 'dl_bulk_' || n, 'bulk', '', 'dl_live_dl_bulk_' || n, printf('%064x', n), 'marketplace:read', 0
+         FROM (WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?) SELECT n FROM seq)`,
+      MAX_AUTO_DOWNLINES,
+    );
+
+    const keys = generateDeviceKeyPair();
+    const res = await a.app.request("/api/downline/apply", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        id: "rosterfull0000000001",
+        label: "第一千零一台",
+        source: "http://late.example",
+        publicKey: keys.publicPem,
+      }),
+    });
+    expect(res.status).toBe(429);
+    const error = (await res.json()) as { error: { code: string; message: string } };
+    expect(error.error.code).toBe("quota.exceeded");
+    // 訊息要指到對的人：擁有者去撤銷憑據，不是叫對方重試。
+    expect(error.error.message).toContain("撤銷");
+
+    const rows = await a.store.all<{ id: string }>(
+      "SELECT id FROM downline_applications WHERE id = 'rosterfull0000000001'",
+    );
+    expect(rows).toHaveLength(0);
+    expect((await listDownlines(a.deps.store)).length).toBe(MAX_AUTO_DOWNLINES);
   });
 });

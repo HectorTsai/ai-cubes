@@ -18,13 +18,18 @@ import { authenticateApiKey } from "./auth";
 import {
   DEFAULT_DOWNLINE_SCOPES,
   DOWNLINE_TOKEN_PREFIX,
+  MAX_APPLICATIONS_PER_SOURCE,
+  applyDownline,
   authenticateDownline,
   countActiveDownlines,
   createDownline,
   downlineScopes,
+  listDownlineApplications,
   listDownlines,
+  pruneApplicationsForSource,
   revokeDownline,
 } from "./downlines";
+import { generateDeviceKeyPair } from "./crypto";
 
 async function openTempStore(): Promise<{ store: PlatformStore; root: string; pepper: Buffer }> {
   const root = mkdtempSync(join(tmpdir(), "aicubes-downlines-"));
@@ -136,6 +141,131 @@ describe("下線名冊", () => {
         pepper,
       );
       expect(downlineScopes(row)).toEqual(["marketplace:read", "icons:read"]);
+    } finally {
+      await store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+
+/**
+ * 申請表的保留策略。
+ *
+ * 這一組釘住的是「申請端點免認證，所以列數必須有界」這件事。原本
+ * `MAX_PENDING_APPLICATIONS` 只數 `pending`，而同一台重送會把上一筆標成
+ * `superseded`（永不刪除）——所以固定 `source` 打一萬次＝ pending 永遠 1、
+ * 申請表多一萬列。加上保留策略之後，整張表是被證明的有界。
+ */
+async function seedDecidedRow(
+  store: PlatformStore,
+  input: { id: string; source: string; createdAt: number },
+): Promise<void> {
+  await store.run(
+    `INSERT INTO downline_applications (id, label, note, source, public_key, status, created_at)
+     VALUES (?, '歷史', '', ?, '-----BEGIN PUBLIC KEY-----x-----END PUBLIC KEY-----', 'superseded', ?)`,
+    input.id,
+    input.source,
+    input.createdAt,
+  );
+}
+
+describe("申請表的保留策略（免認證端點的列數上限）", () => {
+  test("同一台一直重送：pending 永遠一筆，已決定的歷史壓在 3 筆", async () => {
+    const { store, root } = await openTempStore();
+    try {
+      const { publicPem } = generateDeviceKeyPair();
+      const source = "http://localhost:7000";
+      for (let i = 0; i < 6; i += 1) {
+        await applyDownline(store, {
+          id: `apply_keep_${i}`.padEnd(24, "0"),
+          label: "一直重送的機器人",
+          source,
+          publicKey: publicPem,
+        });
+      }
+      const rows = await listDownlineApplications(store);
+      expect(rows.filter((row) => row.status === "pending")).toHaveLength(1);
+      expect(rows.filter((row) => row.status !== "pending")).toHaveLength(
+        MAX_APPLICATIONS_PER_SOURCE,
+      );
+      // 上界是「一筆 pending ＋ N 筆歷史」——不管外面打幾次。
+      expect(rows.length).toBe(MAX_APPLICATIONS_PER_SOURCE + 1);
+    } finally {
+      await store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("留最新不是留最舊（時間用欄位講清楚，不靠同毫秒的插入順序）", async () => {
+    const { store, root } = await openTempStore();
+    try {
+      const source = "http://ordered";
+      for (let i = 0; i < 5; i += 1) {
+        await seedDecidedRow(store, { id: `old_row_${i}`.padEnd(24, "0"), source, createdAt: 1000 + i });
+      }
+      const removed = await pruneApplicationsForSource(store, source, 3);
+      expect(removed).toBe(2);
+      const kept = await store.all<{ id: string }>(
+        "SELECT id FROM downline_applications WHERE source = ? ORDER BY created_at ASC",
+        source,
+      );
+      // 1000／1001 被削掉，1002／1003／1004 留著。
+      expect(kept.map((row) => row.id)).toEqual([
+        "old_row_2".padEnd(24, "0"),
+        "old_row_3".padEnd(24, "0"),
+        "old_row_4".padEnd(24, "0"),
+      ]);
+    } finally {
+      await store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("pending 一定不會被保留策略刪掉（那是有人在等按的那一筆）", async () => {
+    const { store, root } = await openTempStore();
+    try {
+      const { publicPem } = generateDeviceKeyPair();
+      const source = "http://localhost:7001";
+      await applyDownline(store, {
+        id: "apply_pending_only_01",
+        label: "還沒決定",
+        source,
+        publicKey: publicPem,
+      });
+      // 保留量削到 0：已決定的全清，但 pending 一定要留著。
+      await pruneApplicationsForSource(store, source, 0);
+      const rows = await listDownlineApplications(store);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].status).toBe("pending");
+    } finally {
+      await store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("不同來源各算各的：一台狂送不會擠掉另一台的歷史", async () => {
+    const { store, root } = await openTempStore();
+    try {
+      const { publicPem } = generateDeviceKeyPair();
+      for (let i = 0; i < 5; i += 1) {
+        await applyDownline(store, {
+          id: `a_noisy_${i}`.padEnd(24, "0"),
+          label: "吵的那台",
+          source: "http://noisy",
+          publicKey: publicPem,
+        });
+      }
+      await applyDownline(store, {
+        id: "b_quiet_0000000000000000",
+        label: "安靜的那台",
+        source: "http://quiet",
+        publicKey: publicPem,
+      });
+      const quiet = await store.all<{ id: string }>(
+        "SELECT id FROM downline_applications WHERE source = 'http://quiet'",
+      );
+      expect(quiet).toHaveLength(1);
     } finally {
       await store.close();
       rmSync(root, { recursive: true, force: true });

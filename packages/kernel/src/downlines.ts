@@ -252,11 +252,80 @@ export const MAX_PENDING_APPLICATIONS = 50;
 /**
  * 自動核准的名冊上限（單節點規格 §4〈審查方式〉）。
  *
- * 自動核准沒有「有人在看」這道閘門，所以給它一個硬上限：到了就回 429，
- * 要繼續收下線就先把審查方式切回 `manual` 或撤銷幾台。200 是「一台機器人真的
- * 會合作的數量」的粗估，不是技術限制。
+ * **這不是容量上限。** 下線拿貨是 HTTP 拉取，驗憑據靠 `prefix` 單列查
+ * （`authenticateDownline()`），拿貨那條路根本不讀名冊——名冊 200 台或
+ * 20000 台，每個請求的成本一樣。所以這個數字擋的不是頻寬或連線。
+ *
+ * 它擋的是「名冊還載得動、還有人看得懂」：`listDownlines()` 一次全撈，
+ * 名冊頁把每一列都畫出來，`auto` 那種誰來都收的站長到幾千台時，
+ * 擁有者至少還翻得動、還撤銷得掉。位元組上限與速率上限在別的地方
+ * （申請表的保留策略 `MAX_APPLICATIONS_PER_SOURCE`、申請端點的限流）。
+ *
+ * 5000 是「官網這種節點真的會收到的量」的量級，超過就回 429 請對方走人工。
  */
-export const MAX_AUTO_DOWNLINES = 200;
+export const MAX_AUTO_DOWNLINES = 5000;
+
+/**
+ * 同一個 `source` 最多留幾筆**已決定**的申請。
+ *
+ * 為什麼需要它：`downline_applications` 的總量原本沒有天花板。
+ * `MAX_PENDING_APPLICATIONS` 只數 `pending`，而同一台重送會把上一筆標成
+ * `superseded`（列永不刪除），所以不帶憑據、固定 `source` 打一萬次＝
+ * pending 永遠 1（過得了那個閘）、申請表多一萬列（每列最多約 5 KB：
+ * 公鑰 4096 ＋ note 500 ＋ source 500 ＋ label 120）。
+ *
+ * 加了這個之後，申請表是被**證明的**有界：每個 `source` 最多 1 筆 pending
+ * ＋ N 筆歷史，而 pending 本身有 50 筆上限 → 整張表最多約 50 × (N+1) 列，
+ * 不管外面打幾次。
+ *
+ * 精確的界是 **N+1 而不是 N**：prune 在「受理當下」跑，那時剛進來的那一筆還是
+ * `pending`（不在 prune 範圍），它之後才被核准——所以下線那台自己送、自己核准的
+ * 情況下，穩定狀態會看到 N+1 筆已決定（下次受理時才削回 N）。多一列不影響
+ * 「有界」這件事，但看資料庫時不要以為漏削了一筆。
+ *
+ * 3 這個數字是規格原本的意思：「被取代的也留著，管理員才看得出它送過三次」。
+ */
+export const MAX_APPLICATIONS_PER_SOURCE = 3;
+
+/**
+ * 把某個 `source` 多出來的**已決定**申請刪掉，只留最新 N 筆。
+ *
+ * `pending` 一律不動（那是等人按的那一筆，也是 `MAX_PENDING_APPLICATIONS`
+ * 在數的東西）。刪掉的只是歷史列，**不影響名冊**：誰能拿貨看的是
+ * `downlines` 那一列，申請表是日誌不是授權。
+ *
+ * 回傳實際刪掉幾筆（測試與稽核用得著）。
+ */
+export async function pruneApplicationsForSource(
+  store: PlatformStore,
+  source: string,
+  keep = MAX_APPLICATIONS_PER_SOURCE,
+): Promise<number> {
+  const before = await store.get<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM downline_applications WHERE source = ? AND status <> 'pending'",
+    source,
+  );
+  if (Number(before?.n ?? 0) <= keep) return 0;
+  await store.run(
+    `DELETE FROM downline_applications
+      WHERE source = ?
+        AND status <> 'pending'
+        AND id NOT IN (
+          SELECT id FROM downline_applications
+           WHERE source = ? AND status <> 'pending'
+           ORDER BY created_at DESC, id DESC
+           LIMIT ?
+        )`,
+    source,
+    source,
+    keep,
+  );
+  const after = await store.get<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM downline_applications WHERE source = ? AND status <> 'pending'",
+    source,
+  );
+  return Math.max(0, Number(before?.n ?? 0) - Number(after?.n ?? 0));
+}
 
 function toApplicationView(row: DownlineApplicationRow): DownlineApplicationView {
   const { sealed_secret: sealed, ...view } = row;
@@ -324,6 +393,10 @@ export async function applyDownline(
     publicKey,
     now,
   );
+  // 每一筆申請都會讓「這一台的歷史」變長，所以就在這裡削回保留量。
+  // 順序很重要：先 INSERT 再 prune，才不會把剛進來的那一筆當成多餘的刪掉
+  // （它還是 `pending`，本來就不在 prune 的範圍裡）。
+  await pruneApplicationsForSource(store, source);
   const row = await store.get<DownlineApplicationRow>(
     "SELECT * FROM downline_applications WHERE id = ?",
     id,
