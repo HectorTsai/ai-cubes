@@ -26,7 +26,7 @@ import {
   getCubeVersionByRef,
   getMasterKey,
   listDownlineApplications,
-  markBootstrapComplete,
+  markSetupCompleted,
   openStore,
   publicKeyFingerprint,
   resolvePaths,
@@ -86,7 +86,7 @@ async function makeNode(prefix: string): Promise<Node> {
     masterKeyFile: paths.masterKeyFile,
   } as AppConfig);
   const app = createApp(deps);
-  await ensureJwtKey(deps.system, masterKey, paths.jwtPublicPem);
+  await ensureJwtKey(deps.store, masterKey, paths.jwtPublicPem);
   // 插槽定義與貨架：新機開機後的真實狀態（官方插槽、官方貨）。
   seedShelf(deps, { assetsRoot: PROJECT_ROOT });
   await installShelfEntries(deps, { kinds: ["slot"] });
@@ -264,7 +264,7 @@ describe("申請 → 同意 → 憑據可用（整條路真的走 HTTP）", () =
     expect(publicKeyFingerprint(stored!.public_key)).toBe(bSide!.ownFingerprint!);
 
     // 「上線簽章金鑰」也要對得上：B 釘住的是 A 現役的那一把（Ed25519）。
-    const jwtKey = await getActiveJwtKey(a.deps.system);
+    const jwtKey = await getActiveJwtKey(a.deps.store);
     expect(bSide?.uplineFingerprint).toBeTruthy();
     expect(publicKeyFingerprint(jwtKey!.public_pem)).toBe(bSide!.uplineFingerprint!);
     // 證明它不是拿 RSA 公鑰算錯題目：簽章金鑰的指紋跟「我的公鑰」不同。
@@ -317,7 +317,7 @@ describe("申請 → 同意 → 憑據可用（整條路真的走 HTTP）", () =
       row!.id,
     );
     const jwt = await signDownlineDecision(
-      a.deps.system,
+      a.deps.store,
       a.masterKey,
       a.publicUrl,
       row!.id,
@@ -353,7 +353,7 @@ describe("申請 → 同意 → 憑據可用（整條路真的走 HTTP）", () =
     nodes.push(other);
     // 用另一台的金鑰簽一張「同意」：簽章對得上那把公鑰，但不是 A 的。
     const forged = await signDownlineDecision(
-      other.deps.system,
+      other.deps.store,
       other.masterKey,
       other.publicUrl,
       "whatever",
@@ -417,7 +417,7 @@ describe("申請 → 同意 → 憑據可用（整條路真的走 HTTP）", () =
     configureAuditSink(sink);
     try {
       const jwt = await signDownlineDecision(
-        a.deps.system,
+        a.deps.store,
         a.masterKey,
         a.publicUrl,
         applicationId,
@@ -553,7 +553,7 @@ describe("管理員在 /downline 按下同意（真的走 session 與表單）",
       email: "admin@example.com",
       displayName: "管理員",
       passwordHash: "x",
-      role: "system_admin",
+      role: "owner",
     });
     const workspace = await createWorkspace(a.store, {
       ownerEmail: admin.email,
@@ -562,7 +562,7 @@ describe("管理員在 /downline 按下同意（真的走 session 與表單）",
     const cookie = `cf_session=${
       (await createSession(a.store, { userId: admin.id, workspaceId: workspace.id }, {})).token
     }`;
-    await markBootstrapComplete(a.store);
+    await markSetupCompleted(a.store);
 
     // 一筆待決定的申請（模擬對方按了申請）。
     const { generateDeviceKeyPair } = await import("@aicubes/kernel");
@@ -586,7 +586,7 @@ describe("管理員在 /downline 按下同意（真的走 session 與表單）",
     // 申請列印出「對方送來的公鑰」指紋，同一頁也印出自己的簽章金鑰指紋：
     // 這兩組就是兩台管理員要互相用講的對一次的數字。
     expect(html).toContain(publicKeyFingerprint(keys.publicPem));
-    const ownKey = await getActiveJwtKey(a.deps.system);
+    const ownKey = await getActiveJwtKey(a.deps.store);
     expect(html).toContain(publicKeyFingerprint(ownKey!.public_pem));
 
     const approved = await a.app.request("/downline/applications/applyform0000000001/approve", {

@@ -66,11 +66,18 @@
  */
 import { Hono } from "hono";
 import {
+  MAX_AUTO_DOWNLINES,
+  UPLINE_SLOTS,
   applicationState,
   applyDownline,
+  countActiveDownlines,
+  decideDownlineApplication,
   getActiveJwtKey,
   getBinding,
   getDownlineApplication,
+  listDownlines,
+  resolveSlotDetail,
+  sealToPublicKey,
   writeAudit,
 } from "@aicubes/kernel";
 import {
@@ -81,7 +88,12 @@ import type { MarketplaceCubeEntry } from "@aicubes/shared";
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { entryVersions, loadOutboundMarketplace, MARKETPLACE_SLOT } from "../services/marketplace";
-import { currentDownstream, downstreamReady, loadDownstreamState } from "../services/downstream";
+import {
+  currentDownlineReview,
+  currentDownstream,
+  downstreamReady,
+  loadDownstreamState,
+} from "../services/downstream";
 import { currentPlatformSettings } from "../services/platform-settings";
 import { openDownstream } from "../services/downstream";
 
@@ -155,13 +167,28 @@ export function marketplaceEndpointRoutes(deps: Deps) {
    * 這條**必須免認證**：還沒拿到憑據的人就是要先看這個才知道要去申請。
    * 內容只有「這是什麼、開不開放、端點在哪」——沒有任何貨，也沒有名冊。
    */
+/**
+ * 這台現在真的拿得出哪幾顆核心插槽（給下線的 `upline.provides`）。
+ *
+ * 只列**本機解析得到**的那三顆：上線繼承不疊加（B 拿到的是「可安裝」，不是
+ * 「可再授權」）。沒綁的那顆就不廣告 —— 對外說的必須等於真的給得出來的。
+ */
+async function providedSlots(deps: Deps): Promise<string[]> {
+  const out: string[] = [];
+  for (const slot of UPLINE_SLOTS) {
+    const detail = await resolveSlotDetail(deps.store, slot);
+    if (detail.installation) out.push(slot);
+  }
+  return out;
+}
+
   router.get("/.well-known/aicubes", async (c) => {
     const downstream = await loadDownstreamState(deps);
     const outbound = await getBinding(deps.store, MARKETPLACE_SLOT);
     // 簽章公鑰：申請的對方要拿它驗「同意／拒絕」那張 JWT。公開資料，不是秘密
     // （私鑰在系統庫、加密存放）。輪替金鑰之後舊公鑰就不在清單上 —— 對方會改用
     // 「自己來查狀態」那條路，或重新申請一次把新公鑰釘住。
-    const jwtKey = await getActiveJwtKey(deps.system);
+    const jwtKey = await getActiveJwtKey(deps.store);
     // 申請端點只在「有門又有貨」時才廣告 —— 對外說的必須等於真的做得到的。
     const applyOpen = await applicationsOpen(deps);
     return c.json(
@@ -177,10 +204,15 @@ export function marketplaceEndpointRoutes(deps: Deps) {
           applyOpen,
           ...(applyOpen ? { apply: DOWNLINE_APPLY_ENDPOINT } : {}),
           status: DOWNLINE_STATUS_ENDPOINT,
+          // 審查方式：`auto` 的對方不必等輪詢，受理那一次回應就是結論（規格 §4）。
+          review: await currentDownlineReview(deps),
         },
         ...(jwtKey
           ? { signingKey: { alg: jwtKey.alg, kid: jwtKey.kid, pem: jwtKey.public_pem } }
           : {}),
+        // 這台能提供哪幾顆核心插槽給下線（`ai`／`agent`／`systemone`）。
+        // 下線靠它把「本機沒綁」的插槽解析成 `source: "upline"`（單節點規格 §3.3）。
+        upline: { provides: await providedSlots(deps) },
         marketplace: {
           open: Boolean(outbound?.installation_id),
           endpoint: MARKETPLACE_ENDPOINT,
@@ -233,6 +265,50 @@ export function marketplaceEndpointRoutes(deps: Deps) {
       publicKey: String(body.publicKey ?? ""),
     });
     const settings = currentPlatformSettings();
+    // 自動審查（規格 §4〈審查方式〉）：受理後**當場**同意，同一次回應就給密文，
+    // 不新增端點、也不讓對方多等一輪輪詢。名冊上限到了就 429（不靜默改回人工）。
+    const review = await currentDownlineReview(deps);
+    if (review === "auto") {
+      const active = countActiveDownlines(await listDownlines(deps.store));
+      if (active >= MAX_AUTO_DOWNLINES) {
+        throw Errors.quota(
+          `自動核准的名冊已滿（${MAX_AUTO_DOWNLINES} 台）：請把審查方式切回人工，或撤銷幾台下線`,
+        );
+      }
+      let sealed = "";
+      const decided = await decideDownlineApplication(deps.store, application.id, "approved", "auto", {
+        pepper: deps.config.apiKeyPepper,
+        // 封存用的公鑰是申請時收到的那一把；這裡解不開、也不需要解開。
+        seal: (plain) => {
+          sealed = sealToPublicKey(String(body.publicKey ?? ""), plain);
+          return sealed;
+        },
+      });
+      if (decided) {
+        await writeAudit(deps.store, {
+          actorType: "system",
+          action: "downstream.auto_approve",
+          resource: application.id,
+          result: "ok",
+          detail: {
+            status: "approved",
+            path: c.req.path,
+            ip: c.req.header("x-forwarded-for") ?? c.req.header("x-real-ip") ?? undefined,
+          },
+        });
+        return c.json(
+          {
+            applicationId: application.id,
+            status: "approved",
+            sealed,
+            upline: { name: settings.siteName, url: deps.config.publicUrl },
+            statusUrl: DOWNLINE_STATUS_ENDPOINT,
+          },
+          200,
+          { "cache-control": "no-store" },
+        );
+      }
+    }
     // 誰來申請：對方還沒有身分，所以記申請編號與它自報的網址（`source`）。
     await writeAudit(deps.store, {
       actorType: "guest",

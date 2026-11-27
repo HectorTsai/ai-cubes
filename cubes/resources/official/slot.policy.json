@@ -10,8 +10,7 @@
     "hint": "每次執行前的輸入檢查：大小、注入樣式、個資。",
     "cubeType": "policy-cube",
     "core": true,
-    "inheritable": true,
-    "place": "badgeRight",
+    "place": "footLeft",
     "capabilities": [
       {
         "capability": "policy.hook",

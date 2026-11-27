@@ -3,66 +3,47 @@ import { getCookie } from "hono/cookie";
 import {
   deleteSession,
   getSessionUser,
-  isBootstrapComplete,
+  isSetupCompleted,
   writeAudit,
 } from "@aicubes/kernel";
-import { loginSchema, registerSchema } from "@aicubes/shared";
+import { loginSchema } from "@aicubes/shared";
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { clearSessionCookie, setSessionCookie, SESSION_COOKIE } from "../middleware/session";
 import { loadPlatformSettings } from "../services/platform-settings";
-import {
-  authIssueToken,
-  authRegister,
-  loadAuthCube,
-  platformLogin,
-  registerWorkspace,
-} from "../services/platform-auth";
-import { docsPage, landingPage, loginPage, registerPage } from "../views/public";
+import { platformLogin } from "../services/platform-auth";
+import { docsPage, landingPage, loginPage } from "../views/public";
 
 /**
- * 登入後去哪裡：**所有人都是總覽**（`docs/規格草案-工作區資料庫.md` §6）。
- *
- * 以前系統管理員去 `/overview`、開發者去 `/app`（開發者總覽）；兩頁在 v1.47 併成
- * 同一頁，由 `/overview` 依角色分流。
+ * 登入後去哪裡：**總覽**。單節點只有擁有者，沒有「開發者總覽」那一頁。
  */
 function homeFor(): string {
   return "/overview";
 }
 
-/** 主網站：`/` `/docs` `/login` `/register` `/logout`。 */
+/** 主網站：`/` `/docs` `/login` `/logout`（沒有公開註冊：單節點只有擁有者）。 */
 export function websiteRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
   router.get("/", async (c) => {
-    if (!(await isBootstrapComplete(deps.system))) return c.redirect("/setup");
+    if (!(await isSetupCompleted(deps.store))) return c.redirect("/setup");
     return c.html(landingPage());
   });
 
   router.get("/docs", (c) => c.html(docsPage(c.get("user"))));
 
   router.get("/login", async (c) => {
-    if (!(await isBootstrapComplete(deps.system))) return c.redirect("/setup");
+    if (!(await isSetupCompleted(deps.store))) return c.redirect("/setup");
     const user = c.get("user");
     if (user) return c.redirect(homeFor());
-    // auth 插槽還沒就緒 → 本機管理員登入（`platformLogin()` 的 local 分支）。
-    // 不再像以前那樣直接 redirect 到 /overview：那等於「任何人打 /login 都登入成功」。
-    if (!(await loadAuthCube(deps))) {
-      return c.html(loginPage(undefined, { allowRegister: false, localAuth: true }));
-    }
-    const settings = await loadPlatformSettings(deps.system);
-    return c.html(loginPage(undefined, { allowRegister: settings.registration }));
+    // 登入只有一條路：擁有者的本機密碼（`platformLogin()`）。
+    return c.html(loginPage(undefined, { allowRegister: false, localAuth: true }));
   });
 
   router.post("/login", async (c) => {
-    if (!(await isBootstrapComplete(deps.system))) return c.redirect("/setup");
-    const localAuth = !(await loadAuthCube(deps));
-    const retry = async (message: string, status: 400 | 401) => {
-      const allowRegister = localAuth
-        ? false
-        : (await loadPlatformSettings(deps.system)).registration;
-      return c.html(loginPage(message, { allowRegister, localAuth }), status);
-    };
+    if (!(await isSetupCompleted(deps.store))) return c.redirect("/setup");
+    const retry = async (message: string, status: 400 | 401) =>
+      c.html(loginPage(message, { allowRegister: false, localAuth: true }), status);
     const body = await c.req.parseBody();
     const parsed = loginSchema.safeParse({
       email: String(body.email ?? ""),
@@ -70,7 +51,7 @@ export function websiteRoutes(deps: Deps) {
     });
     if (!parsed.success) return retry("請輸入有效的 Email 與密碼", 400);
     try {
-      const { user, session, mode } = await platformLogin(deps, {
+      const { user, session } = await platformLogin(deps, {
         email: parsed.data.email,
         password: parsed.data.password,
         ip: c.req.header("x-forwarded-for") ?? null,
@@ -80,7 +61,7 @@ export function websiteRoutes(deps: Deps) {
       await writeAudit(deps.store, {
         actorType: "user",
         actorId: user.id,
-        action: mode === "local" ? "auth.login.local" : "auth.login",
+        action: "auth.login",
         result: "ok",
       });
       return c.redirect(homeFor());
@@ -91,80 +72,10 @@ export function websiteRoutes(deps: Deps) {
     }
   });
 
-  router.get("/register", async (c) => {
-    if (!(await isBootstrapComplete(deps.system))) return c.redirect("/setup");
-    if (!(await loadAuthCube(deps))) {
-      return errorPage(403, "尚未綁定 auth 插槽，目前不開放註冊。請先由系統管理員綁定 auth。");
-    }
-    const user = c.get("user");
-    if (user) return c.redirect(homeFor());
-    const settings = await loadPlatformSettings(deps.system);
-    // 關掉註冊不是 404：這是管理員的選擇，直接說明白，不讓人以為網址打錯。
-    if (!settings.registration) {
-      return c.html(loginPage("這個站台目前不開放註冊，請聯絡管理員。"), 403);
-    }
-    return c.html(registerPage(undefined, { passwordMinLength: settings.passwordMinLength }));
-  });
-
-  router.post("/register", async (c) => {
-    if (!(await isBootstrapComplete(deps.system))) return c.redirect("/setup");
-    if (!(await loadAuthCube(deps))) {
-      return errorPage(403, "尚未綁定 auth 插槽，目前不開放註冊。請先由系統管理員綁定 auth。");
-    }
-    const settings = await loadPlatformSettings(deps.system);
-    if (!settings.registration) {
-      return c.html(loginPage("這個站台目前不開放註冊，請聯絡管理員。"), 403);
-    }
-    const body = await c.req.parseBody();
-    const parsed = registerSchema.safeParse({
-      displayName: String(body.displayName ?? ""),
-      email: String(body.email ?? ""),
-      password: String(body.password ?? ""),
-    });
-    const passwordPolicyOptions = { passwordMinLength: settings.passwordMinLength };
-    if (!parsed.success) {
-      return c.html(registerPage(parsed.error.issues[0]?.message ?? "輸入資料不正確", passwordPolicyOptions), 400);
-    }
-    // `registerSchema` 的下限是 8；管理員可以把政策調更高（只會更嚴，不會更鬆）。
-    if (parsed.data.password.length < settings.passwordMinLength) {
-      return c.html(
-        registerPage(`密碼至少需要 ${settings.passwordMinLength} 碼`, passwordPolicyOptions),
-        400,
-      );
-    }
-    try {
-      const user = await authRegister(deps, { ...parsed.data, role: "developer" });
-      const workspace = await registerWorkspace(deps, {
-        email: parsed.data.email,
-        displayName: parsed.data.displayName,
-      });
-      const session = await authIssueToken(deps, {
-        userId: user.id,
-        ip: c.req.header("x-forwarded-for") ?? null,
-        userAgent: c.req.header("user-agent") ?? null,
-      });
-      setSessionCookie(c, session.token, session.expiresAt, deps.config.publicUrl);
-      await writeAudit(deps.store, {
-        actorType: "user",
-        actorId: user.id,
-        workspaceId: workspace.id,
-        action: "auth.register",
-        result: "ok",
-      });
-      return c.redirect(homeFor());
-    } catch (error) {
-      const message = (error as Error).message;
-      return c.html(registerPage(message.includes("email") ? "此 Email 已註冊" : message, passwordPolicyOptions), 400);
-    }
-  });
-
   router.post("/logout", async (c) => {
     const token = getCookie(c, SESSION_COOKIE);
     if (token) {
-      const user = await getSessionUser(deps.system, {
-        auth: () => deps.workspaces.systemWorkspaceStore(),
-        workspace: (id) => deps.workspaces.forWorkspace(id),
-      }, token);
+      const user = await getSessionUser(deps.store, token);
       await deleteSession(deps.store, token);
       if (user) {
         await writeAudit(deps.store, {

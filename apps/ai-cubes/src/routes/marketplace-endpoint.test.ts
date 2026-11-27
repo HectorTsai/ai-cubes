@@ -84,7 +84,7 @@ beforeAll(async () => {
     masterKeyFile: paths.masterKeyFile,
   } as AppConfig);
   // 簽章金鑰：申請結論的 JWT 用它簽，對方從 `/.well-known/aicubes` 取得公鑰。
-  await ensureJwtKey(deps.system, masterKey, paths.jwtPublicPem);
+  await ensureJwtKey(deps.store, masterKey, paths.jwtPublicPem);
   app = createApp(deps);
 
   // 貨架（種子）＋ 插槽定義：這是新機開機後的真實狀態。

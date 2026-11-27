@@ -33,11 +33,29 @@ export async function setSetting(
   );
 }
 
-export async function isBootstrapComplete(store: PlatformStore): Promise<boolean> {
-  return (await getSetting<boolean>(store, "bootstrap.completed", false)) === true;
+/**
+ * setup 做完了沒有（`docs/規格草案-系統資料庫.md` §2.1）。
+ *
+ * 記在 `meta` 而不是「`users` 有沒有列」：擁有者第 2 步就建立了，用它當判定會把
+ * 人卡在第 2 步與第 4 步之間。
+ */
+export async function isSetupCompleted(store: PlatformStore): Promise<boolean> {
+  try {
+    const row = await store.get<{ value: string }>(
+      "SELECT `value` FROM meta WHERE `key` = 'setup_completed'",
+    );
+    return row?.value === "1";
+  } catch {
+    return false;
+  }
 }
 
-export async function markBootstrapComplete(store: PlatformStore): Promise<void> {
-  await setSetting(store, "bootstrap.completed", true);
-  await setSetting(store, "bootstrap.completed_at", new Date().toISOString());
+export async function markSetupCompleted(store: PlatformStore): Promise<void> {
+  await store.run("DELETE FROM meta WHERE `key` = 'setup_completed'");
+  await store.run("INSERT INTO meta (`key`, `value`) VALUES ('setup_completed', '1')");
+  await store.run("DELETE FROM meta WHERE `key` = 'setup_completed_at'");
+  await store.run(
+    "INSERT INTO meta (`key`, `value`) VALUES ('setup_completed_at', ?)",
+    String(Date.now()),
+  );
 }

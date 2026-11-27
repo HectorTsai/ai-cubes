@@ -20,9 +20,10 @@
  * 一份空的清單，由那顆 Cube 把錯誤帶上來。平台沒有東西可以「認證」，硬要存一個
  * `upline.certified_at` 只會變成第二份真相。
  */
-import { getInstallationSecret, resolveSlotDetail } from "@aicubes/kernel";
+import { UPLINE_SLOTS, getInstallationSecret, resolveSlotDetail } from "@aicubes/kernel";
 import type { PlatformStore } from "@aicubes/kernel";
 import type { Deps } from "../config";
+import { loadSlotCube } from "./slot-cube";
 
 /** 插槽 key。與 `cubes/resources/official/slot.upline.json` 的 `key` 必須一致。 */
 export const UPLINE_SLOT = "upline";
@@ -60,6 +61,13 @@ export interface UplineState {
   application: UplineApplicationSummary | null;
   /** 這個安裝有沒有 `UPLINE_TOKEN`（申請核准後由平台寫入，也可以是使用者自己貼的）。 */
   hasToken: boolean;
+  /**
+   * 上線宣告它提供哪幾顆核心插槽（`/.well-known/aicubes` 的 `upline.provides`）。
+   *
+   * 只有 `ai`／`agent`／`systemone` 會走上線（`UPLINE_SLOTS`）：本機沒綁的那幾顆
+   * 就靠這一份清單解析成 `source: "upline"`（單節點規格 v0.16）。
+   */
+  provides: string[];
 }
 
 const EMPTY: UplineState = {
@@ -70,6 +78,7 @@ const EMPTY: UplineState = {
   canApply: false,
   application: null,
   hasToken: false,
+  provides: [],
 };
 
 let cached: UplineState = { ...EMPTY };
@@ -143,14 +152,13 @@ async function readApplication(store: PlatformStore): Promise<UplineApplicationS
 /**
  * 從插槽綁定讀出上線狀態（開機與 `/marketplace` 各呼叫一次）。
  *
- * 走 `resolveSlotDetail()` 而不是直接看 `bindings`：解析包含「繼承平台預設」與
- * 「`none` 擋掉繼承」兩種情況，自己再寫一套判斷遲早會跟綁定頁不一致。
+ * 走 `resolveSlotDetail()` 而不是直接看 `bindings`：解析包含「明確留白（`none`）」
+ * 與「上線繼承」兩種情況，自己再寫一套判斷遲早會跟綁定頁不一致。
  */
 export async function loadUplineState(deps: Deps): Promise<UplineState> {
   const detail = await resolveSlotDetail(
     deps.store,
     UPLINE_SLOT,
-    await deps.workspaces.resolver(),
   );
   const installation = detail.installation;
   cached = installation
@@ -166,9 +174,32 @@ export async function loadUplineState(deps: Deps): Promise<UplineState> {
         hasToken: Boolean(
           await getInstallationSecret(deps.store, installation.id, UPLINE_TOKEN_KEY),
         ),
+        provides: await readUplineProvides(deps),
       }
     : { ...EMPTY };
   return cached;
+}
+
+/**
+ * 問那顆上線 Cube「你能給我哪幾顆核心插槽」。
+ *
+ * 走 `describe()`（那顆 Cube 的自我介紹，HTTP 上線會去讀上線的
+ * `/.well-known/aicubes`）；問不到、格式不對、或那顆 Cube 壞了一律回空陣列
+ * —— 上線斷線是降級，不是讓整個平台起不來（規格 §5.5）。
+ */
+async function readUplineProvides(deps: Deps): Promise<string[]> {
+  try {
+    const handle = await loadSlotCube(deps, UPLINE_SLOT);
+    const instance = handle?.instance as
+      | { describe?: () => Promise<Record<string, unknown>> }
+      | undefined;
+    const info = await instance?.describe?.();
+    const upline = info && typeof info === "object" ? (info.upline as { provides?: unknown }) : null;
+    const list = Array.isArray(upline?.provides) ? upline.provides.map(String) : [];
+    return list.filter((slot) => UPLINE_SLOTS.includes(slot));
+  } catch {
+    return [];
+  }
 }
 
 /** 測試用：直接換掉快取（`loadUplineState()` 之外唯一會寫 `cached` 的地方）。 */

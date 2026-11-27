@@ -1,27 +1,138 @@
 import { esc, themeHead, themeToggle } from "./layout";
-import type { BuiltinDbCube } from "../services/builtin-db-cubes";
 
 /**
- * setup：**一頁三次到位** —— 站台、管理員、資料庫。
+ * setup 精靈：**0 → 1 → 2 → 3 → 4**（`docs/規格草案-系統資料庫.md` §6）。
  *
- * 舊版分兩段（先建管理員、之後才綁資料庫），中間那個「管理員存在但沒有庫」的
- * 狀態要靠 `pending_admin` 之類的東西撐著。現在既然沒有資料要保
- * （`docs/規格草案-工作區資料庫.md` §5），就一次寫完：任一步失敗就回頭重來。
+ * - 0 初始化：建庫（21 表）＋種貨架＋裝插槽定義＋官方 Skill／Assistant（畫面跑動畫）
+ * - 1 歡迎＋端點名稱
+ * - 2 擁有者（email ＋ 密碼；重跑＝更新）
+ * - 3 去申請上線（可略過，之後到 `/bindings/upline` 重送）
+ * - 4 完成：告知接下來要綁六顆，按完成即自動登入 `/`
+ *
+ * 只種不綁：六顆核心一律由擁有者自己在 `/overview` 綁（唯一例外是 `upline`，
+ * 第 3 步的「申請」本身就是那個動作）。
  */
-export function setupPage(
-  cubes: BuiltinDbCube[],
-  options: { error?: string; values?: Record<string, string> } = {},
-): string {
-  const values = options.values ?? {};
-  const selected = values.dbCube || cubes[0]?.cubeId || "";
-  const fieldInput = (cube: BuiltinDbCube, key: string, label: string, kind: string, value: string) =>
-    `<label class="form-control">
-       <span class="label-text mb-1">${esc(label)}</span>
-       <input class="input input-bordered" name="config.${esc(key)}" value="${esc(value)}"${
-         kind === "password" ? ' type="password"' : ""
-       } />
-     </label>`;
+export interface SetupViewState {
+  step: number;
+  siteName: string;
+  ownerEmail: string;
+  baseUrl: string;
+  /** 第 3 步上一次申請的結果（`pending`／`approved`／錯誤訊息）。 */
+  notice?: string;
+}
 
+const STEPS = ["初始化", "歡迎", "擁有者", "上線", "完成"] as const;
+
+function stepper(step: number): string {
+  return `<ol class="steps steps-horizontal w-full text-xs">
+    ${STEPS.map(
+      (label, index) => `<li class="step ${index <= step ? "step-primary" : ""}">${esc(label)}</li>`,
+    ).join("")}
+  </ol>`;
+}
+
+function field(
+  label: string,
+  input: string,
+  hint = "",
+): string {
+  return `<label class="form-control">
+      <span class="label-text mb-1">${esc(label)}</span>
+      ${input}
+      ${hint ? `<span class="mt-1 text-xs text-base-content/50">${esc(hint)}</span>` : ""}
+    </label>`;
+}
+
+function stepBody(state: SetupViewState): string {
+  switch (state.step) {
+    case 0:
+      return `<div class="flex flex-col items-center gap-4 py-6">
+        <svg class="h-16 w-16 animate-spin text-primary" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.2" stroke-width="3"></circle>
+          <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round"></path>
+        </svg>
+        <p class="text-sm text-base-content/70">正在建立資料庫、貨架與基本插槽……</p>
+        <form method="post" action="/setup/init" id="setup-init" class="w-full max-w-xs">
+          <button class="btn btn-primary w-full" type="submit">開始初始化</button>
+        </form>
+        <script>
+          setTimeout(function () { document.getElementById("setup-init").requestSubmit(); }, 1200);
+        </script>
+      </div>`;
+    case 1:
+      return `<form method="post" action="/setup/step/1" class="grid gap-4">
+        <p class="text-sm text-base-content/70">
+          歡迎。這台機器人只屬於你：一個擁有者、一個資料庫、沒有其他租戶。
+          先幫它取個名字。
+        </p>
+        ${field(
+          "端點名稱",
+          `<input class="input input-bordered" name="siteName" required maxlength="60"
+                  value="${esc(state.siteName)}" autofocus />`,
+          "顯示在頁首與瀏覽器標題",
+        )}
+        <button class="btn btn-primary" type="submit">下一步：擁有者</button>
+      </form>`;
+    case 2:
+      return `<form method="post" action="/setup/step/2" class="grid gap-4">
+        <p class="text-sm text-base-content/70">
+          擁有者就是部署這台機器人的人。之後所有登入都用這組帳密（argon2id）；
+          重跑這一步等於更新。
+        </p>
+        ${field(
+          "名稱",
+          `<input class="input input-bordered" name="displayName" required maxlength="40" autocomplete="name" />`,
+        )}
+        ${field(
+          "Email",
+          `<input class="input input-bordered" type="email" name="email" required
+                  autocomplete="email" value="${esc(state.ownerEmail)}" />`,
+        )}
+        ${field(
+          "密碼",
+          `<input class="input input-bordered" type="password" name="password" required minlength="8"
+                  autocomplete="new-password" />`,
+          "至少 8 個字元",
+        )}
+        <button class="btn btn-primary" type="submit">下一步：上線</button>
+      </form>`;
+    case 3:
+      return `<form method="post" action="/setup/step/3" class="grid gap-4">
+        <p class="text-sm text-base-content/70">
+          這台機器人要向哪一台拿元件？填上線的網址就好，申請會在同一顆上線 Cube 上送出。
+          沒有上線也可以：按「略過」直接用貨架上的官方基本貨，之後到
+          <span class="font-mono">/bindings/upline</span> 再送。
+        </p>
+        ${state.notice ? `<div class="alert alert-info"><span>${esc(state.notice)}</span></div>` : ""}
+        ${field(
+          "上線網址（根目錄）",
+          `<input class="input input-bordered" type="url" name="baseUrl"
+                  value="${esc(state.baseUrl)}" placeholder="https://www.aicubes.net" />`,
+          "例如 https://www.aicubes.net（不要填 /api/marketplace）",
+        )}
+        <div class="flex gap-2">
+          <button class="btn btn-primary" type="submit">送出申請</button>
+          <button class="btn btn-ghost" type="submit" name="skip" value="1" formnovalidate>略過</button>
+        </div>
+      </form>`;
+    default:
+      return `<form method="post" action="/setup/complete" class="grid gap-4">
+        <div class="alert alert-info">
+          <span>
+            接下來到總覽把六顆核心綁一綁就可以開始用：頭 <b>ai</b>、身體 <b>agent</b>、
+            左手 <b>embedding</b>、右手 <b>systemone</b>、左腳 <b>policy</b>、右腳 <b>schedule</b>。
+            沒綁的插槽會是灰的，少了它平台就不會執行。
+          </span>
+        </div>
+        <p class="text-sm text-base-content/70">
+          按下面的按鈕即完成 setup 並自動登入。
+        </p>
+        <button class="btn btn-primary" type="submit">完成，進入總覽</button>
+      </form>`;
+  }
+}
+
+export function setupPage(state: SetupViewState, error?: string): string {
   return `<!doctype html>
 <html lang="zh-Hant">
 <head>
@@ -47,102 +158,12 @@ export function setupPage(
 
     <div class="card border border-base-300 bg-base-100 shadow-sm">
       <div class="card-body gap-5">
+        ${stepper(state.step)}
         <div>
-          <h1 class="text-2xl font-semibold">建立平台</h1>
-          <p class="mt-2 text-sm text-base-content/70">
-            一頁填完就好：站台名稱、系統管理員、資料庫。系統管理員的工作區就是平台本身，
-            它的資料庫由你指定（平台不再提供內建 sqlite）。
-          </p>
+          <h1 class="text-2xl font-semibold">${esc(STEPS[state.step] ?? STEPS[0])}</h1>
         </div>
-
-        ${options.error ? `<div class="alert alert-error"><span>${esc(options.error)}</span></div>` : ""}
-
-        <form method="post" action="/setup" class="grid gap-5">
-          <fieldset class="grid gap-3">
-            <legend class="mb-1 text-sm font-semibold">站台</legend>
-            <label class="form-control">
-              <span class="label-text mb-1">站台名稱</span>
-              <input class="input input-bordered" name="siteName" required maxlength="60"
-                     value="${esc(values.siteName ?? "Ai-Cubes")}" />
-            </label>
-          </fieldset>
-
-          <fieldset class="grid gap-3">
-            <legend class="mb-1 text-sm font-semibold">系統管理員</legend>
-            <label class="form-control">
-              <span class="label-text mb-1">名稱</span>
-              <input class="input input-bordered" name="displayName" required maxlength="40"
-                     autocomplete="name" value="${esc(values.displayName ?? "")}" />
-            </label>
-            <label class="form-control">
-              <span class="label-text mb-1">Email</span>
-              <input class="input input-bordered" type="email" name="email" required
-                     autocomplete="email" value="${esc(values.email ?? "")}" />
-            </label>
-            <label class="form-control">
-              <span class="label-text mb-1">密碼</span>
-              <input class="input input-bordered" type="password" name="password" required minlength="8"
-                     autocomplete="new-password" />
-              <span class="mt-1 text-xs text-base-content/50">至少 8 個字元（argon2id）</span>
-            </label>
-          </fieldset>
-
-          <fieldset class="grid gap-3">
-            <legend class="mb-1 text-sm font-semibold">資料庫</legend>
-            <p class="text-xs text-base-content/60">
-              這是你自己的資料庫：帳號、綁定、資源庫、Skill、Assistant 全部存在那裡。
-              平台只保存連線設定與密碼（加密存在系統資料庫），不會留一份資料副本。
-            </p>
-            ${
-              cubes.length === 0
-                ? `<div class="alert alert-warning"><span>找不到任何內建的 db-cube（cubes/official/*），無法建立平台。</span></div>`
-                : ""
-            }
-            ${cubes
-              .map(
-                (cube) => `<div class="rounded-lg border border-base-300 p-3">
-                  <label class="flex items-start gap-2">
-                    <input class="radio radio-sm mt-1" type="radio" name="dbCube" value="${esc(cube.cubeId)}"
-                           ${cube.cubeId === selected ? "checked" : ""} />
-                    <span>
-                      <span class="font-mono text-sm">${esc(cube.cubeId)}</span>
-                      <span class="ml-1 text-sm text-base-content/70">${esc(cube.name)}</span>
-                      <span class="block text-xs text-base-content/50">${esc(cube.description).slice(0, 160)}</span>
-                    </span>
-                  </label>
-                  <div class="mt-3 grid gap-2">
-                    ${cube.fields
-                      .map((field) =>
-                        fieldInput(
-                          cube,
-                          field.key,
-                          field.label || field.key,
-                          field.kind,
-                          String(values[`config.${field.key}`] ?? field.default ?? ""),
-                        ),
-                      )
-                      .join("\n")}
-                    ${cube.secrets
-                      .map(
-                        (secret) => `<label class="form-control">
-                          <span class="label-text mb-1">${esc(secret.key)}${
-                            secret.required ? "" : "（選填）"
-                          }</span>
-                          <input class="input input-bordered" type="password" name="secret.${esc(secret.key)}"
-                                 autocomplete="new-password"
-                                 value="${esc(values[`secret.${secret.key}`] ?? "")}" />
-                          <span class="mt-1 text-xs text-base-content/50">加密存在系統資料庫（workspaces.db），不會寫進 log</span>
-                        </label>`,
-                      )
-                      .join("\n")}
-                  </div>
-                </div>`,
-              )
-              .join("\n")}
-          </fieldset>
-
-          <button class="btn btn-primary" type="submit">建立平台</button>
-        </form>
+        ${error ? `<div class="alert alert-error"><span>${esc(error)}</span></div>` : ""}
+        ${stepBody(state)}
       </div>
     </div>
 

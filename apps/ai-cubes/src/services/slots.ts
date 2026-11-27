@@ -11,13 +11,11 @@
  * Cube 一樣是**有版本、可更新**的資源（規劃書 §4.1）。
  *
  * 兩件事仍然寫在程式碼裡，因為它們是介面而不是資料：
- * - **機器人的部位與捷徑**（`ROBOT_LINKS`、`SlotPlace`）：那是畫面的骨架，
- *   插槽只是「掛上去」。插槽的 `place` 說它掛在哪個部位。
- * - **Skill／Assistant 管理頁不是插槽**：那是平台自己的功能，只是機器人的
- *   左右手剛好拿來當入口；這兩頁也因此不放進左側主選單。
+ * - **機器人的部位**（`SlotPlace`）：那是畫面的骨架，插槽只是「掛上去」。
+ *   插槽的 `place` 說它掛在哪個部位；六個部位＝六顆核心插槽。
+ * - **Skill／Assistant 管理頁不是插槽**：那是平台自己的功能，直接進左側選單。
  *
- * 骨架頁（`/skeleton`）**不畫左右手**：那一頁只處理插槽定義，手不是插槽、
- * 沒有定義可以更新，也就不該有入口。
+ * 骨架頁（`/skeleton`）畫的是「還沒有定義的機器人」：手腳在那裡是純裝飾。
  */
 
 import { getSlot, listSlots, type PlatformStore } from "@aicubes/kernel";
@@ -27,43 +25,6 @@ import type { SlotDefinition, SlotPlace } from "@aicubes/shared";
 export type SlotDef = SlotDefinition;
 
 export type { SlotPlace };
-
-/**
- * 機器人上的**捷徑**（不是插槽）。
- *
- * 左手與右手不綁任何 Cube：點下去就是進 Skill／Assistant 管理頁。這兩件事平台
- * 自己做得很好，沒有理由包成一個插槽再綁回來。所以它們沒有版本、沒有設定、沒有
- * 狀態，只是一個入口。
- *
- * 左右手原本是 Skill／Cube 兩個入口；Cube 資源庫在左側主選單就排在「平台綁定」
- * 正下方，再擺一隻手過去是重複，所以右手改成 Assistant —— 那一頁不在主選單裡，
- * 平台綁定是它唯一的入口。
- */
-export interface RobotLinkDef {
-  key: string;
-  label: string;
-  place: "handLeft" | "handRight";
-  href: string;
-  /** 一句話說明這個入口通往哪裡。 */
-  hint: string;
-}
-
-export const ROBOT_LINKS: readonly RobotLinkDef[] = [
-  {
-    key: "skills",
-    label: "Skill",
-    place: "handLeft",
-    href: "/skills",
-    hint: "共用技能庫：新增、編輯、啟用停用。",
-  },
-  {
-    key: "assistants",
-    label: "Assistants",
-    place: "handRight",
-    href: "/assistants",
-    hint: "頁面助手：每個頁面對應哪個助手、新增與啟停。",
-  },
-];
 
 /** 已安裝的插槽定義，順序就是 `sortOrder`、再按 key。 */
 export async function listSlotDefs(store: PlatformStore): Promise<SlotDefinition[]> {
@@ -77,11 +38,6 @@ export async function slotDef(
 ): Promise<SlotDefinition | null> {
   const slot = await getSlot(store, key);
   return slot?.definition ?? null;
-}
-
-/** 捷徑定義（`key` 例如 `skills`）；不存在回 `null`。 */
-export function linkDef(key: string): RobotLinkDef | null {
-  return ROBOT_LINKS.find((link) => link.key === key) ?? null;
 }
 
 /**

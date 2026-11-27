@@ -215,39 +215,11 @@ export const runRequestSchema = z
 
 export type RunRequest = z.infer<typeof runRequestSchema>;
 
-export const workspaceBindingSchema = z
-  .object({
-    slot: slotSchema,
-    versionId: z.string().min(1).max(80).optional(),
-    bindingMode: z.enum(["bound", "inherit", "none"]).default("bound"),
-    config: z.string().max(4000).optional().default("{}"),
-  })
-  .strict()
-  .superRefine((value, ctx) => {
-    if (value.bindingMode === "bound" && !value.versionId) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["versionId"],
-        message: "bindingMode = bound 時必須指定 versionId",
-      });
-    }
-    if (value.bindingMode !== "bound" && value.versionId) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["versionId"],
-        message: "只有 bindingMode = bound 才能指定 versionId",
-      });
-    }
-    // 「這個插槽能不能繼承」由插槽定義（`slots.inheritable`）決定，需要
-    // 查資料庫，所以在 kernel `setBinding()` 擋 —— schema 這裡不重複一份清單。
-  });
-
 export const platformBindingSchema = z
   .object({
     slot: slotSchema,
     versionId: z.string().min(1).max(80).optional(),
-    bindingMode: z.enum(["bound", "inherit", "none"]).default("bound"),
-    developerAccess: z.enum(["off", "fallback", "only"]).default("off"),
+    bindingMode: z.enum(["bound", "none"]).default("bound"),
     config: z.string().max(4000).optional().default("{}"),
   })
   .strict()
@@ -259,8 +231,6 @@ export const platformBindingSchema = z
         message: "bindingMode = bound 時必須指定 versionId",
       });
     }
-    // developerAccess 的合法性（只有系統工作區能設、插槽必須 inheritable）
-    // 要看資料庫，在 kernel `setBinding()` 檢查；這裡不重複一份清單。
   });
 
 /**
@@ -312,7 +282,7 @@ const slotExtraLinkSchema = z
  *
  * 插槽是「型別 ＋ API ＋ 幾個平台個性」：吃哪種 cube type、綁定時必須提供
  * 哪些 API（`capabilities`）、有沒有更好但非必要（`optionalCapabilities`）、
- * 能不能開放繼承（`inheritable`）、是不是七大核心之一（`core`）。
+ * 是不是六大核心之一（`core`）。
  *
  * 這份定義存在 `slots`，由市集安裝與更新 —— 平台程式碼不再硬編任何插槽。
  */
@@ -324,7 +294,6 @@ export const slotDefinitionSchema = z
     hint: z.string().max(500).default(""),
     cubeType: cubeTypeSchema,
     core: z.boolean().default(false),
-    inheritable: z.boolean().default(false),
     place: slotPlaceSchema.optional(),
     capabilities: z.array(capabilitySchema).max(16).default([]),
     optionalCapabilities: z.array(capabilitySchema).max(16).default([]),
@@ -480,6 +449,13 @@ export const PLATFORM_SETTING_KEYS = {
   siteName: "site.name",
   registration: "site.registration",
   passwordMinLength: "auth.password_min_length",
+  /**
+   * 下線申請的審查方式（單節點規格 §4〈審查方式〉）：`manual`（預設）／`auto`。
+   *
+   * 集中在這裡而不是散在程式裡：`getSetting` 收自由字串，打錯不會報錯，只會
+   * 安靜地永遠是預設值。
+   */
+  downlineReview: "downline.review",
 } as const;
 
 export const DEFAULT_PLATFORM_SETTINGS = {

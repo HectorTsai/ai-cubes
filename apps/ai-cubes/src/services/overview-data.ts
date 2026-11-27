@@ -45,7 +45,7 @@ export async function overviewStats(
     ),
     // 工作區數在系統庫，不在這個工作區的庫裡。
     ...(scope === "platform"
-      ? { workspaces: await count(deps.system, "SELECT COUNT(*) AS n FROM workspaces") }
+      ? { workspaces: await count(deps.store, "SELECT COUNT(*) AS n FROM workspaces") }
       : {}),
   };
 }

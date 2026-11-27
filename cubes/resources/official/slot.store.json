@@ -9,9 +9,8 @@
     "nameEn": "store-slot",
     "hint": "資料與二進位檔案的儲存。官方 store-local Cube 把檔案存在這台伺服器自己的磁碟，不是你自備的 store server。",
     "cubeType": "store-cube",
-    "core": true,
-    "inheritable": false,
-    "place": "footRight",
+    "core": false,
+    "place": "rack",
     "capabilities": [
       {
         "capability": "store.provider",

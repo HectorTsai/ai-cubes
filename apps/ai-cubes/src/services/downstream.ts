@@ -35,6 +35,9 @@ import {
 } from "@aicubes/kernel";
 import { Errors } from "@aicubes/shared";
 import type { DownstreamGrant, DownstreamPeer } from "@aicubes/shared";
+import { getSetting, setSetting } from "@aicubes/kernel";
+import { PLATFORM_SETTING_KEYS } from "@aicubes/shared";
+import { writeAudit } from "@aicubes/kernel";
 import type { Deps } from "../config";
 import { loadSlotCube } from "./slot-cube";
 
@@ -69,7 +72,6 @@ export async function loadDownstreamState(deps: Deps): Promise<DownstreamState> 
   const detail = await resolveSlotDetail(
     deps.store,
     DOWNSTREAM_SLOT,
-    await deps.workspaces.resolver(),
   );
   const installation = detail.installation;
   cached = installation
@@ -193,4 +195,24 @@ export async function openDownstream(
     },
     close: () => handle.close(),
   };
+}
+
+/** 下線申請的審查方式（單節點規格 §4〈審查方式〉）。 */
+export type DownlineReview = "manual" | "auto";
+
+/** 目前用哪一種；沒設過就是 `manual`（安全的那一種）。 */
+export async function currentDownlineReview(deps: Deps): Promise<DownlineReview> {
+  const value = await getSetting<string>(deps.store, PLATFORM_SETTING_KEYS.downlineReview, "manual");
+  return value === "auto" ? "auto" : "manual";
+}
+
+/** 切換審查方式。切回 `manual` **不會**撤銷先前自動核准的那幾台（規格 §4）。 */
+export async function saveDownlineReview(deps: Deps, review: DownlineReview): Promise<void> {
+  await setSetting(deps.store, PLATFORM_SETTING_KEYS.downlineReview, review);
+  await writeAudit(deps.store, {
+    actorType: "user",
+    action: "downstream.review",
+    result: "ok",
+    detail: { status: review },
+  });
 }

@@ -10,7 +10,6 @@
     "hint": "資源市集的供應端：決定下線連上這台機器人之後看到什麼、抓得到什麼。我自己要抓元件是往上線抓，不是靠這顆——它綁的是「我拿什麼給下線」。選配插槽：沒綁定就是沒有貨給下線，平台照常執行，下線只能自己去官方網站下載 zip 回來裝。掛在機器人下方的擴充排。",
     "cubeType": "marketplace-cube",
     "core": false,
-    "inheritable": false,
     "place": "rack",
     "capabilities": [
       {

@@ -1,240 +1,251 @@
 import { Hono } from "hono";
 import {
+  createInstallation,
   createSession,
   createUser,
-  encryptSecret,
   ensureJwtKey,
-  ensureWorkspaceSchema,
-  isBootstrapComplete,
-  markBootstrapComplete,
-  resolveAssistantForPage,
-  seedDefaultAssistant,
-  setPageAssistant,
-  setWorkspaceDb,
-  WORKSPACE_SCHEMA_VERSION,
+  findUserByEmail,
   getSetting,
+  isSetupCompleted,
+  listCubeVersions,
+  markSetupCompleted,
+  setBinding,
   setSetting,
+  verifyAgainstScope,
 } from "@aicubes/kernel";
-import { seedOfficialCubes } from "@aicubes/cube-loader";
+import type { InstallationView } from "@aicubes/kernel";
 import { PLATFORM_SETTING_KEYS, registerSchema } from "@aicubes/shared";
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { setSessionCookie } from "../middleware/session";
 import { bootstrapOfficialResources, ensureOfficialSlots } from "../services/bootstrap";
 import { seedShelf } from "../services/shelf";
-import {
-  collectCubeConfig,
-  collectCubeSecrets,
-  listBuiltinDbCubes,
-} from "../services/builtin-db-cubes";
 import { loadPlatformSettings } from "../services/platform-settings";
-import { openWorkspaceDatabase } from "../services/workspace-store";
-import type { WorkspaceDb } from "../services/workspace-store";
+import { applyForUpline } from "../services/upline-application";
+import { loadUplineState } from "../services/upline";
 import { setupPage } from "../views/setup";
+import type { SetupViewState } from "../views/setup";
 
 /** 憑證格式與 official auth-local cube 一致（argon2id），之後可直接登入。 */
 async function hashPassword(password: string): Promise<string> {
   return Bun.password.hash(password, { algorithm: "argon2id", memoryCost: 65536, timeCost: 3 });
 }
 
+const DEFAULT_UPLINE_URL = "https://www.aicubes.net";
+
+/** 官方上線 Cube 的 id（`marketplace.application` 就是它宣告的）。 */
+const OFFICIAL_UPLINE_CUBE = "official.upline.http";
+
 /**
- * 初次啟動：**一次寫完**站台、管理員、資料庫（`docs/規格草案-工作區資料庫.md` §5）。
+ * setup 精靈：**0 → 1 → 2 → 3 → 4**（`docs/規格草案-系統資料庫.md` §6）。
  *
- * 沒有 `pending_admin`、沒有「管理員存在但還沒有資料庫」的中間狀態：任一步失敗
- * 就把剛建好的目錄列刪掉、回到 `/setup`，反正沒有資料要保。
+ * 只種不綁：六顆核心一律留給擁有者自己在 `/overview` 綁。唯一例外是 `upline`
+ * —— 第 3 步的「申請」本身就是那個動作（§6.3）。
+ *
+ * 沒有 migration、沒有中間狀態：資料表全部 `IF NOT EXISTS`，每一步失敗就停在
+ * 那一頁顯示原因，可以改完再送。
  */
 export function setupRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
-  const done = async (): Promise<boolean> =>
-    (await deps.workspaces.systemWorkspace()) !== null ||
-    (await isBootstrapComplete(deps.system));
+  /** 目前的進度：由「站台名稱有沒有設」「擁有者有沒有列」推回來。 */
+  async function currentState(step: number): Promise<SetupViewState> {
+    const siteName = await getSetting<string>(deps.store, PLATFORM_SETTING_KEYS.siteName, "");
+    const owner = await deps.store.get<{ email: string }>(
+      "SELECT email FROM users WHERE role = 'owner' ORDER BY created_at LIMIT 1",
+    );
+    return {
+      step: Math.max(0, Math.min(4, step)),
+      siteName: siteName || "Ai-Cubes",
+      ownerEmail: owner?.email ?? "",
+      baseUrl: DEFAULT_UPLINE_URL,
+    };
+  }
 
   router.get("/setup", async (c) => {
-    if (await done()) return c.redirect("/login");
-    return c.html(setupPage(listBuiltinDbCubes(deps.config.paths)));
+    if (await isSetupCompleted(deps.store)) return c.redirect("/login");
+    const raw = Number(c.req.query("step") ?? "0");
+    const step = Number.isFinite(raw) ? raw : 0;
+    return c.html(setupPage(await currentState(step)));
   });
 
-  router.post("/setup", async (c) => {
-    if (await done()) return c.redirect("/login");
+  /**
+   * 第 0 步：初始化（冪等）。
+   *
+   * 建庫本身是 `openSystemStore()` 做的（開機就跑過 `ensureSystemSchema()`）；
+   * 這裡補「開機跑的順序」在第一次 setup 之前做不了的那些：貨架、插槽定義、
+   * 官方 Skill／Assistant、內部信封的簽章金鑰。
+   */
+  router.post("/setup/init", async (c) => {
+    if (await isSetupCompleted(deps.store)) return c.redirect("/login");
+    try {
+      await ensureJwtKey(deps.store, deps.config.masterKey, deps.config.paths.jwtPublicPem);
+      const shelf = seedShelf(deps, { assetsRoot: deps.config.paths.root });
+      for (const failure of shelf.failed) {
+        console.warn(`[ai-cubes] shelf seed failed: ${failure.ref} — ${failure.message}`);
+      }
+      const slots = await ensureOfficialSlots(deps);
+      const resources = await bootstrapOfficialResources(deps);
+      for (const failure of [...slots.failed, ...resources.failed]) {
+        console.warn(`[ai-cubes] bootstrap failed: ${failure.ref} — ${failure.message}`);
+      }
+      await loadPlatformSettings(deps.store);
+      return c.redirect("/setup?step=1");
+    } catch (error) {
+      return c.html(setupPage(await currentState(0), `初始化失敗：${(error as Error).message}`), 500);
+    }
+  });
 
+  router.post("/setup/step/1", async (c) => {
+    if (await isSetupCompleted(deps.store)) return c.redirect("/login");
     const body = await c.req.parseBody();
-    const cubes = listBuiltinDbCubes(deps.config.paths);
-    const form = (name: string): string | null => {
-      const value = body[name];
-      return typeof value === "string" ? value : null;
-    };
-    const raw = {
-      siteName: String(body.siteName ?? "").trim(),
+    const siteName = String(body.siteName ?? "").trim();
+    if (!siteName) {
+      return c.html(setupPage(await currentState(1), "請填端點名稱"), 400);
+    }
+    await setSetting(deps.store, PLATFORM_SETTING_KEYS.siteName, siteName);
+    await loadPlatformSettings(deps.store);
+    return c.redirect("/setup?step=2");
+  });
+
+  router.post("/setup/step/2", async (c) => {
+    if (await isSetupCompleted(deps.store)) return c.redirect("/login");
+    const body = await c.req.parseBody();
+    const parsed = registerSchema.safeParse({
       displayName: String(body.displayName ?? ""),
       email: String(body.email ?? ""),
       password: String(body.password ?? ""),
-      dbCube: String(body.dbCube ?? ""),
-    };
-
-    const renderError = (message: string, status = 400) =>
-      c.html(
-        setupPage(cubes, {
-          error: message,
-          values: {
-            siteName: raw.siteName,
-            displayName: raw.displayName,
-            email: raw.email,
-            ...Object.fromEntries(
-              Object.entries(body).filter(
-                ([key, value]) => key.startsWith("config.") && typeof value === "string",
-              ) as [string, string][],
-            ),
-          },
-        }),
-        status as 400,
-      );
-
-    const parsed = registerSchema.safeParse({
-      displayName: raw.displayName,
-      email: raw.email,
-      password: raw.password,
     });
-    if (!parsed.success) return renderError(parsed.error.issues[0]?.message ?? "輸入資料不正確");
-    if (!raw.siteName) return renderError("請填站台名稱");
-
-    const cube = cubes.find((item) => item.cubeId === raw.dbCube) ?? cubes[0];
-    if (!cube) return renderError("找不到可用的 db-cube：請確認 cubes/official/* 已隨程式附帶");
-
-    // 連線 JSON：設定與（加密後的）憑據放在一起，整份寫進系統庫 `workspaces.db`。
-    const typedSecrets = collectCubeSecrets(cube, form);
-    const sealedSecrets = Object.fromEntries(
-      Object.entries(typedSecrets).map(([key, value]) => [
-        key,
-        encryptSecret(value, deps.config.masterKey),
-      ]),
-    );
-    const db: WorkspaceDb = {
-      kind: "cube",
-      cubeId: cube.cubeId,
-      version: cube.version,
-      entry: cube.entry,
-      config: collectCubeConfig(cube, form),
-      ...(Object.keys(sealedSecrets).length > 0 ? { secrets: sealedSecrets } : {}),
-    };
-
-    // 1. 先把庫開起來（連不上就停在這一步，什麼都還沒寫）。
-    let workspaceStore;
-    try {
-      const opened = await openWorkspaceDatabase(deps.config.paths, db, deps.config.masterKey);
-      workspaceStore = opened.store;
-      await ensureWorkspaceSchema(workspaceStore);
-    } catch (error) {
-      return renderError(`連不上資料庫：${(error as Error).message}`, 400);
+    if (!parsed.success) {
+      return c.html(setupPage(await currentState(2), parsed.error.issues[0]?.message ?? "輸入資料不正確"), 400);
     }
-
-    // 2. 系統庫：目錄列（`kind = 'platform'`，全庫唯一）。
     const passwordHash = await hashPassword(parsed.data.password);
-    const workspace = await (await import("@aicubes/kernel")).createWorkspace(deps.system, {
-      ownerEmail: parsed.data.email,
-      displayName: parsed.data.displayName,
-      kind: "platform",
-    });
-
-    /** 自舉（插槽定義／官方 Skill‧Assistant）裝不起來的項目，最後併進提示訊息。 */
-    let bootstrapFailures: { ref: string; message: string }[] = [];
-
-    try {
-      // 3. 管理員那一列寫進**這個工作區的庫**（不是系統庫）。
-      const user = await createUser(workspaceStore, {
-        email: parsed.data.email,
-        displayName: parsed.data.displayName,
+    const existing = await findUserByEmail(deps.store, parsed.data.email);
+    if (existing) {
+      // 重跑＝更新（規格 §6.1 第 2 步）。
+      await deps.store.run(
+        "UPDATE users SET display_name = ?, password_hash = ? WHERE id = ?",
+        parsed.data.displayName.trim(),
         passwordHash,
-        role: "system_admin",
-      });
-      // 4. 連線（含加密憑據）與版本標記。
-      await setWorkspaceDb(deps.system, workspace.id, {
-        db: JSON.stringify(db),
-        schemaVersion: WORKSPACE_SCHEMA_VERSION,
-      });
-      await markBootstrapComplete(deps.system);
-      await setSetting(deps.system, PLATFORM_SETTING_KEYS.siteName, raw.siteName);
-      // 內部執行信封（gateway → worker）的簽章金鑰只存在系統庫裡，開機那次
-      // （`index.ts`）在「還沒 setup」時整段跳過 —— 第一次 setup 之後沒有人補，
-      // 於是第一次對話就 500 `JWT key not initialized`。這裡補上，不等重啟。
-      await ensureJwtKey(deps.system, deps.config.masterKey, deps.config.paths.jwtPublicPem);
-
-      // 5. 站台設定重新載入（`layout()` 讀的是快取，不能等第一次請求）。
-      await loadPlatformSettings(deps.system);
-
-      // 6. 發 session：`workspace_id` 就是剛建好的這一個。
-      const session = await createSession(
-        deps.system,
-        { userId: user.id, workspaceId: workspace.id },
-        {
-          ip: c.req.header("x-forwarded-for") ?? null,
-          userAgent: c.req.header("user-agent") ?? null,
-        },
+        existing.id,
       );
-      setSessionCookie(c, session.token, session.expiresAt, deps.config.publicUrl);
-
-      // 7. 其餘「平台自己的東西」都在這個工作區的庫裡：預設助手、插槽定義、官方資源。
-      await deps.workspaces.run(workspace.id, async () => {
-        // 官方 Cube 先進資源庫：沒有它們，接下來連「要綁哪一顆」都選不出來。
-        // 開機時也會跑一次（`seedOfficialCubes()` 冪等），但第一次 setup 之前那段
-        // 是跳過的（那時還沒有工作區），所以在這裡補上。
-        await seedOfficialCubes(deps.store, deps.config.paths, deps.config.paths.root);
-        // 我的貨架的基本貨：四類（cube／slot／skill／assistant）都從同一個來源
-        // （repo 的 `cubes/`）種進來，種過就跳過。**必須比下面的安裝更早**：
-        // 2.0.0 起自舉只讀貨架，貨架空的就是「沒東西可裝」。
-        const shelfSeed = seedShelf(deps, { assetsRoot: deps.config.paths.root });
-        for (const failure of shelfSeed.failed) {
-          console.warn(`[ai-cubes] shelf seed failed: ${failure.ref} — ${failure.message}`);
-        }
-        // 插槽定義與官方 Skill／Assistant 一律**從貨架**裝（`installShelfEntries()`），
-        // 不再繞經內建市集 —— 那個市集讀的就是這個貨架，多繞一圈還有機會裝 0 個。
-        const slots = await ensureOfficialSlots(deps);
-        // 官方 Skill／Assistant 先從貨架裝進來，**再**補預設助手：預設聊天助手
-        // 就是官方的那一項（`assistant.basic-chat`），先裝它，`seedDefaultAssistant()`
-        // 才會是 no-op。反過來的話會在本機建一份同 slug 的副本（`source` 永遠是
-        // null）：助手頁永遠標「本機」、貨架上的官方那一項永遠顯示「未安裝」。
-        const resources = await bootstrapOfficialResources(deps);
-        const seeded = await seedDefaultAssistant(deps.store, user.id);
-        if (!(await resolveAssistantForPage(deps.store, "/"))) {
-          await setPageAssistant(deps.store, "/", seeded.id);
-        }
-        // 自舉失敗不吞掉：插槽定義沒裝起來＝沒有綁定頁可開，管理員會一頭霧水。
-        // 不讓它把整個 setup 判失敗（貨架上的貨可能只有一件有問題），但一定要講出來。
-        bootstrapFailures = [...slots.failed, ...resources.failed];
-        for (const failure of bootstrapFailures) {
-          console.warn(`[ai-cubes] bootstrap failed: ${failure.ref} — ${failure.message}`);
-        }
-      });
-      // 系統工作區那一列是**快取**的（`systemRow`）：不清掉，同一個 process 的
-      // 下一個請求還是「尚未 setup」，會把剛登入的人踢出去。
-      deps.workspaces.invalidate();
-    } catch (error) {
-      // 失敗就退回「沒有平台」的狀態：目錄列刪掉，下一次 POST 重新來。
-      await deps.system.run("DELETE FROM workspaces WHERE id = ?", workspace.id);
-      await workspaceStore.close().catch(() => undefined);
-      return renderError(`初始化失敗：${(error as Error).message}`, 500);
+    } else {
+      const other = await deps.store.get<{ id: string }>("SELECT id FROM users WHERE role = 'owner' LIMIT 1");
+      if (other) {
+        // 單節點只有一個擁有者：第二次填不同的 email 就是更新那一列，不是新增。
+        await deps.store.run(
+          "UPDATE users SET email = ?, display_name = ?, password_hash = ? WHERE id = ?",
+          parsed.data.email.trim().toLowerCase(),
+          parsed.data.displayName.trim(),
+          passwordHash,
+          other.id,
+        );
+      } else {
+        await createUser(deps.store, {
+          email: parsed.data.email,
+          displayName: parsed.data.displayName,
+          passwordHash,
+          role: "owner",
+        });
+      }
     }
+    return c.redirect("/setup?step=3");
+  });
 
-    // 自舉有東西沒裝起來時，訊息要多講一句：貨架上看得到、綁定頁卻選不到，
-    // 沒有這句話管理員只會覺得「平台壞了」而不知道去哪裡看原因。
-    const warning =
-      bootstrapFailures.length > 0
-        ? `（有 ${bootstrapFailures.length} 件基本貨沒裝起來：${bootstrapFailures
-            .map((failure) => failure.ref)
-            .join("、")}，詳見啟動日誌）`
-        : "";
+  /**
+   * 第 3 步：申請上線（可略過）。
+   *
+   * 做的順序＝把「綁上線插槽」與「申請」一起完成：先裝／綁 `official.upline.http`
+   * （設定只有一個 `baseUrl`），再交給 `applyForUpline()` 送申請。失敗不擋流程
+   * —— 一台內網機器可能永遠連不到上線，它照樣要能自己綁完六顆。
+   */
+  router.post("/setup/step/3", async (c) => {
+    if (await isSetupCompleted(deps.store)) return c.redirect("/login");
+    const body = await c.req.parseBody();
+    if (String(body.skip ?? "") === "1") return c.redirect("/setup?step=4");
 
-    return c.redirect(
-      `/overview?ok=${encodeURIComponent(
-        `初始化完成！資料庫已建好表，接下來把核心插槽綁一綁就可以開始用。${warning}`,
-      )}`,
+    const baseUrl = String(body.baseUrl ?? "").trim().replace(/\/+$/, "");
+    if (!baseUrl) return c.redirect("/setup?step=4");
+    try {
+      const version = await findUplineCubeVersion(deps);
+      if (!version) throw new Error("資源庫裡沒有官方上線 Cube（請確認貨架已種好）");
+      let installationId = (
+        await deps.store.get<{ id: string }>(
+          "SELECT id FROM cube_installations WHERE cube_version_id = ? ORDER BY created_at DESC LIMIT 1",
+          version.id,
+        )
+      )?.id;
+      if (!installationId) {
+        const installation = await createInstallation(deps.store, {
+          versionId: version.id,
+          config: { baseUrl },
+        });
+        installationId = installation.id;
+      } else {
+        await deps.store.run(
+          "UPDATE cube_installations SET config_json = ? WHERE id = ?",
+          JSON.stringify({ baseUrl }),
+          installationId,
+        );
+      }
+      const candidate: InstallationView = {
+        id: installationId,
+        cubeVersionId: version.id,
+        config: { baseUrl },
+        status: "unverified",
+        isolationLevel: "worker",
+        version,
+      };
+      const check = await verifyAgainstScope(deps.store, candidate);
+      if (!check.ok) throw new Error(check.reasons.join("；"));
+      await setBinding(deps.store, { slot: "upline", installationId });
+      await applyForUpline(deps, { label: await getSetting<string>(deps.store, PLATFORM_SETTING_KEYS.siteName, "Ai-Cubes") });
+      await loadUplineState(deps);
+      return c.redirect("/setup?step=4");
+    } catch (error) {
+      const state = await currentState(3);
+      state.baseUrl = baseUrl;
+      return c.html(
+        setupPage(state, `申請上線沒有成功（可以先略過）：${(error as Error).message}`),
+        400,
+      );
+    }
+  });
+
+  /** 第 4 步：完成 → 標記 ＋ 自動登入 → `/overview`。 */
+  router.post("/setup/complete", async (c) => {
+    if (await isSetupCompleted(deps.store)) return c.redirect("/login");
+    const owner = await deps.store.get<{ id: string }>(
+      "SELECT id FROM users WHERE role = 'owner' ORDER BY created_at LIMIT 1",
     );
+    if (!owner) {
+      return c.html(setupPage(await currentState(4), "還沒有建立擁有者，請回到第 2 步"), 400);
+    }
+    await ensureJwtKey(deps.store, deps.config.masterKey, deps.config.paths.jwtPublicPem);
+    await loadPlatformSettings(deps.store);
+    await markSetupCompleted(deps.store);
+    const session = await createSession(
+      deps.store,
+      { userId: owner.id },
+      {
+        ip: c.req.header("x-forwarded-for") ?? null,
+        userAgent: c.req.header("user-agent") ?? null,
+      },
+    );
+    setSessionCookie(c, session.token, session.expiresAt, deps.config.publicUrl);
+    return c.redirect("/overview");
   });
 
   return router;
 }
 
+/** 找官方的上線 Cube 版本（已發佈）。 */
+async function findUplineCubeVersion(deps: Deps) {
+  const versions = await listCubeVersions(deps.store, { status: "published" });
+  return versions.find((version) => version.cubeId === OFFICIAL_UPLINE_CUBE) ?? null;
+}
+
 /** 站台名稱在 setup 之前是空的；畫首頁時用得到預設值。 */
 export async function initialSiteName(deps: Deps): Promise<string> {
-  return getSetting<string>(deps.system, PLATFORM_SETTING_KEYS.siteName, "Ai-Cubes");
+  return getSetting<string>(deps.store, PLATFORM_SETTING_KEYS.siteName, "Ai-Cubes");
 }

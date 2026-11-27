@@ -9,7 +9,7 @@ import {
   ensureDirs,
   getActiveJwtKey,
   getMasterKey,
-  markBootstrapComplete,
+  markSetupCompleted,
   openStore,
   resolvePaths,
 } from "@aicubes/kernel";
@@ -88,14 +88,14 @@ describe("平台登入：auth 就緒前用本機管理員憑證", () => {
       email: "admin@example.com",
       displayName: "管理員",
       passwordHash,
-      role: "system_admin",
+      role: "owner",
     });
     await createWorkspace(store, {
       ownerEmail: "admin@example.com",
       displayName: "管理員",
       kind: "platform",
     });
-    await markBootstrapComplete(store);
+    await markSetupCompleted(store);
     expect((await app.request("/admin/settings")).status).toBe(401);
     expect((await app.request("/bindings")).status).toBe(401);
   });

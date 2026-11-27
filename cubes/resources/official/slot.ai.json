@@ -10,7 +10,6 @@
     "hint": "語言模型的呼叫端點與金鑰；代理、助手與技能都靠它。綁好後平台會定期探測端點，連不上就變紅。",
     "cubeType": "ai-cube",
     "core": true,
-    "inheritable": true,
     "place": "head",
     "capabilities": [
       {

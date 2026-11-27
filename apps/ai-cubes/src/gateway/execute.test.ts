@@ -381,8 +381,8 @@ describe("executeRun 執行路徑 e2e", () => {
         developerAccess: slot.inheritable ? "fallback" : "off",
       });
     }
-    await verifyBoundScope(store, await deps.workspaces.resolver());
-    expect(await isPlatformReady(store, await deps.workspaces.resolver())).toBe(true);
+    await verifyBoundScope(store);
+    expect(await isPlatformReady(store)).toBe(true);
 
     const aiInstallationId = (await getBinding(store, "ai"))!.installation_id!;
     await upsertInstallationSecret(

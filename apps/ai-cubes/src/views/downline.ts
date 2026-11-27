@@ -116,6 +116,8 @@ export function downlinePage(input: {
   endpointUrl: string;
   /** 這台自己的簽章公鑰指紋（對方釘住的那一把應該一樣；算不出來就是 `null`）。 */
   signingFingerprint?: string | null;
+  /** 申請的審查方式（`manual`／`auto`）；卡片就在申請表上方。 */
+  review?: "manual" | "auto";
   newPlain?: string | null;
   newLabel?: string | null;
   ok?: string | null;
@@ -124,6 +126,7 @@ export function downlinePage(input: {
   const { user, doorCubeId, marketCubeId, downlines, applications, endpointUrl, newPlain, newLabel } =
     input;
   const pending = applications.filter((row) => row.state === "pending");
+  const review = input.review ?? "manual";
   /** 上線的根網址：對方要填的那一個（`/api/…` 由它的上線 Cube 自己接）。 */
   const rootUrl = input.endpointUrl.replace(/\/api\/marketplace$/, "");
   const live = downlines.filter((row) => !row.revoked_at);
@@ -217,6 +220,28 @@ export function downlinePage(input: {
             : `<span class="badge badge-ghost badge-sm">沒有未決定的申請</span>`
         }
       </div>
+      <form method="post" action="/downline/review" class="rounded-lg border border-base-300 p-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-sm font-semibold">審查方式</div>
+            <p class="text-xs text-base-content/60">
+              <b>人工</b>：每一筆都要你按同意（預設）。<b>自動</b>：受理後當場核准、同一次回應就給憑據，
+              名冊上限 200 台；切回人工不會撤銷先前自動核准的那幾台。
+            </p>
+          </div>
+          <div class="flex gap-2">
+            <label class="flex items-center gap-1 text-xs">
+              <input class="radio radio-sm" type="radio" name="review" value="manual" ${review === "manual" ? "checked" : ""} />
+              人工
+            </label>
+            <label class="flex items-center gap-1 text-xs">
+              <input class="radio radio-sm" type="radio" name="review" value="auto" ${review === "auto" ? "checked" : ""} />
+              自動
+            </label>
+            <button class="btn btn-sm btn-ghost" type="submit">儲存</button>
+          </div>
+        </div>
+      </form>
       <p class="text-xs text-base-content/60">
         對方在<span class="font-semibold">它自己那一台</span>的「上線插槽 → 設定」填這台的網址、按「申請」，就會出現在下面。
         按<span class="font-semibold">同意</span>的那一刻才產生憑據，而且只用申請時收到的那把公鑰封存 ——

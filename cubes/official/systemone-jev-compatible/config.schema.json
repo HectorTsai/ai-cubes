@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Jev 相容決策模型設定",
+  "type": "object",
+  "properties": {
+    "baseUrl": {
+      "type": "string",
+      "format": "uri",
+      "title": "端點（根目錄）",
+      "description": "這顆 Cube 會接 /decide。Jev 與相容實作（Kev 等）用同一個請求形狀。"
+    },
+    "model": {
+      "type": "string",
+      "title": "模型"
+    }
+  },
+  "required": ["baseUrl", "model"]
+}

@@ -5,7 +5,7 @@
  * 提供哪些 API、能不能繼承、畫在機器人哪個部位）都存在資料庫，由市集資源
  * （`kind: "slot"`）安裝與更新：
  *
- * - 七大核心插槽：官方市集（`official.slot.*`）提供，`core: true`，不可刪除、
+ * - 六大核心插槽：官方市集（`official.slot.*`）提供，`core: true`，不可刪除、
  *   不可改 key／cubeType。它們是平台執行流程直接呼叫的契約。
  * - 選配插槽（`audit`、`sandbox`、`backup`…）：管理員自己從市集下載，不影響
  *   平台就緒，也可以刪除。
@@ -40,7 +40,6 @@ interface SlotRow {
   hint: string;
   cube_type: string;
   is_core: number;
-  inheritable: number;
   place: string | null;
   capabilities_json: string;
   optional_capabilities_json: string;
@@ -151,17 +150,6 @@ export async function hasSlot(store: PlatformStore, key: string): Promise<boolea
   return (await getSlot(store, key)) !== null;
 }
 
-/**
- * 平台 scope 能不能把這個插槽開放給工作區繼承。
- *
- * 未安裝的插槽一律 **false**：繼承是特許（`db`／`store`／`auth` 這類開發者
- * 必須自備的插槽永遠不可繼承），不能因為查不到定義就放行。
- */
-export async function isSlotInheritable(store: PlatformStore, key: string): Promise<boolean> {
-  const slot = await getSlot(store, key);
-  return slot?.definition.inheritable === true;
-}
-
 export interface InstallSlotInput {
   /** 市集資源 id（`official.slot.audit`）。 */
   resourceId: string;
@@ -246,7 +234,7 @@ export async function installSlot(
     const now = Date.now();
     await store.run(
       `UPDATE slots
-          SET name = ?, hint = ?, cube_type = ?, is_core = ?, inheritable = ?, place = ?,
+          SET name = ?, hint = ?, cube_type = ?, is_core = ?, place = ?,
               capabilities_json = ?, optional_capabilities_json = ?, extra_links_json = ?,
               sort_order = ?, version = ?, definition_json = ?, updated_at = ?
         WHERE \`key\` = ?`,
@@ -254,7 +242,6 @@ export async function installSlot(
       definition.hint,
       definition.cubeType,
       definition.core ? 1 : 0,
-      definition.inheritable ? 1 : 0,
       definition.place ?? "rack",
       JSON.stringify(definition.capabilities),
       JSON.stringify(definition.optionalCapabilities),
@@ -277,17 +264,16 @@ export async function installSlot(
   const now = Date.now();
   await store.run(
     `INSERT INTO slots
-      (\`key\`, resource_id, name, hint, cube_type, is_core, inheritable, place,
+      (\`key\`, resource_id, name, hint, cube_type, is_core, place,
        capabilities_json, optional_capabilities_json, extra_links_json,
        sort_order, version, definition_json, installed_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     definition.key,
     input.resourceId,
     definition.name,
     definition.hint,
     definition.cubeType,
     definition.core ? 1 : 0,
-    definition.inheritable ? 1 : 0,
     definition.place ?? "rack",
     JSON.stringify(definition.capabilities),
     JSON.stringify(definition.optionalCapabilities),

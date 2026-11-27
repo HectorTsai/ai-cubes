@@ -44,19 +44,10 @@ export interface AppEnv {
 export function sessionMiddleware(deps: Deps) {
   return async (c: Context<AppEnv>, next: () => Promise<void>) => {
     const token = getCookie(c, SESSION_COOKIE);
-    // 兩段：系統庫讀 session → 系統工作區的庫讀 user（`docs/規格草案-工作區資料庫.md` §3.2）。
-    const user = token
-      ? await getSessionUser(deps.system, {
-          auth: () => deps.workspaces.systemWorkspaceStore(),
-          workspace: (id) => deps.workspaces.forWorkspace(id),
-        }, token)
-      : null;
+    // 一張票在 `sessions`、一個人在 `users`，同一個庫一次查完。
+    const user = token ? await getSessionUser(deps.store, token) : null;
     c.set("user", user);
-    // 之後每一處 `deps.store` 都落在**這個請求看的那個工作區**的庫。沒有登入
-    // （`/`、`/login`、`/setup`）就維持「系統工作區」——開機動作也是那個意思。
-    await deps.workspaces.run(user?.workspaceId ?? null, async () => {
-      await next();
-    });
+    await next();
   };
 }
 
@@ -66,19 +57,14 @@ export function requireUser(c: Context<AppEnv>): SessionUser {
   return user;
 }
 
-export function requireAdmin(c: Context<AppEnv>): SessionUser {
-  const user = requireUser(c);
-  if (user.role !== "system_admin") throw Errors.forbidden("僅限系統管理員");
-  return user;
-}
-
 /**
- * API Keys、用量、綁定等資源都掛在 Workspace 上，與角色無關
- * （`api_keys.workspace_id NOT NULL`）；管理員也有自己的 Workspace，
- * 因此這裡只檢查「已登入且有 Workspace」，不分 system_admin / developer。
+ * 操作者判定（原 `requireOwner()`）。
+ *
+ * 單節點只有擁有者，所以它就是「有沒有登入」；留著這一層是為了未來加角色時
+ * 只改這裡（單節點規格 §2）。
  */
-export function requireWorkspaceUser(c: Context<AppEnv>): SessionUser & { workspaceId: string } {
+export function requireOwner(c: Context<AppEnv>): SessionUser {
   const user = requireUser(c);
-  if (!user.workspaceId) throw Errors.forbidden("此帳號沒有工作區");
-  return user as SessionUser & { workspaceId: string };
+  if (user.role !== "owner") throw Errors.forbidden("僅限擁有者");
+  return user;
 }

@@ -5,7 +5,6 @@ import {
   getBinding,
   getInstallation,
   getInstallationSecret,
-  getSystemWorkspace,
   hashAssistantContent,
   hashSkillContent,
   listAssistants,
@@ -23,13 +22,14 @@ import {
   verifyAgainstScope,
   verifySlotCapability,
 } from "@aicubes/kernel";
-import type { InstalledSlot, InstallationView, SlotResolver } from "@aicubes/kernel";
+import type { InstalledSlot, InstallationView } from "@aicubes/kernel";
 import { loadShelfMarketplace, parseAssistantPayload, parseSkillPayload } from "./marketplace";
 import { installShelfEntries } from "./shelf-import";
 import type { ShelfBootstrapResult } from "./shelf-import";
 import { Errors, compareVersions } from "@aicubes/shared";
 import type { CubeVersionRecord, SlotExtraLink, SlotPlace } from "@aicubes/shared";
 import type { Deps } from "../config";
+import { currentUpline } from "./upline";
 
 export async function findPublishedVersion(
   store: PlatformStore,
@@ -40,19 +40,15 @@ export async function findPublishedVersion(
 }
 
 /**
- * 為平台插槽建立（或更新）安裝實例。
+ * 為插槽建立（或更新）安裝實例。
  *
- * 平台＝系統工作區（規劃書 §2），所以安裝掛在系統工作區底下，不再有
- * `workspace_id IS NULL` 的「平台安裝」。沒有系統工作區就丟錯 —— 正式流程
- * 一定是 `/setup` 先建好管理員與工作區，才輪到綁定插槽。
+ * 單節點沒有工作區維度：安裝就是平台的安裝，`cube_installations` 一列對一顆。
  */
 export async function ensureSystemInstallation(
   deps: Deps,
   version: CubeVersionRecord,
   config: Record<string, unknown>,
 ): Promise<string> {
-  const system = await deps.workspaces.systemWorkspace();
-  if (!system) throw Errors.badRequest("尚未建立系統工作區");
   const existing = await deps.store.get<{ id: string }>(
     "SELECT id FROM cube_installations WHERE cube_version_id = ? ORDER BY created_at DESC LIMIT 1",
     version.id,
@@ -99,14 +95,10 @@ export interface SlotStatus {
   extraLinks: SlotExtraLink[];
   bound: boolean;
   /**
-   * 這一份安裝是哪來的：`own`＝這個工作區自己綁的、`inherited`＝繼承平台預設、
-   * `blocked`＝明確拒絕繼承、`none`＝沒綁。
-   *
-   * 總覽頁靠它分「專屬」與「繼承平台」—— 只看 `bound` 的話兩種長得一模一樣，
-   * 開發者會以為自己綁了，其實改平台預設就會跟著變。`slotStatuses()` 一律會填，
-   * 選配只是讓測試的手工替身不必跟著長。
+   * 這一份安裝是哪來的：`own`＝本機綁定、`upline`＝從上線繼承（P5）、
+   * `blocked`＝明確留白、`none`＝沒綁。
    */
-  source?: "own" | "inherited" | "blocked" | "none";
+  source?: "own" | "upline" | "blocked" | "none";
   installationId: string | null;
   /**
    * 綁定中的 Cube 名稱（`manifest.name`，例如「JSONL 稽核日誌」）。
@@ -171,7 +163,6 @@ async function findUpgradeTarget(
   installedSlot: InstalledSlot,
   current: CubeVersionRecord,
   published: CubeVersionRecord[],
-  resolver: SlotResolver,
 ): Promise<CubeVersionRecord | null> {
   const candidates = published
     .filter(
@@ -184,7 +175,7 @@ async function findUpgradeTarget(
     .sort((left, right) => (compareVersions(right.version, left.version) ?? 0));
   for (const candidate of candidates) {
     if (!verifySlotCapability(candidate.manifest, installedSlot).ok) continue;
-    if ((await missingRequiredSlots(store, candidate.manifest, resolver)).length > 0) continue;
+    if ((await missingRequiredSlots(store, candidate.manifest)).length > 0) continue;
     return candidate;
   }
   return null;
@@ -203,10 +194,7 @@ async function findUpgradeTarget(
  * 只有 `ai` 有統一的必填判定（端點 + 金鑰）；其餘插槽的必填項由各自的 cube
  * 契約決定，平台這一層不猜，回 `configured: null`（不亮橘燈）。
  */
-export async function slotStatuses(
-  store: PlatformStore,
-  resolver: SlotResolver,
-): Promise<SlotStatus[]> {
+export async function slotStatuses(store: PlatformStore): Promise<SlotStatus[]> {
   const installed = await listSlots(store);
   // 一次撈完已發佈版本：每個插槽各撈一次等於七倍查詢，而且結果都一樣。
   const published = await listCubeVersions(store, { status: "published" });
@@ -216,7 +204,7 @@ export async function slotStatuses(
       const slot = def.key;
       // 一律看「解析後生效的安裝」：自己綁的、繼承來的、被 `none` 擋掉的都在
       // `resolveSlotDetail()` 裡判斷，畫面才知道要畫專屬還是繼承。
-      const detail = await resolveSlotDetail(store, slot, resolver);
+      const detail = await resolveSlotDetail(store, slot, { upline: { provides: currentUpline().provides } });
       const installationId = detail.installation?.id ?? null;
       let configured: boolean | null = null;
       let error: string | null = null;
@@ -225,9 +213,8 @@ export async function slotStatuses(
       let update: SlotUpdate | null = null;
 
       if (installationId) {
-        // 直接用解析出來的那一份，不要拿 id 回資料庫重查：`db` 插槽的安裝是
-        // 應用層從 `workspaces.db` **合成**的（`db_<workspaceId>`），
-        // `cube_installations` 裡沒有那一列，重查只會得到「安裝已不存在」。
+        // 直接用解析出來的那一份，不要拿 id 回資料庫重查：上線繼承來的安裝
+        // 不在本機的 `cube_installations` 裡，重查只會得到「安裝已不存在」。
         const installation = detail.installation;
         if (!installation) {
           error = "綁定指向的安裝已不存在";
@@ -247,13 +234,7 @@ export async function slotStatuses(
           }
           // 版本被下架時更該告訴管理員「有新版可用」，所以這個判斷不放在 else 裡。
           // 工作區範圍不算「一鍵更新」：那一頁是直接換版本下拉，沒有更新端點。
-          const target = await findUpgradeTarget(
-            store,
-            installedSlot,
-            installation.version,
-            published,
-            resolver,
-          );
+          const target = await findUpgradeTarget(store, installedSlot, installation.version, published);
           if (target) {
             update = {
               slot,
@@ -278,7 +259,7 @@ export async function slotStatuses(
         core: def.core,
         extraLinks: def.extraLinks ?? [],
         // `source` 讓畫面分得出「專屬」與「繼承」，也知道是不是被 `none` 擋掉。
-        bound: detail.source === "own" || detail.source === "inherited",
+        bound: detail.resolved,
         source: detail.source,
         installationId,
         cubeName,
@@ -307,15 +288,13 @@ export interface WorkspaceReadiness {
   missing: { slot: string; name: string }[];
 }
 
-export async function workspaceReadiness(
-  store: PlatformStore,
-  resolver: SlotResolver,
-): Promise<WorkspaceReadiness> {
+export async function workspaceReadiness(store: PlatformStore): Promise<WorkspaceReadiness> {
   const core = await listSlots(store, { core: true });
   const missing: WorkspaceReadiness["missing"] = [];
+  const upline = { provides: currentUpline().provides };
   for (const { definition } of core) {
-    const installation = await resolveSlot(store, definition.key, resolver);
-    if (!installation) missing.push({ slot: definition.key, name: definition.name });
+    const detail = await resolveSlotDetail(store, definition.key, { upline });
+    if (!detail.resolved) missing.push({ slot: definition.key, name: definition.name });
   }
   return { ready: core.length > 0 && missing.length === 0, missing };
 }
@@ -353,7 +332,7 @@ export async function applySlotUpdates(
   options: { slots?: string[] } = {},
 ): Promise<SlotUpdateResult[]> {
   const results: SlotUpdateResult[] = [];
-  for (const status of await slotStatuses(deps.store, await deps.workspaces.resolver())) {
+  for (const status of await slotStatuses(deps.store)) {
     const update = status.update;
     if (!update) continue;
     if (options.slots && !options.slots.includes(status.slot)) continue;
@@ -396,7 +375,7 @@ export async function applySlotUpdates(
       isolationLevel: current.isolationLevel,
       version,
     };
-    const check = await verifyAgainstScope(deps.store, candidate, await deps.workspaces.resolver());
+    const check = await verifyAgainstScope(deps.store, candidate);
     if (!check.ok) {
       fail(check.reasons.join("；"));
       continue;
@@ -407,16 +386,7 @@ export async function applySlotUpdates(
     }
     // 政策要沿用，否則「更新一次插槽」就會把開發者政策打回 `off`，開發者
     // 工作區下一次解析就落到「插槽不存在」（跟金鑰沒搬過去是同一類事故）。
-    await setBinding(
-      deps.store,
-      {
-        slot: status.slot,
-        installationId,
-        // 不傳＝交給 `setBinding()` 依插槽定義決定（可繼承的預設 `fallback`）。
-        developerAccess: binding?.developer_access,
-      },
-      { system: true },
-    );
+    await setBinding(deps.store, { slot: status.slot, installationId });
     results.push({
       slot: status.slot,
       name: status.name,
@@ -436,17 +406,13 @@ export async function applySlotUpdates(
  * **一個插槽定義都沒有時一律不算就緒**：那代表插槽還沒從市集安裝，平台連
  * 「要綁哪幾個」都還不知道，不能因為「空集合全部通過」就放行。
  */
-export async function isPlatformReady(
-  store: PlatformStore,
-  resolver: SlotResolver,
-): Promise<boolean> {
+export async function isPlatformReady(store: PlatformStore): Promise<boolean> {
   const core = await listSlots(store, { core: true });
   if (core.length === 0) return false;
-  // 走 `resolveSlotDetail()` 而不是直接看 `bindings`：`db` 插槽的答案在系統庫的
-  // `workspaces.db`（`bindings` 沒有那一列），只看綁定表會永遠 false。
+  const upline = { provides: currentUpline().provides };
   for (const { definition } of core) {
-    const detail = await resolveSlotDetail(store, definition.key, resolver);
-    if (!detail.installation) return false;
+    const detail = await resolveSlotDetail(store, definition.key, { upline });
+    if (!detail.resolved) return false;
   }
   return true;
 }

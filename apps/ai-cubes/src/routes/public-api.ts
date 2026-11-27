@@ -42,9 +42,7 @@ export function publicApiRoutes(deps: Deps) {
     if (!found.scopes.includes("models:list")) {
       throw Errors.forbidden("此 API Key 沒有 models:list 權限");
     }
-    const ai = await deps.workspaces.run(found.workspaceId, async () =>
-      resolveSlot(deps.store, "ai", await deps.workspaces.resolver()),
-    );
+    const ai = await resolveSlot(deps.store, "ai");
     if (!ai) throw Errors.agentUnavailable();
     const model = String(ai.config.model ?? "unknown");
     return c.json({

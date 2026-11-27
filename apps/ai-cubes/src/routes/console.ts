@@ -6,7 +6,6 @@ import {
   getCubeVersion,
   getBinding,
   deleteBinding,
-  assertCanBind,
   getSlot,
   listApiKeys,
   listCubeVersions,
@@ -36,14 +35,13 @@ import {
 import type { Deps } from "../config";
 import { executeRun } from "../gateway/execute";
 import type { AppEnv } from "../middleware/session";
-import { requireWorkspaceUser } from "../middleware/session";
+import { requireOwner } from "../middleware/session";
 import {
   catalogPage,
   developerAuditPage,
   keysPage,
   playgroundPage,
   usagePage,
-  workspaceOverviewPage,
 } from "../views/developer";
 
 function parseConfig(value: unknown): Record<string, unknown> {
@@ -59,33 +57,6 @@ function parseConfig(value: unknown): Record<string, unknown> {
   throw Errors.bindingInvalidConfig();
 }
 
-async function workspaceInstallationId(deps: Deps, versionId: string): Promise<string> {
-  const existing = (await listInstallations(deps.store)).find(
-    (installation) => installation.cubeVersionId === versionId,
-  );
-  if (existing) return existing.id;
-  return (await createInstallation(deps.store, { versionId })).id;
-}
-
-export type WorkspaceBindingMode = "inherit" | "bound" | "none";
-
-/**
- * Workspace 綁定的三種狀態（規劃書 §4.4）：
- * 沒有資料列 = 繼承平台、none = 拒絕繼承、bound = 專屬綁定。
- */
-async function currentWorkspaceBinding(
-  deps: Deps,
-  slot: string,
-): Promise<{ mode: WorkspaceBindingMode; installation: InstallationView | null }> {
-  const binding = await getBinding(deps.store, slot);
-  if (!binding) return { mode: "inherit", installation: null };
-  if (binding.binding_mode === "none") return { mode: "none", installation: null };
-  const installation = (await listInstallations(deps.store)).find(
-    (item) => item.id === binding.installation_id,
-  );
-  return { mode: "bound", installation: installation ?? null };
-}
-
 export function consoleRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
@@ -94,7 +65,7 @@ export function consoleRoutes(deps: Deps) {
   router.get("/app", (c) => c.redirect("/overview"));
 
   router.get("/app/keys", async (c) => {
-    const user = requireWorkspaceUser(c);
+    const user = requireOwner(c);
     return c.html(
       keysPage({
         user,
@@ -104,7 +75,7 @@ export function consoleRoutes(deps: Deps) {
   });
 
   router.post("/app/keys", async (c) => {
-    const user = requireWorkspaceUser(c);
+    const user = requireOwner(c);
     const form = await c.req.formData();
     const parsed = apiKeyCreateSchema.safeParse({
       name: String(form.get("name") ?? ""),
@@ -135,7 +106,6 @@ export function consoleRoutes(deps: Deps) {
     await writeAudit(deps.store, {
       actorType: "user",
       actorId: user.id,
-      workspaceId: user.workspaceId,
       action: "apikey.create",
       resource: row.id,
       result: "ok",
@@ -151,7 +121,7 @@ export function consoleRoutes(deps: Deps) {
   });
 
   router.post("/app/keys/:id/revoke", async (c) => {
-    const user = requireWorkspaceUser(c);
+    const user = requireOwner(c);
     const id = c.req.param("id");
     const revoked = await revokeApiKey(deps.store, id);
     if (!revoked) {
@@ -160,7 +130,6 @@ export function consoleRoutes(deps: Deps) {
     await writeAudit(deps.store, {
       actorType: "user",
       actorId: user.id,
-      workspaceId: user.workspaceId,
       action: "apikey.revoke",
       resource: id,
       result: "ok",
@@ -169,7 +138,7 @@ export function consoleRoutes(deps: Deps) {
   });
 
   router.get("/app/catalog", async (c) => {
-    const user = requireWorkspaceUser(c);
+    const user = requireOwner(c);
     return c.html(
       catalogPage({
         user,
@@ -180,7 +149,7 @@ export function consoleRoutes(deps: Deps) {
   });
 
   router.post("/app/catalog/:id/install", async (c) => {
-    const user = requireWorkspaceUser(c);
+    const user = requireOwner(c);
     const version = await getCubeVersion(deps.store, c.req.param("id"));
     if (!version || version.status !== "published") throw Errors.notFound("Cube 版本不存在");
     if (
@@ -196,7 +165,6 @@ export function consoleRoutes(deps: Deps) {
     await writeAudit(deps.store, {
       actorType: "user",
       actorId: user.id,
-      workspaceId: user.workspaceId,
       action: "cube.install",
       resource: `${version.cubeId}@${version.version}`,
       result: "ok",
@@ -210,17 +178,17 @@ export function consoleRoutes(deps: Deps) {
   router.post("/app/bindings/:slot", (c) => c.redirect("/overview"));
 
   router.get("/app/playground", async (c) => {
-    const user = requireWorkspaceUser(c);
+    const user = requireOwner(c);
     return c.html(
       playgroundPage(user, {
-        agent: await resolveSlot(deps.store, "agent", await deps.workspaces.resolver()),
-        ai: await resolveSlot(deps.store, "ai", await deps.workspaces.resolver()),
+        agent: await resolveSlot(deps.store, "agent"),
+        ai: await resolveSlot(deps.store, "ai"),
       }),
     );
   });
 
   router.post("/app/playground/run", async (c) => {
-    const user = requireWorkspaceUser(c);
+    const user = requireOwner(c);
     let json: unknown;
     try {
       json = await c.req.json();
@@ -241,7 +209,7 @@ export function consoleRoutes(deps: Deps) {
    * 管理後台的試聊就是用它；解析不到的助手直接 404，不默默換一個。
    */
   router.get("/app/chat/context", async (c) => {
-    requireWorkspaceUser(c);
+    requireOwner(c);
     const page = c.req.query("page") ?? "";
     const slug = c.req.query("assistant") ?? "";
     const assistant = await resolveAssistantForRun(deps.store, {
@@ -268,7 +236,7 @@ export function consoleRoutes(deps: Deps) {
 
   /** 右側 AI 對話框（規劃書 §5.3）：帶目前頁面路徑，由後端解析該用哪個助手。 */
   router.post("/app/chat", async (c) => {
-    const user = requireWorkspaceUser(c);
+    const user = requireOwner(c);
     let json: unknown;
     try {
       json = await c.req.json();
@@ -287,7 +255,7 @@ export function consoleRoutes(deps: Deps) {
   });
 
   router.get("/app/usage", async (c) => {
-    const user = requireWorkspaceUser(c);
+    const user = requireOwner(c);
     // 跨工作區的彙總要逐一連線，而且只有系統管理員看得到（規劃書 §5.2）——
     // 那幾個數字跟著「總覽」走，用量頁只講**這一個工作區**的帳。
     return c.html(
@@ -296,173 +264,14 @@ export function consoleRoutes(deps: Deps) {
   });
 
   router.get("/app/audit", async (c) => {
-    const user = requireWorkspaceUser(c);
+    const user = requireOwner(c);
     return c.html(
       developerAuditPage({
         user,
-        ...(await auditPageData(deps.store, { workspaceId: user.workspaceId }, c.req.query.bind(c.req))),
+        ...(await auditPageData(deps.store, {}, c.req.query.bind(c.req))),
       }),
     );
   });
 
   return router;
 }
-
-/**
- * 開發者工作區的綁定頁（`GET /bindings` 的非管理員分支）。
- *
- * 從 `/app/bindings` 搬過來時只改了 URL：這一頁回答的是「我這個工作區實際會用到
- * 哪一顆」，所以一律走 `resolveSlot()`（自己綁的優先、可繼承才落到系統工作區、
- * `only` 只能用它、`off` 拿不到）。
- */
-export async function renderWorkspaceOverview(
-  c: Context<AppEnv>,
-  deps: Deps,
-): Promise<Response> {
-    const user = requireWorkspaceUser(c);
-    // 插槽清單來自 `slots`（市集安裝的定義），不是寫死在這裡的型別對照表。
-    // `db`／`store`／`auth` 這些開發者必須自備的插槽 `inheritable: false`，
-    // 所以工作區頁不會出現「拒絕繼承」的選項（規劃書 §4.1）。
-    const installed = await listSlots(deps.store);
-    const slots = await Promise.all(
-      installed.map(async ({ definition }) => ({
-        slot: definition.key,
-        name: definition.name,
-        nameEn: definition.nameEn ?? definition.key,
-        hint: definition.hint,
-        ...(await currentWorkspaceBinding(deps, definition.key)),
-        // `cubeType` 在插槽定義裡是 `string`（市集可定義任何 `<slot>-cube`），
-        // 這裡只拿來篩選版本清單，型別上當成 `CubeType` 是安全的。
-        versions: await listCubeVersions(deps.store, {
-          type: definition.cubeType as CubeType,
-          status: "published",
-        }),
-        inheritable: definition.inheritable === true,
-      })),
-    );
-    return c.html(
-      workspaceOverviewPage({
-        user,
-        statuses: await slotStatuses(deps.store, await deps.workspaces.resolver()),
-        slots,
-        stats: await overviewStats(deps, "workspace"),
-        runs: await recentRuns(deps.store, 6),
-        ok: c.req.query("ok") ?? null,
-        error: c.req.query("error") ?? null,
-      }),
-    );
-  }
-
-/**
- * 開發者工作區改綁（`POST /bindings/:slot` 的非管理員分支）。
- *
- * `only` 的插槽由 `setBinding()` 在宿主端擋下（開發者不可自綁），所以這裡不必
- * 再判斷一次政策 —— 錯誤會是 400，訊息寫得出來。
- */
-export async function saveWorkspaceBinding(
-  c: Context<AppEnv>,
-  deps: Deps,
-): Promise<Response> {
-    const user = requireWorkspaceUser(c);
-    // 這個函式不是直接掛在 router 上，Hono 推不出 `:slot` 的型別。
-    const slot = c.req.param("slot") ?? "";
-    const installedSlot = await getSlot(deps.store, slot);
-    if (!installedSlot) throw Errors.notFound(`插槽 ${slot} 尚未安裝（請洽管理員從市集下載）`);
-    const type = installedSlot.definition.cubeType;
-    const body = await c.req.parseBody();
-    const versionId = String(body.versionId ?? "").trim();
-
-    // 拒絕繼承：寫入 binding_mode = none，阻斷平台 fallback（規劃書 §4.4）。
-    if (versionId === "__none__") {
-      if (installedSlot.definition.inheritable !== true) {
-        return c.redirect(
-          `/bindings?error=${encodeURIComponent("此插槽本來就不會繼承平台預設")}`,
-        );
-      }
-      await setBinding(
-        deps.store,
-        { slot, installationId: null, bindingMode: "none" },
-        { system: false },
-      );
-      await writeAudit(deps.store, {
-        actorType: "user",
-        actorId: user.id,
-        workspaceId: user.workspaceId,
-        action: "binding.workspace.update",
-        resource: slot,
-        result: "ok",
-        detail: { slot, bindingMode: "none" },
-      });
-      return c.redirect("/overview?ok=已設定為拒絕繼承，此插槽不會使用平台預設");
-    }
-
-    if (!versionId) {
-      // 刪掉這一列＝恢復繼承（往上找系統工作區）；寫 `none` 才是「我明確不要」。
-      await deleteBinding(deps.store, slot);
-      return c.redirect("/overview?ok=已改為繼承平台預設");
-    }
-    const version = await getCubeVersion(deps.store, versionId);
-    if (!version || version.status !== "published" || version.type !== type) {
-      throw Errors.badRequest("選擇的 Cube 版本不適用於此插槽");
-    }
-    const config = parseConfig(body.config);
-    // 綁定即驗證：先以候選 installation 驗證契約，失敗不動既有綁定（規劃書 §1.2 / §4.3）。
-    const candidate: InstallationView = {
-      id: "pending",
-      cubeVersionId: version.id,
-      config,
-      status: "unverified",
-      isolationLevel: "worker",
-      version,
-    };
-    const check = await verifyAgainstScope(
-      deps.store,
-      candidate,
-      await deps.workspaces.resolver(),
-    );
-    if (!check.ok) {
-      await writeAudit(deps.store, {
-        actorType: "user",
-        actorId: user.id,
-        workspaceId: user.workspaceId,
-        action: "binding.workspace.update",
-        resource: slot,
-        result: "error",
-        detail: { slot, cubeId: version.cubeId, cubeVersion: version.version },
-      });
-      return c.redirect(
-        `/bindings?error=${encodeURIComponent(
-          `契約驗證未通過，已保留原有綁定：${check.reasons.join("；")}`,
-        )}`,
-      );
-    }
-    // 系統指定 `only` 的插槽：開發者連自綁都不准（跨庫讀系統工作區那一列）。
-    await assertCanBind(deps.store, slot, await deps.workspaces.resolver());
-    const installationId = await workspaceInstallationId(deps, version.id);
-    await deps.store.run(
-      "UPDATE cube_installations SET config_json = ? WHERE id = ?",
-      JSON.stringify(config),
-      installationId,
-    );
-    await setBinding(deps.store, { slot, installationId }, { system: false });
-    // 新綁定的 provider 可能讓先前 unverified 的插槽通過，重新驗證整個 scope。
-    const results = await verifyBoundScope(deps.store, await deps.workspaces.resolver());
-    const failed = results.filter((result) => !result.ok);
-    await writeAudit(deps.store, {
-      actorType: "user",
-      actorId: user.id,
-      workspaceId: user.workspaceId,
-      action: "binding.workspace.update",
-      resource: slot,
-      result: failed.length === 0 ? "ok" : "error",
-      detail: { slot, cubeId: version.cubeId, cubeVersion: version.version },
-    });
-    if (failed.length > 0) {
-      return c.redirect(
-        `/bindings?error=${encodeURIComponent(
-          `已綁定但契約驗證未通過：${failed.flatMap((item) => item.reasons).join("；")}`,
-        )}`,
-      );
-    }
-    return c.redirect("/overview?ok=綁定完成，契約驗證通過");
-  }

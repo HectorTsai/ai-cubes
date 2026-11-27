@@ -38,7 +38,7 @@
  * 這支檔案只產生 HTML 字串：沒有 DOM、沒有事件、不知道任何位址。
  */
 
-import { ROBOT_LINKS, slotHref } from "../services/slots";
+import { slotHref } from "../services/slots";
 import { slotIconName } from "../services/marketplace-icons";
 import type { SlotStatus } from "../services/bootstrap";
 import { esc } from "./layout";
@@ -152,72 +152,9 @@ function legShape(mapFn: (p: Pt) => Pt): string {
 
 // ---------- 部位幾何 ----------
 
-/**
- * 鑰匙（左上，auth）：環 ＋ 柄 ＋ 兩齒。
- *
- * 畫成「躺在肩膀上的一把鑰匙」而不是一個圓形徽章 —— 圓形會被誤認成狀態燈，
- * 鑰匙的輪廓一眼就知道是「進得來的資格」。
- */
-const KEY = `
-  <circle class="skin" cx="166" cy="116" r="12"/>
-  <circle class="hole" cx="166" cy="116" r="4.5"/>
-  <path class="mech-stroke" d="M178 116 H224" stroke-width="7"/>
-  <path class="mech-stroke" d="M210 116 V129" stroke-width="6"/>
-  <path class="mech-stroke" d="M222 116 V126" stroke-width="6"/>
-  <rect class="hit" x="146" y="96" width="92" height="46" rx="14"/>`;
 
-/**
- * 警章（右上，policy）：盾牌 ＋ 五角星。
- *
- * 盾代表「守衛」，星代表「規則」；兩者都是既有符號，不需要圖說。
- */
-const BADGE = `
-  <path class="skin" d="M504 96 H556 V124 Q556 146 530 155 Q504 146 504 124 Z"/>
-  <polygon class="star" points="530 105 533.5 115 544 115.2 535.8 121.5 538.8 131.6 530 125.6 521.2 131.6 524.2 121.5 516 115.2 526.5 115"/>
-  <rect class="hit" x="496" y="88" width="68" height="76" rx="14"/>`;
 
-/**
- * 購物袋（左腳旁，`bagLeft`）：提把 ＋ 梯形袋身 ＋ 袋口折邊。
- *
- * **目前沒有插槽用它**：市集插槽自 v1.3.0 起是選配、放擴充排（它給的是「下線的
- * 貨」，不是這台機器人身上的部位）。幾何留著是因為 `bagLeft` 仍是合法的 `place`，
- * 舊插槽定義還可能帶這個值 —— 有插槽指到這裡就會照畫。
- *
- * 為什麼是購物袋而不是雲端或清單圖示：把東西拿回來（下載套件）的動作，袋子是
- * 唯一不需要圖說的符號。放在左腳外側、畫在腳**之前**，提把碰到腳踝的地方會被
- * 腳蓋住 —— 看起來像掛在腳邊，而不是飄在地上。
- *
- * 袋身用 `skin`（淡底＋外框）、提把用 `mech-stroke`（實線）：跟鑰匙、警章同一套
- * 筆觸，顏色一律走 `currentColor`，所以綁定頁會跟著狀態色、骨架頁自動整台藍。
- */
-const BAG = `
-  <path class="skin" d="M198 506 H242 L252 574 H188 Z"/>
-  <path class="line" d="M196 506 H244" stroke-width="3" stroke-linecap="round"/>
-  <path class="mech-stroke" d="M206 506 C206 484 213 475 220 475 C227 475 234 484 234 506" stroke-width="5"/>
-  <path class="line" d="M204 528 H236" stroke-width="2" stroke-linecap="round"/>
-  <path class="line" d="M202 542 H238" stroke-width="2" stroke-linecap="round"/>
-  <circle class="core" cx="220" cy="560" r="4"/>
-  <rect class="hit" x="184" y="466" width="74" height="112" rx="14"/>`;
 
-/**
- * 鬧鐘（右腳旁，schedule）：鐘面 ＋ 兩顆鈴 ＋ 指針 ＋ 兩隻腳。
- *
- * 排程插槽回答「什麼時候該做什麼」，鬧鐘是最短的那句話。它跟購物袋（左腳旁）左右對稱，
- * 也畫在腳**之前**（被腳蓋住重疊處）。指針固定停在 12:15 —— 不是現在時間：
- * 這是圖示，不是時鐘，會動的鐘會讓人以為它在倒數。
- */
-const CLOCK = `
-  <circle class="mech" cx="474" cy="486" r="8"/>
-  <circle class="mech" cx="526" cy="486" r="8"/>
-  <rect class="mech" x="494" y="479" width="12" height="12" rx="4"/>
-  <circle class="skin" cx="500" cy="516" r="30"/>
-  <circle class="face" cx="500" cy="516" r="23"/>
-  <path class="mech-stroke" d="M500 516 V497" stroke-width="4.4"/>
-  <path class="mech-stroke" d="M500 516 H514" stroke-width="3.6"/>
-  <circle class="core" cx="500" cy="516" r="4"/>
-  <path class="mech-stroke" d="M487 543 L479 562" stroke-width="4.4"/>
-  <path class="mech-stroke" d="M513 543 L521 562" stroke-width="4.4"/>
-  <rect class="hit" x="462" y="466" width="84" height="112" rx="14"/>`;
 
 const GEOMETRY: Record<string, string> = {
   head: `
@@ -250,12 +187,6 @@ const GEOMETRY: Record<string, string> = {
   footLeft: legShape((p) => p),
   footRight: legShape(mirror),
 
-  /** 腳邊的配件：畫在腳之前（重疊處被腳蓋住，看起來是「掛在腳邊」）。 */
-  bagLeft: BAG,
-  clockRight: CLOCK,
-
-  badgeLeft: KEY,
-  badgeRight: BADGE,
 };
 
 /**
@@ -265,16 +196,12 @@ const GEOMETRY: Record<string, string> = {
  * 看起來是「掛著」而不是「貼在前面」。
  */
 const DRAW_ORDER: readonly string[] = [
-  "bagLeft",
   "footLeft",
-  "clockRight",
   "footRight",
   "handLeft",
   "handRight",
   "body",
   "head",
-  "badgeLeft",
-  "badgeRight",
 ];
 
 // ---------- 渲染 ----------
@@ -294,10 +221,7 @@ const PLACE_TEXT: Record<string, string> = {
   handRight: "右手",
   footLeft: "左腳",
   footRight: "右腳",
-  badgeLeft: "左上",
-  badgeRight: "右上",
-  bagLeft: "左腳旁",
-  clockRight: "右腳旁",
+  rack: "擴充排",
 };
 
 /**
@@ -313,10 +237,6 @@ const UPDATE_MARK: Record<string, Pt> = {
   handRight: [550, 284],
   footLeft: [266, 456],
   footRight: [454, 456],
-  bagLeft: [252, 468],
-  clockRight: [556, 468],
-  badgeLeft: [240, 84],
-  badgeRight: [570, 88],
 };
 
 /** 藍色角標：實心圓 ＋ 向上的箭頭（↑＝有更新可以升上去）。 */
@@ -463,27 +383,12 @@ export function robotSVG(slots: SlotStatus[], options: RobotViewOptions = {}): s
     </a>`;
     }
 
-    // 左右手：**捷徑，不是插槽**。手本身永遠要畫（少了手就是斷手），差別只在
-    // 「包不包連結」：骨架頁（`handLink: false`）畫成純裝飾，點下去沒有反應。
+    // 左右手：**真的插槽**（`embedding`／`systemone`）。手永遠要畫（少了手就是
+    // 斷手），但沒裝插槽定義時（骨架頁）只能畫成純裝飾：不包連結、不進眼睛。
     if (place === "handLeft" || place === "handRight") {
-      // 捷徑沒有狀態，但**不是**「未綁定」：這裡沒有東西可以綁。
-      // 所以固定 `ok`（綠）—— 灰是「還空著、要綁東西」的意思，用在這兩隻手上是錯的。
-      const link = ROBOT_LINKS.find((entry) => entry.place === place);
-      if (!link) return "";
-      if (options.handLink === false) {
-        // 純裝飾：不進 `<a>`、沒有 href、沒有 onclick，所以點不出任何東西。
-        // `aria-hidden` 也不加 —— 標題還是有用的說明（它只是不能點，不是不能讀）。
-        const staticTitle = esc(`${link.label} 管理：${link.hint}（捷徑，這一頁不提供）`);
-        return `<g class="part part-${place}"${withState ? ' data-state="ok"' : ""}>
-        <title>${staticTitle}</title>${GEOMETRY[place]}
-      </g>`;
-      }
-      const title = esc(`${link.label} 管理：${link.hint}（不需要綁定）`);
-      return `<a class="part-link" href="${esc(link.href)}" aria-label="${esc(`${link.label} 管理：${link.hint}，不需要綁定`)}">
-      <g class="part part-${place}" data-link="${esc(link.key)}"${withState ? ' data-state="ok"' : ""}>
-        <title>${title}</title>${GEOMETRY[place]}
-      </g>
-    </a>`;
+      return `<g class="part part-${place}">
+      <title>${esc(PLACE_TEXT[place] ?? place)}（尚未安裝插槽定義）</title>${GEOMETRY[place]}
+    </g>`;
     }
     return "";
   }).join("\n  ");
@@ -495,7 +400,7 @@ export function robotSVG(slots: SlotStatus[], options: RobotViewOptions = {}): s
     <title id="robot-title">${esc(options.title ?? "Ai-Cubes 插槽狀態")}</title>
     <desc id="robot-desc">${esc(
       options.desc ??
-        "機器人的每個部位是一個插槽，顏色代表狀態：綠＝就緒、橘＝待設定、紅＝異常、灰虛線＝未綁定。部位右上角有藍色向上箭頭＝這個插槽的 Cube 有更新的已發佈版本（狀態色不變，滑過或點開可看版本）。點部位進入它的綁定與設定頁；左右手是 Skill 與 Assistant 管理頁的捷徑，不需要綁定，所以固定是綠的。身上七個位子是七個核心插槽：頭、身體、兩腳、兩個徽章、右腳旁的鬧鐘（排程）。眼睛是全部核心插槽的整體狀態，全部就緒才會變綠；下方選配插槽（市集、稽核）的異常不影響眼睛。",
+        "機器人的每個部位是一個插槽，顏色代表狀態：綠＝就緒、橘＝待設定、紅＝異常、灰虛線＝未綁定。部位右上角有藍色向上箭頭＝這個插槽的 Cube 有更新的已發佈版本（狀態色不變，滑過或點開可看版本）。點部位進入它的綁定與設定頁。六個部位是六個核心插槽：頭（ai）、身體（agent）、左手（embedding）、右手（systemone）、左腳（policy）、右腳（schedule）。眼睛是全部核心插槽的整體狀態，全部就緒才會變綠；下方選配插槽（市集、稽核、資料庫）的異常不影響眼睛。",
     )}</desc>
     <ellipse class="ground" cx="360" cy="598" rx="178" ry="18"/>
     ${groups}

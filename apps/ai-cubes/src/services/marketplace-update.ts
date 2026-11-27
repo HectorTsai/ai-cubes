@@ -19,7 +19,6 @@
 import {
   getInstallation,
   getCubeVersionByRef,
-  listWorkspaces,
   listInstallationSecrets,
   setInstallationVersion,
   verifyAgainstScope,
@@ -112,7 +111,7 @@ export async function rebindPlatformCubeVersion(
       version: target,
       status: "unverified",
     };
-    const check = await verifyAgainstScope(deps.store, candidate, await deps.workspaces.resolver());
+    const check = await verifyAgainstScope(deps.store, candidate);
     if (!check.ok) {
       result.skipped.push({
         slot: row.slot,
@@ -126,7 +125,7 @@ export async function rebindPlatformCubeVersion(
     // 換版本後重新驗證；失敗就換回舊版，平台維持可用。
     await setInstallationVersion(deps.store, installation.id, target.id);
     await reloadPlatformSlot(deps, row.slot);
-    const after = await verifyBoundInstallation(deps.store, installation.id, await deps.workspaces.resolver());
+    const after = await verifyBoundInstallation(deps.store, installation.id);
     if (!after.ok) {
       await setInstallationVersion(deps.store, installation.id, row.version_id);
       await reloadPlatformSlot(deps, row.slot);
@@ -141,25 +140,8 @@ export async function rebindPlatformCubeVersion(
     result.rebound.push({ slot: row.slot, from: row.version, to: version });
   }
 
-  // 「還有幾個**其他**工作區的安裝停在舊版」：一個工作區一個庫，所以只能逐一
-  // 去問（`forWorkspace()` 有連線快取）。自己這一個不算 —— 它剛剛就是被更新的
-  // 那一個。
-  const self = await deps.workspaces.currentId();
-  let stale = 0;
-  for (const workspace of await listWorkspaces(deps.system)) {
-    if (workspace.id === self || !workspace.db) continue;
-    const store = await deps.workspaces.forWorkspace(workspace.id);
-    if (!store) continue;
-    const row = await store.get<{ n: number }>(
-      `SELECT COUNT(*) AS n
-         FROM cube_installations i
-         JOIN cube_versions v ON v.id = i.cube_version_id
-        WHERE v.cube_id = ? AND v.version <> ?`,
-      cubeId,
-      version,
-    );
-    stale += Number(row?.n ?? 0);
-  }
+  // 單節點只有一個庫：沒有「其他工作區」的安裝了停在哪一版這種問題。
+  const stale = 0;
   result.workspaceInstalls = stale;
   return result;
 }

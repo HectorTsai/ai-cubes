@@ -7,7 +7,6 @@ import type {
 } from "@aicubes/kernel";
 import type {
   CubeVersionRecord,
-  DeveloperAccess,
   MarketplaceCubeEntry,
   PageModel,
   PlatformSettings,
@@ -76,7 +75,7 @@ const typeNames: Record<string, string> = {
  * 改了一邊就會出現「畫面寫訪客、助手說 guest」這種不一致。
  */
 function userRoleLabel(role: string): string {
-  if (role === "system_admin") return "系統管理員";
+  if (role === "owner") return "系統管理員";
   if (role === "developer") return "開發者";
   return "訪客";
 }
@@ -1357,19 +1356,6 @@ function probeBlock(slot: string, probe: SlotProbeView | null): string {
 }
 
 /** 開發者政策的一個選項（三選一，不要兩個 checkbox：會出現「兩個都勾」）。 */
-function policyOption(
-  value: DeveloperAccess,
-  label: string,
-  hint: string,
-  current: DeveloperAccess,
-): string {
-  return `<label class="label cursor-pointer justify-start gap-2 py-1">
-          <input class="radio radio-sm" type="radio" name="developerAccess" value="${value}" ${
-            current === value ? "checked" : ""
-          } />
-          <span class="label-text text-xs"><span class="font-medium">${esc(label)}</span> — ${esc(hint)}</span>
-        </label>`;
-}
 
 /**
  * 單一插槽的頁面（`/bindings/<slot>`）。兩個頁籤：
@@ -1417,8 +1403,6 @@ export function adminSlotPage(input: {
    */
   notOnShelf?: string[];
   installation: InstallationView | null;
-  /** 開發者政策（只有系統工作區的綁定有）。 */
-  developerAccess: DeveloperAccess;
   /** AI 插槽的 `OPENAI_API_KEY` 是否已存在。 */
   hasSecret?: boolean;
   /** 表單要顯示的值；沒給就顯示已存的設定（測試失敗時是使用者剛送出的值）。 */
@@ -1457,7 +1441,7 @@ export function adminSlotPage(input: {
    */
   slotPanel?: string | null;
 }): string {
-  const { user, slot, versions, installation, developerAccess, status, ok, error, warn } = input;
+  const { user, slot, versions, installation, status, ok, error, warn } = input;
   const tab: SlotTab = input.tab === "config" ? "config" : "bind";
   const def = input.def;
   // 插槽名字：優先用呼叫端給的對照表，沒有就退回 key（自訂插槽不會有名字）。
@@ -1537,8 +1521,6 @@ export function adminSlotPage(input: {
           </div>
         </div>`
       : "";
-  // 能不能開放給工作區繼承，寫在插槽定義裡（`db`／`store`／`auth` 一律 false）。
-  const inheritable = def.inheritable === true;
   const config = input.values ?? installation?.config ?? {};
 
   // 有新版可用：畫在這裡（而不是只在綁定總覽）才看得到「你現在選的是哪一版」。
@@ -1634,16 +1616,6 @@ export function adminSlotPage(input: {
           )
           .join("")}
 
-        ${
-          inheritable
-            ? `<fieldset class="form-control gap-1">
-          <legend class="label-text mb-1">開發者工作區可以用這個插槽嗎？</legend>
-          ${policyOption("off", "不可使用", "只有系統自己用；開發者沒自綁就是缺", developerAccess)}
-          ${policyOption("fallback", "可繼承", "開發者自己綁優先，沒綁才用這一個", developerAccess)}
-          ${policyOption("only", "只能用這一個", "開發者不可自綁，一律用這一個", developerAccess)}
-        </fieldset>`
-            : `<p class="text-xs text-base-content/50">這個插槽不開放給開發者工作區（db／store／auth／schedule 是租戶必須自備的）。</p>`
-        }
 
         <div class="flex flex-wrap gap-2">
           <button class="btn btn-primary btn-sm" type="submit">儲存並驗證契約</button>

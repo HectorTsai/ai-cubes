@@ -1,15 +1,15 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { ensureSystemSchema, ensureWorkspaceSchema } from "./schema";
+import { ensureSystemSchema } from "./schema";
 import type { PlatformStore, SqlParam } from "./platform-store";
 import { SerialQueue, SqlError } from "./platform-store";
 
 /**
- * `bun:sqlite` driver：**系統庫**（`data/platform.db`）用它，測試也用它。
+ * `bun:sqlite` driver：這一個資料庫（`data/system.db`）用它，測試也用它。
  *
- * 工作區庫由 db-cube 提供 driver（可能是遠端 MariaDB），兩邊都只用
- * `PlatformStore` 這個介面，所以呼叫端不必知道自己在跟哪一種資料庫說話。
+ * 單節點之後平台只有一個庫；`PlatformStore` 仍然是介面，因為測試與工具會用
+ * `:memory:`／暫存檔開自己的那一份。
  */
 
 function toParams(params: SqlParam[]): never[] {
@@ -110,39 +110,21 @@ export class SqliteStore implements PlatformStore {
   }
 }
 
-/**
- * 開一個「同一個檔裡有兩個角色的表」的 store —— **只給測試與示範**。
- *
- * 產品路徑沒有這種東西：系統庫走 `openSystemStore()`，工作區庫走 `storeFor()`，
- * 兩者永遠是兩個連線、兩個檔案（`docs/規格草案-工作區資料庫.md` §2）。
- * 但測試要驗的行為大半是「業務表怎麼寫」，一條 `:memory:` 兩套表最省事，
- * 所以這裡刻意留一個方便入口，並在名字上就寫清楚它不是產品路徑。
- */
+/** 開一個帶完整 schema 的庫（測試與工具用的方便入口；產品路徑走 `openSystemStore()`）。 */
 export async function openStore(path: string): Promise<PlatformStore> {
   const store = openRawStore(path);
   await ensureSystemSchema(store);
-  await ensureWorkspaceSchema(store);
-  return store;
-}
-
-/** 開一個**工作區庫**（13 張表）。產品路徑由 `storeFor()` 呼叫，測試可以直接用。 */
-export async function openWorkspaceStore(path: string): Promise<PlatformStore> {
-  const store = openRawStore(path);
-  await ensureWorkspaceSchema(store);
   return store;
 }
 
 /**
- * 開**系統庫**：`data/platform.db`，5 張表，用 `bun:sqlite` 直接開。
+ * 開資料庫：`data/system.db`，21 張表，用 `bun:sqlite` 直接開。
  *
  * 它不是 db-cube、不能改綁、不進插槽目錄（所以 AI 看不到它）—— 見
- * `docs/規格草案-工作區資料庫.md` §2.6。工作區庫走的是 `storeFor(workspaceId)`，
- * 由 db-cube 提供 driver，跟這條路完全分開。
+ * `docs/規格草案-系統資料庫.md` §2.1。路徑固定，「庫在哪」不再是狀態。
  */
 export async function openSystemStore(path: string): Promise<PlatformStore> {
-  const store = openRawStore(path);
-  await ensureSystemSchema(store);
-  return store;
+  return openStore(path);
 }
 
 /** 開一個不跑平台 migration 的 store（例如示範用的 shared.db）。 */
@@ -157,10 +139,11 @@ export function openRawStore(path: string): PlatformStore {
 
 const stores = new Map<string, PlatformStore>();
 
+/** 同一個路徑只開一次（CLI 工具用）。 */
 export async function getStore(path: string): Promise<PlatformStore> {
   const existing = stores.get(path);
   if (existing) return existing;
-  const store = await openWorkspaceStore(path);
+  const store = await openStore(path);
   stores.set(path, store);
   return store;
 }

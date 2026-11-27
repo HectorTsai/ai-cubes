@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "slot",
+  "id": "official.slot.embedding",
+  "version": "1.0.0",
+  "payload": {
+    "key": "embedding",
+    "name": "嵌入插槽",
+    "nameEn": "embedding-slot",
+    "hint": "把文字變成向量的模型：平台用它建 Skill／Assistant 的索引（左手）。沒綁或模型留空就退回關鍵字搜尋——不偷偷用 ai 代打，向量空間不同就是垃圾。",
+    "cubeType": "embedding-cube",
+    "core": true,
+    "place": "handLeft",
+    "capabilities": [
+      {
+        "capability": "embedding.provider",
+        "version": "^1.0"
+      }
+    ],
+    "optionalCapabilities": [],
+    "sortOrder": 25
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "slot",
+  "id": "official.slot.systemone",
+  "version": "1.0.0",
+  "payload": {
+    "key": "systemone",
+    "name": "決策模型插槽",
+    "nameEn": "systemone-slot",
+    "hint": "決策模型（右手）：輸入一段狀態、回機率判斷，不生成文字。平台第一版只用它挑 Skill；沒綁就不做，不拿 ai 代打。",
+    "cubeType": "systemone-cube",
+    "core": true,
+    "place": "handRight",
+    "capabilities": [
+      {
+        "capability": "systemone.decide",
+        "version": "^1.0"
+      }
+    ],
+    "optionalCapabilities": [],
+    "sortOrder": 35
+  }
+}

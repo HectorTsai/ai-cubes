@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OpenAI 相容嵌入設定",
+  "type": "object",
+  "properties": {
+    "baseUrl": {
+      "type": "string",
+      "format": "uri",
+      "title": "端點（根目錄）",
+      "description": "例如 https://api.openai.com/v1。這顆 Cube 會接 /embeddings。"
+    },
+    "model": {
+      "type": "string",
+      "title": "模型",
+      "x-immutable": true,
+      "description": "向量空間由模型決定：換模型＝索引全部重算，所以綁定後鎖住。"
+    },
+    "dimensions": {
+      "type": "integer",
+      "minimum": 64,
+      "maximum": 8192,
+      "title": "維度",
+      "x-immutable": true,
+      "description": "回傳向量的長度。跟模型一起鎖住：兩者不同就是兩套座標系。"
+    }
+  },
+  "required": ["baseUrl", "model"]
+}

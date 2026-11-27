@@ -24,7 +24,7 @@ import {
   listInstallations,
   getSkill,
   getSlot,
-  isBootstrapComplete,
+  isSetupCompleted,
   listAssistants,
   listAudit,
   listAuditActions,
@@ -63,7 +63,6 @@ import type { InstallationView, InstalledSlot, SqlParam } from "@aicubes/kernel"
 import type { SessionUser } from "@aicubes/shared";
 import type {
   CubeVersionRecord,
-  DeveloperAccess,
   MarketplaceCubeEntry,
   SlotDefinition,
 } from "@aicubes/shared";
@@ -80,19 +79,13 @@ import {
 } from "@aicubes/shared";
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
-import { requireAdmin, requireUser } from "../middleware/session";
-import { renderWorkspaceOverview, saveWorkspaceBinding } from "./console";
+import { requireOwner, requireUser } from "../middleware/session";
 import { executeRun } from "../gateway/execute";
 import {
   applySlotUpdates,
   ensureSystemInstallation,
   slotStatuses,
 } from "../services/bootstrap";
-import {
-  currentDbInstallation,
-  currentWorkspaceDb,
-  rebindWorkspaceDatabase,
-} from "../services/workspace-db";
 import { overviewStats } from "../services/overview-data";
 import { listUplineEntries } from "../services/upline-cache";
 import {
@@ -115,7 +108,12 @@ import {
   readApplicationKeyFingerprints,
   resetUplineApplication,
 } from "../services/upline-application";
-import { DOWNSTREAM_SLOT, loadDownstreamState } from "../services/downstream";
+import {
+  DOWNSTREAM_SLOT,
+  currentDownlineReview,
+  loadDownstreamState,
+  saveDownlineReview,
+} from "../services/downstream";
 import { pushDownlineDecision } from "../services/downline-decision";
 import { downstreamEndpointUrl } from "./marketplace-endpoint";
 import { listAiModels, probeAiEndpoint } from "../services/ai-probe";
@@ -502,13 +500,6 @@ async function publishedVersionOrThrow(deps: Deps, versionId: string): Promise<C
  * 表單送來的開發者政策。認不得的值**沿用舊的**，不要靜默降級成 `off` ——
  * 那會讓「我只改版本」變成「順手關掉開發者的繼承」。
  */
-function parseDeveloperAccess(
-  raw: unknown,
-  fallback: DeveloperAccess = "off",
-): DeveloperAccess {
-  const value = String(raw ?? "");
-  return value === "off" || value === "fallback" || value === "only" ? value : fallback;
-}
 
 export function adminRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
@@ -521,11 +512,9 @@ export function adminRoutes(deps: Deps) {
    * 綁定的寫入入口沒變 —— 每個插槽還是自己一頁（`/bindings/<slot>`）。
    */
   router.get("/overview", async (c) => {
-    if (!(await isBootstrapComplete(deps.system))) return c.redirect("/setup");
-    const actor = requireUser(c);
-    if (actor.role !== "system_admin") return renderWorkspaceOverview(c, deps);
-    const user = requireAdmin(c);
-    const statuses = await slotStatuses(deps.store, await deps.workspaces.resolver());
+    if (!(await isSetupCompleted(deps.store))) return c.redirect("/setup");
+    const user = requireOwner(c);
+    const statuses = await slotStatuses(deps.store);
     return c.html(
       adminOverviewPage({
         user,
@@ -541,7 +530,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.get("/cubes", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const versions = await listCubeVersions(deps.store);
     const boundVersionIds: string[] = [];
     for (const version of versions) {
@@ -569,7 +558,7 @@ export function adminRoutes(deps: Deps) {
   // 「安全刪除」：只刪未綁定、且同一個 Cube 已有更新已發佈版本的舊版。
   // 規則寫在 `deleteUnusedOldVersions()`；這裡只負責稽核與回報。
   router.post("/cubes/safe-delete", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     try {
       const result = await deleteUnusedOldVersions(deps);
       for (const ref of result.deleted) {
@@ -605,7 +594,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/cubes/upload", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     let body: Record<string, string | File>;
     try {
       body = (await c.req.parseBody()) as Record<string, string | File>;
@@ -648,7 +637,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/cubes/:id/status", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const body = await c.req.parseBody();
     const status = String(body.status ?? "");
     if (status !== "published" && status !== "security_hold" && status !== "deprecated") {
@@ -681,7 +670,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/cubes/:id/delete", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const version = await getCubeVersion(deps.store, c.req.param("id"));
     if (!version) throw Errors.notFound("Cube 版本不存在");
     const ref = `${version.cubeId}@${version.version}`;
@@ -708,7 +697,7 @@ export function adminRoutes(deps: Deps) {
   // 這一頁。綁定頁只列這裡的商品（`shelfIds()`），所以這一頁是「我有的貨」的
   // 唯一入口（種子與市集下載是另外兩條，但都會落在同一份 index.json）。
   router.get("/shelf", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const entries = readShelfIndex(deps);
     const states: Record<string, { installed: string | null }> = {};
     for (const entry of entries) states[entry.id] = await shelfInstallState(deps, entry);
@@ -724,7 +713,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/shelf/import", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     let body: Record<string, string | File>;
     try {
       body = (await c.req.parseBody()) as Record<string, string | File>;
@@ -768,7 +757,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/shelf/:id/install", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const id = c.req.param("id");
     const entry = readShelfIndex(deps).find((candidate) => candidate.id === id);
     if (!entry) throw Errors.notFound(`貨架上沒有 ${id}：先匯入它的 zip`);
@@ -797,7 +786,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/shelf/:id/remove", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const id = c.req.param("id");
     const result = removeFromShelf(deps, id);
     if (!result.removed) throw Errors.notFound(`貨架上沒有 ${id}`);
@@ -853,24 +842,16 @@ export function adminRoutes(deps: Deps) {
     } = {},
   ): Promise<string> {
     const binding = await getBinding(deps.store, slot);
-    // db 插槽在 `bindings` 沒有那一列（真相是系統庫 `workspaces.db`），所以它
-    // 的「安裝」是合成的 —— 少了這一段，設定頁會說「先選一個版本」，但選了也
-    // 永遠沒有 installation 可存。
     const installation = binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
-      : slot === "db"
-        ? await currentDbInstallation(deps)
-        : null;
+      : null;
     // 剛綁定、還沒存過設定時，先顯示那顆 Cube 在 manifest 宣告的預設值（畫面才有
     // 東西可以參考，而不是一堆空白）；已存的值一律優先。
     //
     // db 插槽的「目前設定」以系統庫 `workspaces.db` 為準，不看 `installation.config`：
     // 改設定／改綁之後，新值在系統庫那一列，這個 process 手上的連線快取還是舊的。
     // 照著舊值畫表單，管理員會看到自己剛存的設定沒生效、再存一次就把它改回去了。
-    const savedConfig =
-      slot === "db"
-        ? ((await currentWorkspaceDb(deps))?.config ?? installation?.config)
-        : installation?.config;
+    const savedConfig = installation?.config;
     const values =
       extra.values ??
       (installation
@@ -920,7 +901,6 @@ export function adminRoutes(deps: Deps) {
       const missing = await missingRequiredSlots(
         deps.store,
         version.manifest,
-        await deps.workspaces.resolver(),
       );
       if (missing.length > 0) missingSlots[version.id] = missing;
       const api = verifySlotCapability(version.manifest, installedSlot);
@@ -944,7 +924,6 @@ export function adminRoutes(deps: Deps) {
       installation,
       // 沒有綁定時，可繼承的插槽預設 `fallback`（跟 `setBinding()` 的預設一致）；
       // 不可繼承的（db／store／auth／schedule）固定 `off`。
-      developerAccess: binding?.developer_access ?? (def.inheritable ? "fallback" : "off"),
       hasSecret: installation
         ? Boolean(await getInstallationSecret(deps.store, installation.id, AI_SECRET_KEY))
         : false,
@@ -952,17 +931,11 @@ export function adminRoutes(deps: Deps) {
       probe: extra.probe,
       doc,
       schemaError,
-      presentSecrets:
-        slot === "db"
-          ? // db 的憑據在系統庫的 `workspaces.db`（加密），不是工作區庫的 `secrets` 表。
-            Object.keys((await currentWorkspaceDb(deps))?.secrets ?? {})
-          : installation
-            ? await _listSecretNames(deps.store, installation.id)
-            : [],
+      presentSecrets: installation ? await _listSecretNames(deps.store, installation.id) : [],
       locks: undefined,
       configErrors: extra.configErrors,
       canTest: extra.canTest,
-      status: (await slotStatuses(deps.store, await deps.workspaces.resolver())).find((item) => item.slot === slot) ?? null,
+      status: (await slotStatuses(deps.store)).find((item) => item.slot === slot) ?? null,
       ok: extra.ok ?? null,
       error: extra.error ?? null,
       warn: extra.warn ?? null,
@@ -1157,8 +1130,7 @@ export function adminRoutes(deps: Deps) {
   // 每個插槽一頁：機器人身上的部位與下方擴充排都連到這裡（`services/slots.ts:slotHref`）。
   router.get("/bindings/:slot", async (c) => {
     // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
-    if (requireUser(c).role !== "system_admin") return c.redirect("/overview");
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const slot = c.req.param("slot");
     return c.html(
       await slotPageHtml(user, slot, {
@@ -1174,8 +1146,7 @@ export function adminRoutes(deps: Deps) {
   // 必須註冊在 `/bindings/:slot` 之前，否則 `slot` 會吃到 `update`。
   router.post("/bindings/update", async (c) => {
     // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
-    if (requireUser(c).role !== "system_admin") return c.redirect("/overview");
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const body = await c.req.parseBody();
     const only = String(body.slot ?? "").trim();
     const results = await applySlotUpdates(deps, only ? { slots: [only] } : {});
@@ -1201,7 +1172,7 @@ export function adminRoutes(deps: Deps) {
     const failed = results.filter((result) => !result.ok);
     // 更新完的整批再驗一次：新 provider 可能讓原本不合格的插槽恢復，或反過來。
     if (updated.length > 0) {
-      const checks = await verifyBoundScope(deps.store, await deps.workspaces.resolver());
+      const checks = await verifyBoundScope(deps.store);
       const broken = checks.filter((check) => !check.ok);
       if (broken.length > 0) {
         return c.redirect(
@@ -1241,8 +1212,7 @@ export function adminRoutes(deps: Deps) {
   // 綁定只決定「用哪個版本」；設定在 `/settings`。兩件事分開 POST，畫面才分得開。
   router.post("/bindings/:slot", async (c) => {
     const actor = requireUser(c);
-    if (actor.role !== "system_admin") return saveWorkspaceBinding(c, deps);
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const slot = c.req.param("slot");
     const installedSlot = await getSlot(deps.store, slot);
     if (!installedSlot) throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先到「我的貨架」安裝插槽定義）`);
@@ -1269,7 +1239,6 @@ export function adminRoutes(deps: Deps) {
         await setBinding(
           deps.store,
           { slot, installationId: null, bindingMode: "none" },
-          { system: true },
         );
       } else {
         await deleteBinding(deps.store, slot);
@@ -1326,7 +1295,6 @@ export function adminRoutes(deps: Deps) {
     const missing = await missingRequiredSlots(
         deps.store,
         version.manifest,
-        await deps.workspaces.resolver(),
       );
     if (missing.length > 0) {
       await writeAudit(deps.store, {
@@ -1372,41 +1340,6 @@ export function adminRoutes(deps: Deps) {
         ? current.config
         : { ...((version.manifest.defaultConfig as Record<string, unknown> | undefined) ?? {}) };
 
-    // db 插槽換的不只是「用哪個版本」，而是**平台的資料要搬到另一個資料庫**。
-    // 所以走專屬流程：先確認新庫可用、搬完驗證列數、寫好連線，最後要求重啟。
-    // 這裡刻意不做熱切換 —— 同一個 process 中途換 store 會讓請求前後讀到兩份資料。
-    if (slot === "db") {
-      // 換到需要密碼的資料庫（例如 MariaDB）時，密碼欄就在「綁定與版本」頁：
-      // 收下來跟連線 JSON 一起加密存進系統庫；留空＝沿用已存密文（同一個 key）。
-      const typedSecrets: Record<string, string> = {};
-      for (const secret of version.manifest.secrets ?? []) {
-        const value = String(body[`secret.${secret.key}`] ?? "").trim();
-        if (value) typedSecrets[secret.key] = value;
-      }
-      const outcome = await rebindWorkspaceDatabase(deps, version, config, typedSecrets);
-      await writeAudit(deps.store, {
-        actorType: "user",
-        actorId: user.id,
-        action: "binding.platform.update",
-        resource: slot,
-        result: outcome.ok ? "ok" : "error",
-        detail: { slot, cubeId: version.cubeId, cubeVersion: version.version },
-      });
-      if (!outcome.ok) {
-        return c.redirect(
-          `/bindings/db?tab=bind&error=${encodeURIComponent(
-            `未切換資料庫，原本的綁定與資料都保留：${outcome.reason}`,
-          )}`,
-        );
-      }
-      return c.redirect(
-        `/bindings/db?tab=bind&ok=${encodeURIComponent(
-          // 換庫＝在新庫上重來（這一版不搬資料，見 services/workspace-db.ts）。
-          `已改綁到 ${version.cubeId}@${version.version}（${outcome.engine}），` +
-            `新資料庫已建好表。請重啟平台讓新的資料庫生效。`,
-        )}`,
-      );
-    }
     // 綁定即驗證：先在記憶體以候選 installation 驗證契約，失敗不動既有綁定。
     const candidate: InstallationView = {
       id: "pending",
@@ -1416,7 +1349,7 @@ export function adminRoutes(deps: Deps) {
       isolationLevel: "worker",
       version,
     };
-    const check = await verifyAgainstScope(deps.store, candidate, await deps.workspaces.resolver());
+    const check = await verifyAgainstScope(deps.store, candidate);
     if (!check.ok) {
       await writeAudit(deps.store, {
         actorType: "user",
@@ -1438,13 +1371,11 @@ export function adminRoutes(deps: Deps) {
       {
         slot,
         installationId,
-        developerAccess: parseDeveloperAccess(body.developerAccess, existing?.developer_access),
       },
-      { system: true },
     );
     await reloadPlatformSlot(deps, slot);
     // 新綁定的 provider 可能讓先前 unverified 的插槽通過，重新驗證整個 scope。
-    const results = await verifyBoundScope(deps.store, await deps.workspaces.resolver());
+    const results = await verifyBoundScope(deps.store);
     const failed = results.filter((result) => !result.ok);
     await writeAudit(deps.store, {
       actorType: "user",
@@ -1477,7 +1408,7 @@ export function adminRoutes(deps: Deps) {
    * 公鑰封存。所以按了申請之後，這台手上有的是「申請編號」與「私鑰」（加密存放）。
    */
   router.post("/bindings/upline/application", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     try {
       const result = await applyForUpline(deps);
       return c.redirect(
@@ -1499,7 +1430,7 @@ export function adminRoutes(deps: Deps) {
    * 所以「手動查」與「自動查」不可能得出兩個答案。
    */
   router.post("/bindings/upline/application/check", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const result = await checkUplineApplication(deps, { force: true });
     if (result.error) {
       return c.redirect(
@@ -1522,19 +1453,15 @@ export function adminRoutes(deps: Deps) {
   // 設定：AI 插槽是有名字的欄位，其餘插槽用 cube 自帶的 schema 畫表單。
   router.post("/bindings/:slot/settings", async (c) => {
     // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
-    if (requireUser(c).role !== "system_admin") return c.redirect("/overview");
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const slot = c.req.param("slot");
     if (!(await slotDef(deps.store, slot))) {
       throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先到「我的貨架」安裝插槽定義）`);
     }
     const binding = await getBinding(deps.store, slot);
-    // db 插槽沒有 `bindings` 那一列：它的「安裝」從系統庫 `workspaces.db` 合成。
     const installation = binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
-      : slot === "db"
-        ? await currentDbInstallation(deps)
-        : null;
+      : null;
     if (!installation) throw Errors.badRequest("這個插槽還沒綁定 Cube，先在「綁定與版本」選一個版本");
     const body = await c.req.parseBody();
     let config: Record<string, unknown>;
@@ -1598,11 +1525,7 @@ export function adminRoutes(deps: Deps) {
       const parseResult = parseConfigValues(doc, {
         raw: body,
         existing: installation.config,
-        presentSecrets:
-          slot === "db"
-            ? // db 的憑據在系統庫 `workspaces.db`（加密），不是工作區庫的 `secrets` 表。
-              Object.keys((await currentWorkspaceDb(deps))?.secrets ?? {})
-            : await _listSecretNames(deps.store, installation.id),
+        presentSecrets: await _listSecretNames(deps.store, installation.id),
       });
       configErrors = parseResult.errors;
       formValues = formValuesWithSecrets(parseResult.values, parseResult.secrets);
@@ -1623,47 +1546,6 @@ export function adminRoutes(deps: Deps) {
           configErrors,
           canTest: await canTest(slot),
         }),
-      );
-    }
-
-    // db 插槽的「設定」決定的是**這個工作區的資料放在哪個資料庫**：改了設定就可能
-    // 換到另一個實體資料庫。所以不能只寫 `cube_installations.config_json` ——
-    // 真相是系統庫的 `workspaces.db`（完整連線 JSON，含加密憑據；`bindings` 裡
-    // 沒有 db 這一列）。走跟改綁同一條路：先確認新庫可用、建好表，才寫連線；
-    // 失敗就維持原狀。這輪表單打的密碼一併帶進去（留空＝沿用已存密文）。
-    if (slot === "db") {
-      const outcome = await rebindWorkspaceDatabase(
-        deps,
-        installation.version,
-        config,
-        secretsToWrite,
-      );
-      await writeAudit(deps.store, {
-        actorType: "user",
-        actorId: user.id,
-        action: "binding.platform.settings",
-        resource: slot,
-        result: outcome.ok ? "ok" : "error",
-        detail: {
-          slot,
-          cubeId: installation.version.cubeId,
-          cubeVersion: installation.version.version,
-        },
-      });
-      if (!outcome.ok) {
-        return c.html(
-          await slotPageHtml(user, slot, {
-            tab: "config",
-            values: formValues,
-            canTest: await canTest(slot),
-            error: `未變更資料庫，原本的檔案與資料都保留：${outcome.reason}`,
-          }),
-        );
-      }
-      return c.redirect(
-        `/bindings/db?tab=config&ok=${encodeURIComponent(
-          `設定已儲存並重建資料庫表（${outcome.engine}）。請重啟平台讓新設定生效。`,
-        )}`,
       );
     }
 
@@ -1691,7 +1573,7 @@ export function adminRoutes(deps: Deps) {
     }
     // 存完就重載：保留天數／每頁筆數是載入時交給 cube 的，不重載就還是舊行為。
     await reloadPlatformSlot(deps, slot);
-    const results = await verifyBoundScope(deps.store, await deps.workspaces.resolver());
+    const results = await verifyBoundScope(deps.store);
     const failed = results.filter((result) => !result.ok);
     await writeAudit(deps.store, {
       actorType: "user",
@@ -1743,8 +1625,7 @@ export function adminRoutes(deps: Deps) {
   // 其餘插槽的設定只有那顆 Cube 看得懂，交給它自己的 `probe(ctx)`。
   router.post("/bindings/:slot/test", async (c) => {
     // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
-    if (requireUser(c).role !== "system_admin") return c.redirect("/overview");
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const slot = c.req.param("slot");
     if (slot !== "ai") return await schemaSlotProbe(user, slot, c);
     const binding = await getBinding(deps.store, "ai");
@@ -1827,8 +1708,7 @@ export function adminRoutes(deps: Deps) {
   // 金鑰優先用表單上的：使用者常常是「貼新金鑰 → 想先確認清單 → 才存檔」。
   router.post("/bindings/:slot/models", async (c) => {
     // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
-    if (requireUser(c).role !== "system_admin") return c.redirect("/overview");
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const slot = c.req.param("slot");
     if (slot !== "ai") throw Errors.notFound("只有 AI 插槽提供模型清單");
     const binding = await getBinding(deps.store, "ai");
@@ -1900,8 +1780,7 @@ export function adminRoutes(deps: Deps) {
   // 用**表單上的值**去問（不是已存的值）：第一次設定時資料庫根本還沒存過，只有表單上有。
   router.post("/bindings/:slot/config/options", async (c) => {
     // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
-    if (requireUser(c).role !== "system_admin") return c.redirect("/overview");
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const slot = c.req.param("slot");
     if (!(await slotDef(deps.store, slot))) {
       throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先到「我的貨架」安裝插槽定義）`);
@@ -1978,7 +1857,7 @@ export function adminRoutes(deps: Deps) {
    * 「還沒有上線」的空狀態，而不是一個假裝有貨的頁面。
    */
   router.get("/marketplace", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     let error: string | null = c.req.query("error") ?? null;
     // 先刷新上線狀態：選單是模組快取，這裡讀一次順便把它跟上資料庫。
     const upline = await loadUplineState(deps);
@@ -2057,7 +1936,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/marketplace/:id/download", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const loaded = await loadMarketplace(deps);
     if (!loaded) {
       throw Errors.badRequest(
@@ -2120,7 +1999,7 @@ export function adminRoutes(deps: Deps) {
 
       let verifyNote = "";
       if (kind === "slot") {
-        const failed = (await verifyBoundScope(deps.store, await deps.workspaces.resolver())).filter((result) => !result.ok);
+        const failed = (await verifyBoundScope(deps.store)).filter((result) => !result.ok);
         if (failed.length > 0) {
           verifyNote = `；但有 ${failed.length} 個既有綁定未通過重驗：${failed
             .flatMap((item) => item.reasons)
@@ -2265,7 +2144,7 @@ export function adminRoutes(deps: Deps) {
     let token: string;
     try {
       token = await signDownlineDecision(
-        deps.system,
+        deps.store,
         deps.config.masterKey,
         deps.config.publicUrl,
         applicationId,
@@ -2293,7 +2172,7 @@ export function adminRoutes(deps: Deps) {
    */
   async function signingKeyFingerprint(): Promise<string | null> {
     try {
-      const key = await getActiveJwtKey(deps.system);
+      const key = await getActiveJwtKey(deps.store);
       return key ? publicKeyFingerprint(key.public_pem) : null;
     } catch {
       return null;
@@ -2301,7 +2180,7 @@ export function adminRoutes(deps: Deps) {
   }
 
   router.get("/downline", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const door = await loadDownstreamState(deps);
     const outbound = await getBinding(deps.store, MARKETPLACE_SLOT);
     return c.html(
@@ -2313,14 +2192,30 @@ export function adminRoutes(deps: Deps) {
         applications: await applicationRows(),
         endpointUrl: downstreamEndpointUrl(deps.config.publicUrl),
         signingFingerprint: await signingKeyFingerprint(),
+        review: await currentDownlineReview(deps),
         ok: c.req.query("ok") ?? null,
         error: c.req.query("error") ?? null,
       }),
     );
   });
 
+  /** 切換申請的審查方式（`manual`／`auto`）。 */
+  router.post("/downline/review", async (c) => {
+    requireOwner(c);
+    const body = await c.req.parseBody();
+    const review = String(body.review ?? "") === "auto" ? "auto" : "manual";
+    await saveDownlineReview(deps, review);
+    return c.redirect(
+      `/downline?ok=${encodeURIComponent(
+        review === "auto"
+          ? "已改成自動審查：受理後當場核准（名冊上限 200 台）"
+          : "已改回人工審查：先前自動核准的下線不受影響",
+      )}`,
+    );
+  });
+
   router.post("/downline", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const door = await loadDownstreamState(deps);
     if (!door.cubeId) {
       return c.redirect(
@@ -2361,6 +2256,7 @@ export function adminRoutes(deps: Deps) {
         applications: await applicationRows(),
         endpointUrl: downstreamEndpointUrl(deps.config.publicUrl),
         signingFingerprint: await signingKeyFingerprint(),
+        review: await currentDownlineReview(deps),
         newPlain: created.plain,
         newLabel: created.row.label,
       }),
@@ -2368,7 +2264,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/downline/:id/revoke", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const id = c.req.param("id");
     const revoked = await revokeDownline(deps.store, id);
     if (!revoked) {
@@ -2394,7 +2290,7 @@ export function adminRoutes(deps: Deps) {
    * 對方有自己的定時查詢，一分鐘內會拿到同一段密文。
    */
   router.post("/downline/applications/:id/approve", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const id = c.req.param("id");
     const row = await getDownlineApplication(deps.store, id);
     if (!row) {
@@ -2433,7 +2329,7 @@ export function adminRoutes(deps: Deps) {
 
   /** 按下「不同意」。拒絕不產生憑據，只把狀態寫成 `rejected`（對方可以再申請）。 */
   router.post("/downline/applications/:id/reject", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const id = c.req.param("id");
     const row = await getDownlineApplication(deps.store, id);
     if (!row) {
@@ -2476,7 +2372,7 @@ export function adminRoutes(deps: Deps) {
    * 那句話會很長（缺哪些 API、現在綁的是哪個版本），塞網址會被截斷也很難讀。
    */
   router.get("/skeleton", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const forceKey = (c.req.query("force") ?? "").trim();
     // 貨架只讀一次：畫晶片狀態要用，`?force=` 的確認卡也要用（同一份快照）。
     const market = snapshotShelf(deps);
@@ -2518,7 +2414,7 @@ export function adminRoutes(deps: Deps) {
    * （見 `DEFINITION_UNBIND_FORBIDDEN`）。
    */
   router.post("/skeleton/slots/update", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const body = await c.req.parseBody();
     const slotKey = String(body.slot ?? "").trim();
     const force = String(body.force ?? "") === "1";
@@ -2614,7 +2510,7 @@ export function adminRoutes(deps: Deps) {
 
     // 新定義可能讓其他已綁定的插槽不再合格（彼此的 `provides` 互相支撐），更新完
     // 立刻重驗一次，把名字講出來，而不是等管理員下次開頁面才發現。
-    const failed = (await verifyBoundScope(deps.store, await deps.workspaces.resolver())).filter((check) => !check.ok);
+    const failed = (await verifyBoundScope(deps.store)).filter((check) => !check.ok);
     const notes = [];
     if (unbound) notes.push("新定義與原本的 Cube 不相容，已解除該綁定");
     if (report.direction === "down") notes.push("這是降級安裝");
@@ -2642,7 +2538,7 @@ export function adminRoutes(deps: Deps) {
    * 刪，而插槽頁的「移除插槽」按鈕本身也被同一條規則擋著，變成兩邊互踢。
    */
   router.post("/skeleton/slots/:key/delete", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const key = c.req.param("key");
     const body = await c.req.parseBody();
     const force = String(body.force ?? "") === "1";
@@ -2748,7 +2644,7 @@ export function adminRoutes(deps: Deps) {
   router.post("/admin/assistants/:id/chat", (c) => c.redirect(`/assistants/${c.req.param("id")}`));
 
   router.get("/assistants", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const [assistants, pages, resourceStates] = await Promise.all([
       listAssistants(deps.store),
       listPageAssistants(deps.store),
@@ -2767,7 +2663,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/assistants", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const parsed = assistantSchema.safeParse(parseAssistantForm(await c.req.formData()));
     if (!parsed.success) {
       return c.redirect(
@@ -2788,7 +2684,7 @@ export function adminRoutes(deps: Deps) {
 
   // 頁面對應必須排在 /assistants/:id 之前，否則 "pages" 會被當成 id。
   router.post("/assistants/pages", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const body = await c.req.parseBody();
     const parsed = pageAssistantSchema.safeParse({
       pageKey: String(body.pageKey ?? "").trim(),
@@ -2822,7 +2718,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/assistants/pages/delete", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const body = await c.req.parseBody();
     const raw = String(body.pageKey ?? "").trim();
     if (!raw) throw Errors.badRequest("缺少 pageKey");
@@ -2839,7 +2735,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.get("/assistants/:id", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const assistant = await getAssistant(deps.store, c.req.param("id"));
     if (!assistant) throw Errors.notFound("assistant 不存在");
     return c.html(
@@ -2854,7 +2750,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/assistants/:id", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const id = c.req.param("id");
     const parsed = assistantSchema.safeParse(parseAssistantForm(await c.req.formData()));
     if (!parsed.success) {
@@ -2875,7 +2771,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/assistants/:id/restore", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const assistant = await getAssistant(deps.store, c.req.param("id"));
     if (!assistant) throw Errors.notFound("assistant 不存在");
     try {
@@ -2898,7 +2794,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/assistants/:id/toggle", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const assistant = await getAssistant(deps.store, c.req.param("id"));
     if (!assistant) throw Errors.notFound("assistant 不存在");
     await setAssistantEnabled(deps.store, assistant.id, !assistant.enabled);
@@ -2914,7 +2810,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/assistants/:id/delete", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const assistant = await getAssistant(deps.store, c.req.param("id"));
     if (!assistant) throw Errors.notFound("assistant 不存在");
     await deleteAssistant(deps.store, assistant.id);
@@ -2938,8 +2834,7 @@ export function adminRoutes(deps: Deps) {
    * （`executeRun` 用它解析插槽與記帳）。
    */
   router.post("/assistants/:id/chat", async (c) => {
-    const user = requireAdmin(c);
-    if (!user.workspaceId) throw Errors.forbidden("這個帳號沒有工作區，無法試聊");
+    const user = requireOwner(c);
     const assistant = await getAssistant(deps.store, c.req.param("id"));
     if (!assistant) throw Errors.notFound("assistant 不存在");
     if (!assistant.enabled) {
@@ -2961,7 +2856,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.get("/skills", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const [skills, resourceStates] = await Promise.all([
       listSkills(deps.store),
       loadOfficialResourceStates(deps),
@@ -2978,7 +2873,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/skills", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const body = (await c.req.parseBody()) as Record<string, string | File>;
     let skill;
     try {
@@ -2998,7 +2893,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.get("/skills/:id", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const skill = await getSkill(deps.store, c.req.param("id"));
     if (!skill) throw Errors.notFound("Skill 不存在");
     return c.html(
@@ -3007,7 +2902,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/skills/:id", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const skill = await getSkill(deps.store, c.req.param("id"));
     if (!skill) throw Errors.notFound("Skill 不存在");
     const body = (await c.req.parseBody()) as Record<string, string | File>;
@@ -3037,7 +2932,7 @@ export function adminRoutes(deps: Deps) {
    * 也不接受「分叉後直接更新」。還原完 `source_hash` 重新對上，市集卡片就又能更新。
    */
   router.post("/skills/:id/restore", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const skill = await getSkill(deps.store, c.req.param("id"));
     if (!skill) throw Errors.notFound("Skill 不存在");
     try {
@@ -3060,7 +2955,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/skills/:id/toggle", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const skill = await getSkill(deps.store, c.req.param("id"));
     if (!skill) throw Errors.notFound("Skill 不存在");
     await setSkillEnabled(deps.store, skill.id, !skill.enabled);
@@ -3076,7 +2971,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.get("/admin/audit", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     // 管理員僅能查看平台級操作（規劃書 §4.6 / §5.2）。
     return c.html(
       adminAuditPage({
@@ -3090,7 +2985,7 @@ export function adminRoutes(deps: Deps) {
   // `/bindings/audit`。這裡只留「現在清一次」的入口。
   // 手動清一次過期稽核。跟每日排程走同一個函式，避免兩邊的「過期」定義漂移。
   router.post("/admin/settings/audit/purge", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     try {
       const result = await purgeExpiredAudit(deps.store, { actorId: user.id });
       return c.redirect(
@@ -3105,7 +3000,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.get("/admin/settings", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     // 未綁定的版本才可清理；清單同時用來呈現「手動清理」入口（規劃書 §1.1）。
     const versions = await Promise.all(
       (await listCubeVersions(deps.store)).map(async (version) => ({
@@ -3119,7 +3014,7 @@ export function adminRoutes(deps: Deps) {
     const auditStatus = await auditSinkStatus(deps.store);
     // 自動清理是排程插槽驅動的：沒綁定就什麼都不會跑，卡片必須講出來。
     const schedule = await scheduleStatus(deps.store);
-    const settings = await loadPlatformSettings(deps.system);
+    const settings = await loadPlatformSettings(deps.store);
     // 預設助手就是頁面對應的 `/`（`pageKeyCandidates()` 的最後一層）；
     // 系統設定只**顯示**它是誰，改要在 /assistants 改。
     const defaultAssistant = await resolveAssistantForPage(deps.store, "/");
@@ -3160,7 +3055,7 @@ export function adminRoutes(deps: Deps) {
    * 等到下一次重啟才換。
    */
   router.post("/admin/settings/site", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     const body = await c.req.parseBody();
     const parsed = platformSettingsSchema.safeParse({
       siteName: String(body.siteName ?? ""),
@@ -3188,7 +3083,7 @@ export function adminRoutes(deps: Deps) {
   });
 
   router.post("/admin/settings/cleanup", async (c) => {
-    const user = requireAdmin(c);
+    const user = requireOwner(c);
     try {
       const result = await cleanupUnusedVersions(deps);
       await writeAudit(deps.store, {

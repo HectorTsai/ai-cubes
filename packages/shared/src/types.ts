@@ -1,6 +1,11 @@
 import type { ResourceEntitlement } from "./schemas";
 
-export type Role = "system_admin" | "developer" | "guest";
+/**
+ * 唯一一種角色：擁有者（單節點規格 §2）。
+ *
+ * 欄位留著是為了未來加角色是擴充而不是重寫；`guest` 不是角色，是「沒帶 key 的請求」。
+ */
+export type Role = "owner";
 
 /** 內建 Cube 類型；僅作為 autocomplete 與內建邏輯使用，不是白名單。 */
 export const CORE_CUBE_TYPES = [
@@ -13,6 +18,9 @@ export const CORE_CUBE_TYPES = [
   "marketplace-cube",
   "schedule-cube",
   "tool-cube",
+  "embedding-cube",
+  "systemone-cube",
+  "downstream-cube",
 ] as const;
 
 export type CoreCubeType = (typeof CORE_CUBE_TYPES)[number];
@@ -52,24 +60,14 @@ export const SLOT_PLACES = [
   "handRight",
   "footLeft",
   "footRight",
-  "badgeLeft",
-  "badgeRight",
-  /**
-   * 左腳外側的購物袋：**目前沒有插槽用**（市集自 v1.3.0 起是選配、放擴充排）。
-   *
-   * 留著是因為舊的插槽定義還可能帶這個值，移除會讓那些定義驗不過。
-   */
-  "bagLeft",
-  /** 右腳外側的鬧鐘：排程插槽。 */
-  "clockRight",
-  /** 機器人下方的擴充排：不佔身體部位的插槽一律放這裡。 */
+  /** 機器人下方的擴充排：不佔身體部位的插槽一律放這裡（`db`／`store`／`auth`／市集）。 */
   "rack",
 ] as const;
 
 export type SlotPlace = (typeof SLOT_PLACES)[number];
 
-/** bound = 明確綁定；inherit = 交還上層；none = 拒絕繼承（阻斷 fallback）。 */
-export type BindingMode = "bound" | "inherit" | "none";
+/** `bound` = 綁了這一顆；`none` = 明確留白。沒有「交還上層」了（單節點沒有繼承）。 */
+export type BindingMode = "bound" | "none";
 
 export type InstallationStatus = "unverified" | "active" | "disabled" | "quarantined";
 
@@ -121,17 +119,10 @@ export interface SlotDefinition {
   /** 只接受這個 type 的 Cube（`ai-cube`、`audit-cube`…）。 */
   cubeType: string;
   /**
-   * 核心插槽（七大）：不可刪除、不可改 key／cubeType，且參與「平台就緒」判斷。
+   * 核心插槽（六顆）：不可刪除、不可改 key／cubeType，且參與「平台就緒」判斷。
    * 選配插槽（`audit`、`sandbox`…）不影響就緒，沒綁就是該能力不存在。
    */
   core: boolean;
-  /**
-   * 平台綁定可否開放給工作區繼承。
-   *
-   * `db`／`store`／`auth` 這類開發者必須自備的插槽一律 `false`（規劃書 §4.1）；
-   * 未宣告的插槽預設 `false` —— 繼承是特許，不是預設值。
-   */
-  inheritable: boolean;
   /** 畫在機器人哪個部位；預設 `rack`（擴充排）。 */
   place?: SlotPlace;
   /** 綁定時**必須**由這顆 Cube 的 `provides` 滿足的 API。 */
@@ -320,36 +311,19 @@ export interface SessionUser {
   displayName: string;
   role: Role;
   status: "active" | "suspended";
-  workspaceId: string | null;
-  workspaceSlug: string | null;
 }
 
-/**
- * 系統綁定上的「開發者政策」：開發者工作區這個插槽能不能用系統綁定的那一顆。
- *
- * - `off`：不能用（沒自綁就是缺）
- * - `fallback`：自己綁優先，沒綁才用系統的
- * - `only`：只能用系統的，**不可自綁**
- *
- * 只有系統工作區（＝平台本身）的綁定有這個欄位（平台規劃書 §4.5）。
- */
-export type DeveloperAccess = "off" | "fallback" | "only";
-
+/** 一個插槽的綁定：一個插槽一列，沒有工作區維度、沒有外借政策。 */
 export interface BindingRecord {
   id: string;
-  scope: "platform" | "workspace";
-  scopeKey: string;
-  workspaceId: string | null;
   slot: string;
   installationId: string | null;
   bindingMode: BindingMode;
-  developerAccess: DeveloperAccess;
   priority: number;
 }
 
 export interface InstallationRecord {
   id: string;
-  workspaceId: string | null;
   cubeVersionId: string;
   config: Record<string, unknown>;
   status: InstallationStatus;

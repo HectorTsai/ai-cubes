@@ -15,7 +15,7 @@ const ADMIN: SessionUser = {
   id: "u-admin",
   email: "admin@example.com",
   displayName: "管理員",
-  role: "system_admin",
+  role: "owner",
   status: "active",
   workspaceId: null,
   workspaceSlug: null,

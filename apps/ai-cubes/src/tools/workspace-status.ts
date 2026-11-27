@@ -1,9 +1,4 @@
-import {
-  getBinding,
-  listSlots,
-  resolveSlot,
-  usageSummary,
-} from "@aicubes/kernel";
+import { listSlots, resolveSlot, usageSummary } from "@aicubes/kernel";
 import type { ToolDefinition } from "./types";
 import { workspaceReadiness } from "../services/bootstrap";
 
@@ -53,13 +48,7 @@ export const workspaceStatusTool: ToolDefinition = {
     const lines: string[] = [];
 
     if (include === "all" || include === "slots") {
-      // 系統工作區就是平台本身（規劃書 §2）：它的綁定就是「平台的綁定」，
-      // 所以只講一層，不要讓模型把管理員自己的插槽講成「還缺 4 個」。
-      const isSystem = ctx.resolver.isSystem;
-      const readiness = await workspaceReadiness(ctx.store, ctx.resolver);
-      if (isSystem) {
-        lines.push("這是系統工作區（＝平台本身），下面的插槽就是平台的綁定。");
-      }
+      const readiness = await workspaceReadiness(ctx.store);
       lines.push(`工作區就緒：${readiness.ready ? "是" : "否"}`);
       const core = await listSlots(ctx.store, { core: true });
       if (core.length === 0) {
@@ -67,27 +56,13 @@ export const workspaceStatusTool: ToolDefinition = {
       } else {
         lines.push(`核心插槽（${core.length} 個）：`);
         for (const { definition } of core) {
-          const installation = await resolveSlot(ctx.store, definition.key, ctx.resolver);
+          const installation = await resolveSlot(ctx.store, definition.key);
           if (!installation) {
-            // 開發者沒綁、插槽又不可繼承時，講清楚是「你不能用」而不是「平台沒綁」。
-            const inheritable = definition.inheritable === true;
-            lines.push(
-              `- ${definition.key}（${definition.name}）：未綁定${
-                isSystem || inheritable ? "" : "（這個插槽要自己綁）"
-              }`,
-            );
+            lines.push(`- ${definition.key}（${definition.name}）：未綁定`);
             continue;
           }
           const { cubeId, version, status } = installation.version;
-          // 來源講出來，使用者才分得出「自己的」與「繼承系統工作區的」。
-          const own = await getBinding(ctx.store, definition.key);
-          const fromSystem =
-            !isSystem && !(own?.binding_mode === "bound" && own.installation_id === installation.id);
-          lines.push(
-            `- ${definition.key}（${definition.name}）：${cubeId}@${version}（${status}${
-              fromSystem ? "，繼承系統工作區" : ""
-            }）`,
-          );
+          lines.push(`- ${definition.key}（${definition.name}）：${cubeId}@${version}（${status}）`);
         }
       }
       lines.push(

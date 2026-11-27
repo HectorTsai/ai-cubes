@@ -9,7 +9,7 @@ import {
   deriveSubkey,
   ensureDirs,
   getMasterKey,
-  markBootstrapComplete,
+  markSetupCompleted,
   openStore,
   resolvePaths,
 } from "@aicubes/kernel";
@@ -60,7 +60,7 @@ describe("GET /overview 依角色分流", () => {
       email: "admin@example.com",
       displayName: "管理員",
       passwordHash: "x",
-      role: "system_admin",
+      role: "owner",
     });
     const adminWorkspace = await createWorkspace(store, {
       ownerEmail: admin.email,
@@ -85,7 +85,7 @@ describe("GET /overview 依角色分流", () => {
       (await createSession(store, { userId: dev.id, workspaceId: devWorkspace.id }, {})).token
     }`;
     // `/overview` 跟其他頁一樣：還沒 setup 就先去 `/setup`。
-    await markBootstrapComplete(store);
+    await markSetupCompleted(store);
   });
 
   afterAll(async () => {

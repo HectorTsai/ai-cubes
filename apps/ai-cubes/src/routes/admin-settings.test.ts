@@ -44,7 +44,7 @@ const USER: SessionUser = {
   id: "usr_settings_test",
   email: "settings@example.com",
   displayName: "測試管理員",
-  role: "system_admin",
+  role: "owner",
   status: "active",
   workspaceId: null,
   workspaceSlug: null,

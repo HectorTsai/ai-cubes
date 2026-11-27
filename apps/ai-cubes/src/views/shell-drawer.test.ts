@@ -105,7 +105,7 @@ describe("右側對話面板：寬度夠就固定張開", () => {
     const guest = layout({ title: "訪客", user: null, content: "<p>x</p>" });
     expect(guest).not.toContain("shell-main");
     expect(guest).not.toContain("shell-chat-toggle");
-    const system: SessionUser = { ...USER, id: "system", role: "system_admin" };
+    const system: SessionUser = { ...USER, id: "system", role: "owner" };
     const adminPage = layout({ title: "設定", user: system, content: "<p>x</p>" });
     expect(adminPage).not.toContain("shell-main");
   });

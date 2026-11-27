@@ -230,7 +230,6 @@ export async function ensureAuditBinding(deps: Deps): Promise<AuditBindingResult
     await setBinding(
       deps.store,
       { slot: AUDIT_SLOT, installationId, bindingMode: "bound" },
-      { system: true },
     );
     console.log(
       `[audit] 預設 audit-cube 換版：${installation.version.version} → ${version.version}`,
@@ -245,7 +244,6 @@ export async function ensureAuditBinding(deps: Deps): Promise<AuditBindingResult
   await setBinding(
     deps.store,
     { slot: AUDIT_SLOT, installationId, bindingMode: "bound" },
-    { system: true },
   );
   return { installationId, created: true };
 }

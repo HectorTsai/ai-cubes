@@ -1,0 +1,47 @@
+/**
+ * Official OpenAI-compatible embedding cube（`embedding.provider ^1.0`）。
+ *
+ * 契約：`embed({ texts, signal? }) → { vectors: number[][], model, dim }`
+ *
+ * 回傳的 `dim` 一定要跟設定的 `dimensions` 一致：平台拿它當「同一個向量空間」的
+ * 判準，兩個不同的值混在一起算餘弦只會得到看起來像分數的垃圾。
+ */
+export default {
+  async create(ctx) {
+    const baseUrl = String(ctx.config.baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
+    const model = String(ctx.config.model || "text-embedding-3-small");
+    const dimensions = Number(ctx.config.dimensions || 0);
+
+    return {
+      async embed(req) {
+        const apiKey = ctx.secrets.OPENAI_API_KEY;
+        if (!apiKey) throw new Error("OPENAI_API_KEY 尚未設定");
+        const texts = Array.isArray(req?.texts) ? req.texts.map((text) => String(text)) : [];
+        if (texts.length === 0) return { vectors: [], model, dim: dimensions };
+        const body = { model, input: texts };
+        if (dimensions > 0) body.dimensions = dimensions;
+        const res = await ctx.fetch(`${baseUrl}/embeddings`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+          body: JSON.stringify(body),
+          signal: req?.signal,
+        });
+        if (!res.ok) {
+          const detail = await res.text().catch(() => "");
+          throw new Error(`embeddings ${res.status}: ${detail.slice(0, 300)}`);
+        }
+        const json = await res.json();
+        const rows = Array.isArray(json?.data) ? json.data : [];
+        const vectors = rows
+          .slice()
+          .sort((left, right) => Number(left.index ?? 0) - Number(right.index ?? 0))
+          .map((row) => (Array.isArray(row.embedding) ? row.embedding.map(Number) : []));
+        const dim = vectors[0]?.length ?? dimensions;
+        if (dimensions > 0 && dim !== dimensions) {
+          throw new Error(`嵌入維度不符：設定 ${dimensions}，端點回 ${dim}`);
+        }
+        return { vectors, model, dim };
+      },
+    };
+  },
+};

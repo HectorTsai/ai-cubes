@@ -73,14 +73,7 @@ function navigation(user: SessionUser | null, active: string): string {
   if (!user) {
     return navGroup("選單", `${navLink("/", "首頁", active)}${navLink("/docs", "API 文件", active)}`);
   }
-  if (user.role === "system_admin") {
-    const workspaceLinks =
-      user.id === "system"
-        ? ""
-        : navGroup(
-            "我的工作區",
-            `${navLink("/app/keys", "API Keys", active)}${navLink("/app/usage", "用量", active)}`,
-          );
+  if (user.role === "owner") {
     return (
       navGroup(
         "平台管理",
@@ -103,29 +96,22 @@ function navigation(user: SessionUser | null, active: string): string {
       navGroup(
         "預設機器人",
         [
+          // `技能`／`助手` 進左側選單（v0.3）：它們本來就不用綁定，左右手改成真插槽
+          // 之後更不該靠手當入口。順序照「資源 → 貨 → 內容」。
           navLink("/cubes", "Cube 資源庫", active),
           navLink("/shelf", "我的貨架", active),
+          navLink("/skills", "技能", active),
+          navLink("/assistants", "助手", active),
           marketplaceMenuVisible(currentUpline()) ? navLink("/marketplace", "市集", active) : "",
           // `下線` 只有**有門**（`downstream` 插槽綁了）才出現：門就是「我收下線」
           // 這件事本身。沒門還給入口，等於開一頁「你還沒有資格」的空白頁 ——
           // 要收下線的人第一步是去 `/bindings/downstream` 綁一顆，不是來發憑據。
           downstreamReady(currentDownstream()) ? navLink("/downline", "下線", active) : "",
         ].join(""),
-      ) +
-      workspaceLinks
+      )
     );
   }
-  return navGroup(
-    "我的工作區",
-    [
-      navLink("/overview", "總覽", active),
-      navLink("/app/keys", "API Keys", active),
-      navLink("/app/catalog", "Cube 目錄", active),
-      navLink("/app/playground", "Playground", active),
-      navLink("/app/usage", "用量", active),
-      navLink("/app/audit", "稽核", active),
-    ].join(""),
-  );
+  return navGroup("選單", `${navLink("/", "首頁", active)}${navLink("/docs", "API 文件", active)}`);
 }
 
 /**
@@ -530,7 +516,7 @@ export function layout(input: {
 }): string {
   const { title, user, active = "", content, flash, pageModel } = input;
   const roleLabel =
-    user?.role === "system_admin" ? "系統管理員" : user?.role === "developer" ? "開發者" : "訪客";
+    user?.role === "owner" ? "系統管理員" : user?.role === "developer" ? "開發者" : "訪客";
   // 站名來自系統設定（`services/platform-settings.ts`）；測試與尚未載入時是 "Ai-Cubes"。
   const siteName = currentPlatformSettings().siteName;
   const hasChat = Boolean(user && user.id !== "system");

@@ -10,7 +10,6 @@
     "hint": "代理的執行策略（ReAct 等）；決定一輪對話怎麼用工具、怎麼收斂。",
     "cubeType": "agent-cube",
     "core": true,
-    "inheritable": true,
     "place": "body",
     "capabilities": [
       {

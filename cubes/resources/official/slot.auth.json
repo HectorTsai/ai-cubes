@@ -7,11 +7,10 @@
     "key": "auth",
     "name": "驗證插槽",
     "nameEn": "auth-slot",
-    "hint": "登入與帳號驗證。未綁定時只有系統管理員能用本機帳密登入；綁定後交給這顆 Cube 的會員（平台規劃書 §1.3）。",
+    "hint": "擁有者 App 的終端使用者登入（選配）。平台自己的登入是擁有者的本機密碼，不走這顆。",
     "cubeType": "auth-cube",
-    "core": true,
-    "inheritable": false,
-    "place": "badgeLeft",
+    "core": false,
+    "place": "rack",
     "capabilities": [
       {
         "capability": "auth.provider",

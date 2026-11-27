@@ -249,6 +249,15 @@ const PUBLIC_KEY_PATTERN = /^-----BEGIN PUBLIC KEY-----[\s\S]+-----END PUBLIC KE
  */
 export const MAX_PENDING_APPLICATIONS = 50;
 
+/**
+ * 自動核准的名冊上限（單節點規格 §4〈審查方式〉）。
+ *
+ * 自動核准沒有「有人在看」這道閘門，所以給它一個硬上限：到了就回 429，
+ * 要繼續收下線就先把審查方式切回 `manual` 或撤銷幾台。200 是「一台機器人真的
+ * 會合作的數量」的粗估，不是技術限制。
+ */
+export const MAX_AUTO_DOWNLINES = 200;
+
 function toApplicationView(row: DownlineApplicationRow): DownlineApplicationView {
   const { sealed_secret: sealed, ...view } = row;
   return { ...view, sealed: Boolean(sealed) };

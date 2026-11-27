@@ -1,0 +1,42 @@
+{
+  "schemaVersion": "1.0",
+  "id": "official.systemone.jev-compatible",
+  "name": "Jev 相容決策模型",
+  "nameEn": "jev-compatible-systemone-cube",
+  "version": "1.0.0",
+  "type": "systemone-cube",
+  "apiVersion": "^1.0.0",
+  "runtime": "worker",
+  "entry": "dist/index.js",
+  "configSchema": "config.schema.json",
+  "provides": [
+    {
+      "capability": "systemone.decide",
+      "version": "1.0"
+    }
+  ],
+  "requires": [],
+  "permissions": [
+    "net:https",
+    "log:write"
+  ],
+  "secrets": [
+    {
+      "key": "SYSTEMONE_API_KEY",
+      "required": false
+    }
+  ],
+  "limits": {
+    "timeoutMs": 20000,
+    "maxConcurrency": 8,
+    "memoryMb": 128
+  },
+  "owner": "Ai-Cubes",
+  "license": "internal",
+  "description": "決策模型：輸入一段狀態、回機率判斷（是非／選項／評分），不生成文字。相容 Jev 規格與其相容實作。",
+  "defaultConfig": {
+    "baseUrl": "https://api.jev.ai/v1",
+    "model": "jev-1"
+  },
+  "icon": "icon.png"
+}

@@ -59,7 +59,7 @@ export function slotStateLabel(status: SlotStatus, scope: "platform" | "workspac
   if (status.error) return "異常";
   if (scope === "platform") return status.bound ? "已綁定" : "未綁定";
   if (status.source === "blocked") return "拒絕繼承";
-  if (status.source === "inherited") return "繼承平台";
+  if (status.source === "upline") return "上線";
   if (status.source === "own") return "專屬";
   // 沒有 `source` 的替身（測試）至少要知道「有沒有綁」。
   return status.bound ? "專屬" : "未綁定";
@@ -192,7 +192,7 @@ export function overviewPage(input: OverviewInput): string {
 
   const scopeLabel = isPlatform
     ? "平台預設（系統工作區）"
-    : `工作區 ${user.workspaceSlug ?? "（未命名）"}`;
+    : "";
   const summary = isPlatform
     ? "這顆機器人現在長什麼樣、還缺什麼：資料庫、插槽的狀態、近 7 天的執行，以及每一個插槽的設定入口。"
     : "這個工作區現在長什麼樣、還缺什麼：資料庫、插槽的狀態（專屬／繼承／未綁）、近 7 天的執行，以及每個插槽的設定表單。";

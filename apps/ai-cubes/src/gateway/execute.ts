@@ -42,7 +42,6 @@ export interface ExecuteResult {
 }
 
 interface Actor {
-  workspaceId: string;
   apiKeyId: string | null;
   actorType: "api_key" | "user";
   actorId: string;
@@ -53,15 +52,13 @@ async function resolveActor(deps: Deps, input: ExecuteInput): Promise<Actor> {
     const found = await findApiKey(deps, input.apiKey);
     if (!found) throw Errors.invalidKey();
     return {
-      workspaceId: found.workspaceId,
       apiKeyId: found.key.id,
       actorType: "api_key",
       actorId: found.key.id,
     };
   }
-  if (input.user?.workspaceId) {
+  if (input.user) {
     return {
-      workspaceId: input.user.workspaceId,
       apiKeyId: null,
       actorType: "user",
       actorId: input.user.id,
@@ -108,7 +105,6 @@ function createFinalizer(
     await writeAudit(deps.store, {
       actorType: ctx.actor.actorType,
       actorId: ctx.actor.actorId,
-      workspaceId: ctx.workspaceId,
       action: "run.execute",
       resource: ctx.runId,
       result: status === "completed" ? "allow" : "error",
@@ -212,7 +208,7 @@ function enforceAssistantInput(
 export async function executeRun(deps: Deps, input: ExecuteInput): Promise<ExecuteResult> {
   const actor = await resolveActor(deps, input);
   // 從這裡開始，`deps.store` 就是**這次執行所屬的工作區**的庫。
-  return deps.workspaces.run(actor.workspaceId, () => executeInWorkspace(deps, input, actor));
+  return executeInWorkspace(deps, input, actor);
 }
 
 async function executeInWorkspace(
@@ -221,11 +217,12 @@ async function executeInWorkspace(
   actor: Actor,
 ): Promise<ExecuteResult> {
   // 平台就緒閘門：核心插槽（8 個）全部綁定後才接受執行請求（規劃書 §6）。
-  if (!(await isPlatformReady(deps.store, await deps.workspaces.resolver()))) {
+  if (!(await isPlatformReady(deps.store))) {
     throw Errors.platformNotReady();
   }
 
-  const workspaceId = actor.workspaceId;
+  // 單節點：稽核與信封的 `tenant` 只剩一個固定值（契約欄位留著，值不代表什麼）。
+  const workspaceId = "local";
 
   // Assistant 是唯一面對使用者的入口層（規劃書 §8.1）：
   // 先決定本次用哪個助手，再跑第一道安全檢查，之後才進 policy / agent。
@@ -267,7 +264,7 @@ async function executeInWorkspace(
     throw error;
   }
 
-  const policy = await evaluatePolicy(deps, workspaceId, input.request.input);
+  const policy = await evaluatePolicy(deps, input.request.input);
   if (policy.decision === "deny") {
     await writeAudit(deps.store, {
       actorType: actor.actorType,
@@ -286,8 +283,6 @@ async function executeInWorkspace(
   try {
     plan = await resolveExecutionPlan(
       deps.store,
-      workspaceId,
-      await deps.workspaces.resolver(),
       newId("run"),
       policy.decision,
       input.request.skill,
@@ -306,14 +301,10 @@ async function executeInWorkspace(
     throw Errors.platformNotReady(message);
   }
 
-  const resolver = await deps.workspaces.resolver();
-  const aiDetail = await resolveSlotDetail(deps.store, "ai", resolver);
+  const aiDetail = await resolveSlotDetail(deps.store, "ai");
   const aiInstallation = aiDetail.installation;
   if (!aiInstallation) throw Errors.platformNotReady("工作區尚未綁定人工智慧插槽");
-  // 金鑰跟著 installation 走。繼承來的那一顆住在**系統工作區**的庫裡，所以要
-  // 去那個庫讀金鑰 —— 在本地找會永遠找不到（跨庫就沒有 JOIN 了）。
-  const secretStore = aiDetail.source === "inherited" ? resolver.systemStore : deps.store;
-  const aiSecret = await getInstallationSecret(secretStore, aiInstallation.id, "OPENAI_API_KEY");
+  const aiSecret = await getInstallationSecret(deps.store, aiInstallation.id, "OPENAI_API_KEY");
   if (!aiSecret) {
     throw Errors.aiSecretMissing();
   }
@@ -367,7 +358,7 @@ async function executeInWorkspace(
     },
   };
   // 簽章金鑰是**平台級**的（只有一份），所以走系統庫，不是工作區庫。
-  const token = await signEnvelope(deps.system, deps.config.masterKey, claims);
+  const token = await signEnvelope(deps.store, deps.config.masterKey, claims);
 
   await startRun(deps.store, {
     id: runId,

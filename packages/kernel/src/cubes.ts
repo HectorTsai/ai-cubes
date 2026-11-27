@@ -2,7 +2,6 @@ import { Errors } from "@aicubes/shared";
 import type {
   BindingMode,
   CubeManifest,
-  DeveloperAccess,
   CubeType,
   CubeVersionRecord,
   ExecutionPlan,
@@ -12,7 +11,6 @@ import type {
 } from "@aicubes/shared";
 import type { PlatformStore } from "./platform-store";
 import { buildAssistantSystemPrompt } from "./assistants";
-import { isSlotInheritable } from "./slots";
 import type { AssistantRecord } from "./assistants";
 import { listEnabledSkills } from "./skills";
 import type { SkillRecord } from "./skills";
@@ -43,15 +41,13 @@ export interface InstallationRow {
 }
 
 /**
- * 插槽的綁定。**沒有 `workspace_id`**：這個 store 就是那一個工作區。
- *
- * `developer_access` 只有系統工作區那一列有意義（見 `resolveSlot()`）。
+ * 插槽的綁定。**沒有 `workspace_id`、沒有 `developer_access`**：一個插槽一列，
+ * 只有本機綁定、沒有繼承（單節點規格 §3.1）。
  */
 export interface BindingRow {
   slot: string;
   installation_id: string | null;
   binding_mode: BindingMode;
-  developer_access: DeveloperAccess;
   priority: number;
   created_at: number;
 }
@@ -234,8 +230,7 @@ export async function listBindings(store: PlatformStore): Promise<BindingRow[]> 
 /**
  * 寫一條綁定（UPSERT 手寫成 UPDATE + INSERT —— `ON CONFLICT` 是方言）。
  *
- * `system` 由呼叫端說明「這個 store 是不是系統工作區的那一個」，因為那是
- * **系統庫**才知道的事（`workspaces.kind`），工作區庫自己看不出來。
+ * 沒有政策欄位了：單節點沒有「要不要外借」這種事，插槽綁了就是這台機器人自己用。
  */
 export async function setBinding(
   store: PlatformStore,
@@ -243,18 +238,9 @@ export async function setBinding(
     slot: string;
     installationId?: string | null;
     bindingMode?: BindingMode;
-    developerAccess?: DeveloperAccess;
   },
-  options: { system: boolean },
 ): Promise<BindingRow> {
   const bindingMode: BindingMode = input.bindingMode ?? "bound";
-  // 沒指定政策時的預設值（2026-11-26）：可繼承的系統插槽＝`fallback`（開發者開箱
-  // 就能繼承，自己綁就蓋掉），其餘一律 `off`。不可繼承的插槽（`db`／`store`／
-  // `auth`／`schedule`）本來就只准自己綁 —— 預設值不能讓它們意外外借。
-  const inheritable = options.system ? await isSlotInheritable(store, input.slot) : false;
-  const developerAccess: DeveloperAccess =
-    input.developerAccess ?? (options.system && inheritable ? "fallback" : "off");
-
   if (bindingMode === "bound" && !input.installationId) {
     throw Errors.badRequest("bindingMode = bound 時必須指定 installationId");
   }
@@ -262,37 +248,21 @@ export async function setBinding(
     throw Errors.badRequest("只有 bindingMode = bound 才能指定 installationId");
   }
 
-  if (options.system) {
-    // 可不可以開放給開發者由插槽定義決定（`slots.inheritable`）。查不到
-    // 定義的插槽一律不行 —— 繼承是特許，`db`／`store`／`auth` 這類開發者
-    // 必須自備的插槽永遠不開放（規劃書 §4.1）。
-    if (developerAccess !== "off" && !inheritable) {
-      throw Errors.badRequest(`${input.slot} 插槽不可開放給開發者工作區`);
-    }
-  } else if (developerAccess !== "off") {
-    throw Errors.badRequest("開發者政策只能設定在系統工作區的綁定上");
-  }
-
   const existing = await getBinding(store, input.slot);
   if (existing) {
     await store.run(
-      `UPDATE bindings
-          SET installation_id = ?, binding_mode = ?, developer_access = ?
-        WHERE slot = ?`,
+      "UPDATE bindings SET installation_id = ?, binding_mode = ? WHERE slot = ?",
       input.installationId ?? null,
       bindingMode,
-      developerAccess,
       input.slot,
     );
   } else {
     await store.run(
-      `INSERT INTO bindings
-        (slot, installation_id, binding_mode, developer_access, priority, created_at)
-       VALUES (?, ?, ?, ?, 0, ?)`,
+      `INSERT INTO bindings (slot, installation_id, binding_mode, priority, created_at)
+       VALUES (?, ?, ?, 0, ?)`,
       input.slot,
       input.installationId ?? null,
       bindingMode,
-      developerAccess,
       Date.now(),
     );
   }
@@ -302,148 +272,77 @@ export async function setBinding(
 /**
  * 刪掉一條綁定。
  *
- * 與「寫 `binding_mode = 'none'`」不同：刪掉＝恢復繼承（往上找系統工作區），
- * `none` ＝我明確不要，連繼承都不找（見 `docs/規格草案-工作區資料庫.md` §4.1）。
+ * 與「寫 `binding_mode = 'none'`」不同：刪掉＝這個插槽回到「還沒綁」，
+ * `none` ＝明確留白（畫面上一樣是缺，但語意是「我不要」）。
  */
 export async function deleteBinding(store: PlatformStore, slot: string): Promise<void> {
   await store.run("DELETE FROM bindings WHERE slot = ?", slot);
 }
 
 /**
- * 解析一個插槽該用哪一顆（平台規劃書 §4.5；跨庫版本見
- * `docs/規格草案-工作區資料庫.md` §4.1）。
+ * 解析一個插槽該用哪一顆（單節點規格 §3.3）。
  *
- * - `source = "own"`：本地綁定（開發者自己綁的／系統工作區自己的）
- * - `source = "inherited"`：系統工作區那一顆（`fallback` 或 `only`）
- * - `source = "blocked"`：本地寫了 `none`，明確拒絕
- * - `source = "none"`：什麼都沒有
+ * 只有一種來源：**自己那一條綁定**。沒有繼承、沒有三態政策 —— 那段邏輯隨多租戶
+ * 一起拿掉了（v0.16 之後會多一種：上線宣告的 `provides`，見 P5）。
+ *
+ * - `source = "own"`：本機綁定
+ * - `source = "blocked"`：明確留白（`binding_mode = 'none'`）
+ * - `source = "none"`：沒有綁定
  */
 export interface SlotResolution {
   installation: InstallationView | null;
-  source: "own" | "inherited" | "blocked" | "none";
-  /** 系統綁定上的政策（`isSystem` 時＝自己那一條）。`null` ＝系統沒綁這個插槽。 */
-  systemBinding: BindingRow | null;
-  inheritable: boolean;
+  source: "own" | "upline" | "blocked" | "none";
+  /**
+   * 「這個插槽算不算有了」：本機綁了，或上線宣告提供它（`source = "upline"`）。
+   *
+   * 有它，呼叫端就不必各自記得「上線來源沒有 installation 也算就緒」
+   * （單節點規格 v0.16／§3.3）。
+   */
+  resolved: boolean;
+}
+
+/**
+ * 可以走上線繼承的插槽（**常數表，不加 DB 欄位**）。
+ *
+ * `embedding`／`policy`／`schedule` 刻意不在裡面：向量空間綁模型（上線一斷索引就
+ * 成孤兒）、政策與排程是「這台自己的決定」，借別人的等於把判斷權交出去。
+ */
+export const UPLINE_SLOTS: readonly string[] = ["ai", "agent", "systemone"];
+
+/** 上線宣告它提供哪幾顆核心插槽（`/.well-known/aicubes` 的 `upline.provides`）。 */
+export interface UplineSlotSource {
+  provides: readonly string[];
 }
 
 export async function resolveSlotDetail(
   store: PlatformStore,
   slot: string,
-  resolver: SlotResolver,
+  options: { upline?: UplineSlotSource | null } = {},
 ): Promise<SlotResolution> {
-  const inheritable = await isSlotInheritable(store, slot);
-  if (slot === "db") {
-    // 特例：`db` 的答案在系統庫（`workspaces.db`），不在這個庫裡。
-    return {
-      installation: resolver.db,
-      source: resolver.db ? "own" : "none",
-      systemBinding: null,
-      inheritable: false,
-    };
+  const own = await getBinding(store, slot);
+  if (own?.binding_mode === "none") {
+    return { installation: null, source: "blocked", resolved: false };
   }
-  const systemBinding = resolver.isSystem
-    ? await getBinding(store, slot)
-    : await getBinding(resolver.systemStore, slot);
-
-  // 0. 系統指定「只能用我這一顆」：開發者連自綁都不准，直接用系統的。
+  if (own?.installation_id) {
+    const installation = await getInstallation(store, own.installation_id);
+    return { installation, source: "own", resolved: Boolean(installation) };
+  }
+  // 沒有本機綁定（或那一列沒有安裝）：上線宣告提供它，就算解析得到。
   if (
-    !resolver.isSystem &&
-    inheritable &&
-    systemBinding?.developer_access === "only" &&
-    systemBinding.binding_mode === "bound" &&
-    systemBinding.installation_id
+    options.upline &&
+    UPLINE_SLOTS.includes(slot) &&
+    options.upline.provides.includes(slot)
   ) {
-    return {
-      installation: await getInstallation(resolver.systemStore, systemBinding.installation_id),
-      source: "inherited",
-      systemBinding,
-      inheritable,
-    };
+    return { installation: null, source: "upline", resolved: true };
   }
-
-  // 1. 本地這一條。
-  const own = resolver.isSystem ? systemBinding : await getBinding(store, slot);
-  if (own) {
-    if (own.binding_mode === "none") {
-      return { installation: null, source: "blocked", systemBinding, inheritable };
-    }
-    if (own.installation_id) {
-      return {
-        installation: await getInstallation(store, own.installation_id),
-        source: "own",
-        systemBinding,
-        inheritable,
-      };
-    }
-  }
-
-  // 2. 不可繼承的插槽到此為止（含「插槽定義不存在」）。
-  if (resolver.isSystem || !inheritable) {
-    return { installation: null, source: "none", systemBinding, inheritable };
-  }
-
-  // 3. `fallback` 才繼承；`off` 不外借（對方得自己綁）。
-  if (
-    !systemBinding ||
-    systemBinding.binding_mode !== "bound" ||
-    systemBinding.developer_access !== "fallback" ||
-    !systemBinding.installation_id
-  ) {
-    return { installation: null, source: "none", systemBinding, inheritable };
-  }
-  return {
-    installation: await getInstallation(resolver.systemStore, systemBinding.installation_id),
-    source: "inherited",
-    systemBinding,
-    inheritable,
-  };
-}
-
-/**
- * 系統工作區（＝平台）與「現在這個工作區」的關係。
- *
- * 這三件事只有**系統庫**答得出來，所以由應用層算好再傳進來：
- * 工作區庫裡沒有 `workspaces` 這張表，它也不該有。
- */
-export interface SlotResolver {
-  /** 這個 store 就是系統工作區（＝平台本身）的那一個。 */
-  isSystem: boolean;
-  /** 系統工作區的 store（`isSystem` 時等於自己）。繼承要跨庫讀它。 */
-  systemStore: PlatformStore;
-  /**
-   * `db` 插槽的安裝。
-   *
-   * **這一條永遠不在工作區庫裡**：`bindings` 指著的安裝要先開那個庫才讀得到，
-   * 而「去哪個庫」正是 `db` 插槽要回答的問題（循環）。所以 `db` 的綁定就是
-   * 系統庫的 `workspaces.db`，由應用層翻成一個 `InstallationView` 傳進來
-   * （`docs/規格草案-工作區資料庫.md` §3）。
-   */
-  db: InstallationView | null;
+  return { installation: null, source: "none", resolved: false };
 }
 
 export async function resolveSlot(
   store: PlatformStore,
   slot: string,
-  resolver: SlotResolver,
 ): Promise<InstallationView | null> {
-  return (await resolveSlotDetail(store, slot, resolver)).installation;
-}
-
-/**
- * 綁定前的政策關卡：系統工作區指定 `only` 的插槽，開發者不得自綁。
- *
- * 錯誤碼刻意與「能力不符」分開：這是規則，不是這顆 Cube 的問題。
- */
-export async function assertCanBind(
-  store: PlatformStore,
-  slot: string,
-  resolver: SlotResolver,
-): Promise<void> {
-  if (resolver.isSystem) return;
-  const systemBinding = await getBinding(resolver.systemStore, slot);
-  if (systemBinding?.developer_access === "only" && (await isSlotInheritable(store, slot))) {
-    throw Errors.badRequest(`${slot} 插槽由系統指定，開發者不可自行綁定`);
-  }
+  return (await resolveSlotDetail(store, slot)).installation;
 }
 
 /** 一個安裝實例身上的金鑰（`key`＋已加密的值）。 */
@@ -584,8 +483,6 @@ function selectTools(
 
 export async function resolveExecutionPlan(
   store: PlatformStore,
-  workspaceId: string,
-  resolver: SlotResolver,
   runId: string,
   policyDecision: "allow" | "rewrite" | "deny" = "allow",
   skillSlug?: string,
@@ -600,9 +497,9 @@ export async function resolveExecutionPlan(
    */
   tools: ToolSpec[] = [],
 ): Promise<ExecutionPlan> {
-  const agent = await resolveSlot(store, "agent", resolver);
-  const ai = await resolveSlot(store, "ai", resolver);
-  const policy = await resolveSlot(store, "policy", resolver);
+  const agent = await resolveSlot(store, "agent");
+  const ai = await resolveSlot(store, "ai");
+  const policy = await resolveSlot(store, "policy");
   if (!agent) throw Errors.cubeUnavailable("agent 插槽未綁定");
   if (!ai) throw Errors.cubeUnavailable("ai 插槽未綁定");
   if (!policy) throw Errors.cubeUnavailable("policy 插槽未綁定");
@@ -620,7 +517,7 @@ export async function resolveExecutionPlan(
 
   return {
     runId,
-    tenantId: workspaceId,
+    tenantId: "local",
     assistant: assistant
       ? {
           slug: assistant.slug,
