@@ -1,9 +1,9 @@
 {
   "schemaVersion": "1.0",
   "id": "official.marketplace.local",
-  "name": "本機目錄市集",
+  "name": "我的貨架",
   "nameEn": "local-directory-marketplace-cube",
-  "version": "1.4.0",
+  "version": "2.0.1",
   "type": "marketplace-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
@@ -27,9 +27,9 @@
   },
   "owner": "Ai-Cubes",
   "license": "internal",
-  "description": "從本機目錄（index.json 索引 + zip 檔 + icons/）提供市集列表、圖示與下載；不碰 System DB。",
+  "description": "把我的貨架（index.json 清單 + 四類 zip + icons/）當成對外的市集端點：列清單、給檔案、給圖示；不碰 System DB。貨架上只會有可出貨的貨——含授權的商品平台就不會上架。2.0.1：相對路徑接平台的資料目錄（`ctx.paths.root`），不是 `process.cwd()`。",
   "defaultConfig": {
-    "registryDir": "data/marketplace"
+    "shelfDir": "data/shelf"
   },
   "icon": "icon.png"
 }

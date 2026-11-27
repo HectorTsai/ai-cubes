@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HTTP 上線設定",
+  "type": "object",
+  "properties": {
+    "baseUrl": {
+      "type": "string",
+      "format": "uri",
+      "title": "上線的網址（根目錄）",
+      "description": "只填根目錄，例如 https://upstream.example.com（**不要**填 /api/marketplace）。這顆 Cube 會先讀 <網址>/.well-known/aicubes，自己接出清單、套件、申請與狀態的路徑；問不到自我介紹時退回舊行為：把這個網址當成「放 index.json 的那個目錄」。"
+    },
+    "timeoutMs": {
+      "type": "integer",
+      "minimum": 1000,
+      "maximum": 60000,
+      "title": "逾時（毫秒）",
+      "description": "單次請求的上限。上線很慢時調高，但不要超過平台對插槽的 30 秒上限。"
+    },
+    "sendToken": {
+      "type": "boolean",
+      "title": "帶上金鑰",
+      "description": "開啟時把金鑰 UPLINE_TOKEN 以 Authorization: Bearer 送出。上線不需要驗證就關掉。",
+      "default": true
+    }
+  },
+  "required": [
+    "baseUrl"
+  ],
+  "additionalProperties": false
+}

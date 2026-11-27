@@ -7,8 +7,11 @@ import { createStoreProxy, openWorkspaceStores } from "./services/workspace-stor
 import { openAuditSink } from "./services/audit-sink";
 import { adoptLegacyOfficialResources, ensureOfficialSlots } from "./services/bootstrap";
 import { loadPlatformSettings } from "./services/platform-settings";
+import { loadDownstreamState } from "./services/downstream";
+import { loadUplineState } from "./services/upline";
 import { openScheduleSource } from "./services/schedule-source";
 import { startScheduleEngine } from "./services/schedule-engine";
+import { seedShelf } from "./services/shelf";
 
 const config = loadConfig();
 ensureDirs(config.paths);
@@ -46,6 +49,11 @@ if (!systemWorkspace || !systemStore) {
     // 站台層設定（站名、開放註冊、預設助手、密碼政策）要在畫出第一個頁面之前載入：
     // `layout()` 讀的是這份快取，晚了就整站先用預設站名畫一次。
     await loadPlatformSettings(deps.system);
+    // 上線狀態（`/marketplace` 選單要不要出現）。跟站台設定同一個快取模式：
+    // 選單是同步畫的，所以開機先讀一次，之後由 `/marketplace` 那條路由刷新。
+    await loadUplineState(deps);
+    // 下線的門（`/downline` 選單要不要出現）：同上，選單是同步畫的。
+    await loadDownstreamState(deps);
 
     // 把官方 Cube 匯入**這個工作區**的資源庫（插槽仍由管理員手動綁定）。每次開機
     // 都掃一次：`seedOfficialCubes()` 本身冪等（已裝的 version 會跳過），升級後
@@ -56,13 +64,27 @@ if (!systemWorkspace || !systemStore) {
     }
     await setSetting(deps.system, "cubes.official_seeded", true);
 
-    // 插槽定義也住在工作區庫（`slots`），由市集資源安裝。開機時只在「一個都沒有」
-    // 的情況下補一次：涵蓋第一次啟動與「資料庫被搬到新機器」，又不會每次開機都打市集。
-    // setup 完成時會再跑一次（不帶 `onlyIfEmpty`），把市集當下的版本補齊。
-    const slotBootstrap = await ensureOfficialSlots(deps, { onlyIfEmpty: true });
-    if (slotBootstrap.installed.length > 0) {
+    // 我的貨架（`data/shelf/`）：第一次啟動／新資料庫時種入官方基本貨（四類）。
+    // 種子只補缺的（冪等），之後的上架／下架不會被開機蓋掉。
+    const shelfSeed = seedShelf(deps, { assetsRoot: config.paths.root });
+    if (shelfSeed.added > 0) {
+      console.log(`[ai-cubes] seeded ${shelfSeed.added} basic item(s) onto the shelf`);
+    }
+    for (const failure of shelfSeed.failed) {
+      console.warn(`[ai-cubes] shelf seed failed: ${failure.ref} — ${failure.message}`);
+    }
+
+    // 插槽定義也住在工作區庫（`slots`），**從貨架**安裝（2.0.0 起不再繞經內建市集，
+    // 那個市集讀的就是這個貨架）。開機時只補**還沒有的**插槽定義：涵蓋第一次啟動、
+    // 「資料庫被搬到新機器」，以及「升級後多了一個新插槽」（`upline`／`downstream`）。
+    // 已經裝過的舊版不在開機時自動換 —— 換版可能讓現有綁定失效（規格 §4.9），
+    // 那是管理員在 `/skeleton` 上按的事。setup 完成時會再跑一次（不帶 `missingOnly`），
+    // 把貨架上當下的版本補齊。
+    const slotBootstrap = await ensureOfficialSlots(deps, { missingOnly: true });
+    if (slotBootstrap.installed.length + slotBootstrap.updated.length > 0) {
       console.log(
-        `[ai-cubes] installed ${slotBootstrap.installed.length} slot definition(s) from the marketplace`,
+        `[ai-cubes] slot definitions from the shelf: ${slotBootstrap.installed.length} installed, ` +
+          `${slotBootstrap.updated.length} updated`,
       );
     }
     for (const failure of slotBootstrap.failed) {

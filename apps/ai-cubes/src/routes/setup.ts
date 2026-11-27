@@ -21,6 +21,7 @@ import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { setSessionCookie } from "../middleware/session";
 import { bootstrapOfficialResources, ensureOfficialSlots } from "../services/bootstrap";
+import { seedShelf } from "../services/shelf";
 import {
   collectCubeConfig,
   collectCubeSecrets,
@@ -135,6 +136,9 @@ export function setupRoutes(deps: Deps) {
       kind: "platform",
     });
 
+    /** 自舉（插槽定義／官方 Skill‧Assistant）裝不起來的項目，最後併進提示訊息。 */
+    let bootstrapFailures: { ref: string; message: string }[] = [];
+
     try {
       // 3. 管理員那一列寫進**這個工作區的庫**（不是系統庫）。
       const user = await createUser(workspaceStore, {
@@ -175,12 +179,31 @@ export function setupRoutes(deps: Deps) {
         // 開機時也會跑一次（`seedOfficialCubes()` 冪等），但第一次 setup 之前那段
         // 是跳過的（那時還沒有工作區），所以在這裡補上。
         await seedOfficialCubes(deps.store, deps.config.paths, deps.config.paths.root);
+        // 我的貨架的基本貨：四類（cube／slot／skill／assistant）都從同一個來源
+        // （repo 的 `cubes/`）種進來，種過就跳過。**必須比下面的安裝更早**：
+        // 2.0.0 起自舉只讀貨架，貨架空的就是「沒東西可裝」。
+        const shelfSeed = seedShelf(deps, { assetsRoot: deps.config.paths.root });
+        for (const failure of shelfSeed.failed) {
+          console.warn(`[ai-cubes] shelf seed failed: ${failure.ref} — ${failure.message}`);
+        }
+        // 插槽定義與官方 Skill／Assistant 一律**從貨架**裝（`installShelfEntries()`），
+        // 不再繞經內建市集 —— 那個市集讀的就是這個貨架，多繞一圈還有機會裝 0 個。
+        const slots = await ensureOfficialSlots(deps);
+        // 官方 Skill／Assistant 先從貨架裝進來，**再**補預設助手：預設聊天助手
+        // 就是官方的那一項（`assistant.basic-chat`），先裝它，`seedDefaultAssistant()`
+        // 才會是 no-op。反過來的話會在本機建一份同 slug 的副本（`source` 永遠是
+        // null）：助手頁永遠標「本機」、貨架上的官方那一項永遠顯示「未安裝」。
+        const resources = await bootstrapOfficialResources(deps);
         const seeded = await seedDefaultAssistant(deps.store, user.id);
         if (!(await resolveAssistantForPage(deps.store, "/"))) {
           await setPageAssistant(deps.store, "/", seeded.id);
         }
-        await ensureOfficialSlots(deps);
-        await bootstrapOfficialResources(deps);
+        // 自舉失敗不吞掉：插槽定義沒裝起來＝沒有綁定頁可開，管理員會一頭霧水。
+        // 不讓它把整個 setup 判失敗（貨架上的貨可能只有一件有問題），但一定要講出來。
+        bootstrapFailures = [...slots.failed, ...resources.failed];
+        for (const failure of bootstrapFailures) {
+          console.warn(`[ai-cubes] bootstrap failed: ${failure.ref} — ${failure.message}`);
+        }
       });
       // 系統工作區那一列是**快取**的（`systemRow`）：不清掉，同一個 process 的
       // 下一個請求還是「尚未 setup」，會把剛登入的人踢出去。
@@ -192,9 +215,18 @@ export function setupRoutes(deps: Deps) {
       return renderError(`初始化失敗：${(error as Error).message}`, 500);
     }
 
+    // 自舉有東西沒裝起來時，訊息要多講一句：貨架上看得到、綁定頁卻選不到，
+    // 沒有這句話管理員只會覺得「平台壞了」而不知道去哪裡看原因。
+    const warning =
+      bootstrapFailures.length > 0
+        ? `（有 ${bootstrapFailures.length} 件基本貨沒裝起來：${bootstrapFailures
+            .map((failure) => failure.ref)
+            .join("、")}，詳見啟動日誌）`
+        : "";
+
     return c.redirect(
       `/overview?ok=${encodeURIComponent(
-        "初始化完成！資料庫已建好表，接下來把核心插槽綁一綁就可以開始用。",
+        `初始化完成！資料庫已建好表，接下來把核心插槽綁一綁就可以開始用。${warning}`,
       )}`,
     );
   });

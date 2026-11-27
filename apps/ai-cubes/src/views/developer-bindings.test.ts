@@ -4,7 +4,7 @@
  * 這一頁原本只有一排插槽卡片、**沒有眼睛**，所以「這個工作區現在能不能執行」
  * 在畫面上看不出來，執行時也沒有擋。這裡驗的重點是：
  *
- * 1. 眼睛的判定跟平台那顆同一套 —— 八個核心插槽都解析得到安裝才綠。
+ * 1. 眼睛的判定跟平台那顆同一套 —— 七個核心插槽都解析得到安裝才綠。
  * 2. 缺的插槽要指名道姓（連到頁內那張卡片），不是只丟一個數字。
  * 3. 部位的連結必須是**頁內錨點**。開發者沒有 `/bindings/<slot>` 那一頁，
  *    照抄平台的 `slotHref()` 會全部 404。
@@ -25,7 +25,7 @@ const USER: SessionUser = {
   workspaceSlug: "ws-1",
 };
 
-/** 八個核心插槽的 key／名字／部位，跟官方插槽定義一致（順序不重要）。 */
+/** 七個核心插槽的 key／名字／部位，跟官方插槽定義一致（順序不重要）。 */
 const CORE = [
   ["ai", "人工智慧插槽", "head"],
   ["agent", "代理插槽", "body"],
@@ -33,7 +33,6 @@ const CORE = [
   ["store", "儲存插槽", "footRight"],
   ["auth", "驗證插槽", "badgeLeft"],
   ["policy", "政策插槽", "badgeRight"],
-  ["marketplace", "市集插槽", "bagLeft"],
   ["schedule", "排程插槽", "clockRight"],
 ] as const;
 
@@ -95,9 +94,9 @@ function page(list: SlotStatus[]): string {
 }
 
 describe("總覽（工作區）：眼睛", () => {
-  test("八個都綁好才說可以執行", () => {
+  test("七個都綁好才說可以執行", () => {
     const html = page(statuses());
-    expect(html).toContain("八個核心插槽都已就緒，這個工作區可以執行");
+    expect(html).toContain("七個核心插槽都已就緒，這個工作區可以執行");
     // 頁面副標本來就會寫「還缺什麼」；這裡要比的是眼睛那一句。
     expect(html).not.toMatch(/還缺 \d+ 個插槽/);
   });

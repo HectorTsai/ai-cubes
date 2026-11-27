@@ -14,10 +14,10 @@ COPY packages/ui/package.json packages/ui/package.json
 RUN bun install --frozen-lockfile
 
 COPY . .
-# 官方市集 registry（`data/marketplace`：index.json + zip + icons）是 build artifact，
-# 被 .dockerignore 排除、也不在 git 裡。沒有它，開機時 `ensureOfficialSlots()` 會
-# 「成功但裝 0 個插槽」，全新 volume 部署的 /admin/bindings 就沒有插槽可綁。
-RUN bun run build:cubes
+# **不在 image 裡產生官方市集 registry**（v0.13 拆完）：插槽定義與官方 Skill／
+# Assistant 一律從貨架（`data/shelf/`，由 `seedShelf()` 從 `cubes/` 打包）安裝，
+# 所以全新 volume 開機不會「成功但裝 0 個插槽」。`cubes/` 本來就 `COPY . .` 進來，
+# 種子從那裡打包即可；registry 沒有任何執行期讀者了。
 
 ENV NODE_ENV=production \
     AICUBES_HOST=0.0.0.0 \

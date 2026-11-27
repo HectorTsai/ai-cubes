@@ -30,6 +30,15 @@
  * 沒有 `run()` 的插槽不是錯誤 —— 它只是不能被排程呼叫。呼叫端會拿到
  * `unsupported: true`，記一行警告、不影響其他工作。
  *
+ * ## `ctx.paths`：cube 不要猜「現在在哪個目錄」
+ *
+ * 平台的資料目錄由 `AICUBES_ROOT` 決定，**不一定是 `process.cwd()`**（Docker 掛載、
+ * 測試用暫存 root 都是這樣）。所以 loader 把實際的路徑交給 cube：
+ * `ctx.paths = { root, dataDir, shelfDir, cubesDir }`。cube 的設定值若寫成相對路徑
+ * （例如 `shelfDir: "data/shelf"`），要**接在 `ctx.paths.root` 後面**，不要接
+ * `process.cwd()` —— 接 cwd 的版本在「資料目錄搬家」之後會安靜地讀到另一個目錄
+ * （`official.marketplace.local` 2.0.0 就是這樣：對外端點一直回空清單）。
+ *
  * ## 沒有綁定時
  *
  * 回 `null`。工作註記「插槽未綁定，略過」，不是失敗：選配插槽本來就可能沒綁，
@@ -39,12 +48,15 @@ import { pathToFileURL } from "node:url";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
+  decryptSecret,
   getInstallation,
   getBinding,
+  getInstallationSecret,
   getSlot,
   verifySlotCapability,
 } from "@aicubes/kernel";
 import type { CubeManifest } from "@aicubes/shared";
+import type { InstallationView } from "@aicubes/kernel";
 import type { Deps } from "../config";
 import { resolveCubeDir } from "./cube-files";
 
@@ -61,6 +73,10 @@ export interface SlotCubeHandle {
   slot: string;
   cubeId: string;
   version: string;
+  /** 綁定的那一份安裝（金鑰與設定都掛在它身上）。 */
+  installationId: string;
+  /** 插槽綁定的安裝（呼叫端要拿 `iv.version` 之類的欄位時用）。 */
+  installation: InstallationView;
   manifest: CubeManifest;
   instance: SlotCubeInstance;
   /** 關掉 cube（呼叫它的 `close()`）。重複呼叫是安全的。 */
@@ -123,7 +139,17 @@ export async function loadSlotCube(deps: Deps, slot: string): Promise<SlotCubeHa
       version: version.version,
       // 預設值與安裝時存的值合併：沒存過的欄位用新版 manifest 的預設值。
       config: { ...(version.manifest.defaultConfig ?? {}), ...installation.config },
-      secrets: {},
+      // 金鑰照 manifest 宣告的 `secrets` 解出來（上線憑據、API token 都在這裡）。
+      // 以前這裡固定給 `{}`：那時只有排程在用這支，而排程 cube 沒有金鑰；
+      // 上線插槽要靠它拿上線憑據，留空的「安全預設」只會變成「永遠 401」。
+      secrets: await secretsFor(deps, installation.id, version.manifest),
+      // 實際的資料目錄（cube 的相對路徑設定要接在 `root` 後面，不是 `process.cwd()`）。
+      paths: {
+        root: deps.config.paths.root,
+        dataDir: deps.config.paths.dataDir,
+        shelfDir: deps.config.paths.shelfDir,
+        cubesDir: deps.config.paths.cubesDir,
+      },
       slots: {},
       log: (...args: unknown[]) => console.log(`[${slot}:${version.cubeId}]`, ...args),
     })) as SlotCubeInstance;
@@ -133,6 +159,8 @@ export async function loadSlotCube(deps: Deps, slot: string): Promise<SlotCubeHa
       slot,
       cubeId: version.cubeId,
       version: version.version,
+      installationId: installation.id,
+      installation,
       manifest: resolved.manifest,
       instance,
       async close() {
@@ -151,3 +179,33 @@ export async function loadSlotCube(deps: Deps, slot: string): Promise<SlotCubeHa
 export function supportsScheduledActions(handle: SlotCubeHandle): boolean {
   return typeof handle.instance.run === "function";
 }
+
+/**
+ * 把安裝上存的**金鑰**解出來，交給 Cube 的 `ctx.secrets`。
+ *
+ * 只給 manifest 宣告過的那幾把（`secrets[].key`）：cube 說它要什麼，平台才給什麼，
+ * 不會因為「反正都在一起」就把整份金鑰倒過去。
+ *
+ * 解不開的單一把跳過並記一行：一把壞掉不該讓整個插槽載不起來（上線連不上比整頁
+ * 500 好），而 cube 自己會因為缺少必要金鑰而回一個看得懂的錯。
+ */
+async function secretsFor(
+  deps: Deps,
+  installationId: string,
+  manifest: CubeManifest,
+): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const declared of manifest.secrets ?? []) {
+    const stored = await getInstallationSecret(deps.store, installationId, declared.key);
+    if (!stored) continue;
+    try {
+      out[declared.key] = decryptSecret(stored.valueEnc, deps.config.masterKey);
+    } catch (error) {
+      console.warn(
+        `[slot-cube] ${manifest.id} 的金鑰 ${declared.key} 解不開（主金鑰換過？）：${(error as Error).message}`,
+      );
+    }
+  }
+  return out;
+}
+

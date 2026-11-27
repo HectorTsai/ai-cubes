@@ -278,7 +278,27 @@ function marketplaceIconUrl(entry: MarketplaceCubeEntry): string {
  */
 export function adminMarketplacePage(input: {
   user: SessionUser;
+  /** 有沒有抓到上線的市集清單（沒有＝沒綁上線插槽、或上線現在連不上）。 */
   available: boolean;
+  /**
+   * 上線插槽的狀態：空狀態要分「沒綁上線」與「綁了但抓不到」兩種話。
+   *
+   * 上線是一顆 Cube（規格 §4），所以這裡講的是「綁了哪一顆、哪一版」，不是
+   * 一個網址 —— 網址是那顆 Cube 的設定，不是平台的事。
+   */
+  upline?: {
+    cubeId: string | null;
+    installationId?: string | null;
+    version: string | null;
+    name: string | null;
+  };
+  /**
+   * 上線跟出向的 `marketplace` 綁的是同一份安裝＝拿自己的貨架當上線。
+   *
+   * 不擋（那可能是刻意的：把另一個目錄當上線時，用同一顆 Cube 但不同安裝才是常態；
+   * 同一份安裝就是同一個目錄），但要講出來 —— 這頁列出的會是**自己的貨**。
+   */
+  selfReferential?: boolean;
   entries: MarketplaceCubeEntry[];
   /**
    * 舊呼叫端還在傳的「已安裝識別碼」；畫面已改用 `cubeStates` / `resourceStates`
@@ -308,10 +328,18 @@ export function adminMarketplacePage(input: {
   filterType?: string | null;
   /** 目前頁碼（1 起算）。 */
   page?: number;
+  /**
+   * 這份清單不是剛從上線抓的（`services/upline-cache.ts` 的 warning）。
+   *
+   * 上線連不上時退回上次的清單，但**不能假裝它是新的**：畫面上要說「幾分鐘前抓的」，
+   * 並給一個「重新抓取」的入口（`?refresh=1`）。
+   */
+  cacheNote?: string | null;
   ok?: string | null;
   error?: string | null;
 }): string {
   const { user, available, entries, installedRefs, ok, error } = input;
+  const upline = input.upline ?? { cubeId: null, version: null, name: null };
 
   // 分類只列真的有的類型，而且順序固定，不跟著市集回傳的順序跳。
   const counts = new Map<string, number>();
@@ -642,7 +670,10 @@ export function adminMarketplacePage(input: {
     .map(([id, state]) => `${state.boundSlot}＝${id.replace(/^official\./, "")} v${state.boundVersion}`);
 
   const facts = [
-    `目前${available ? "已綁定市集插槽，列表由那顆 Cube 提供" : "還沒綁定可用的市集 Cube，只有內建的官方市集"}；共 ${entries.length} 個條目，分 ${types.length} 類。`,
+    `這是上線的市集（我向誰進貨）${available ? "" : "，目前沒有載入到清單"}；共 ${entries.length} 個條目，分 ${types.length} 類。`,
+    input.cacheNote
+      ? `這份清單來自暫存，不是剛抓的：${input.cacheNote}。畫面上有「重新抓取」可以現在重連上線。`
+      : "",
     // 使用者常常是「篩選過的畫面」在問（截圖就是 ?type=db-cube），不講清楚他會覺得
     // 助手在講別的東西（「我只看到 MariaDB 跟 SQLite」）。
     `畫面目前${filterType ? `只顯示 ${marketplaceTypeName(filterType)} 類` : "顯示全部類別"}的第 ${page} / ${pageCount} 頁（一頁 ${MARKETPLACE_PER_PAGE} 張卡）；其他條目要換頁或點分類 chip。`,
@@ -659,18 +690,23 @@ export function adminMarketplacePage(input: {
       : "",
     boundSlots.length > 0
       ? `平台目前已綁定的插槽：${boundSlots.join("、")}。`
-      : "平台目前沒有任何插槽綁定（八個核心插槽要先在市集下載插槽定義，再去總覽選版本）。",
+      : "平台目前沒有任何插槽綁定（七個核心插槽要先在「我的貨架」安裝插槽定義，再去總覽選版本）。",
     "卡片右下角的按鈕：沒下載是「下載並安裝」；下載了但平台沒綁定是「已下載 vX（未綁定）」加一個「去綁定」；綁定中是「綁定中 vX」，市集有更新版時多一顆「更新」；插槽與 Skill／Assistant 是「已安裝 vX」。",
     "市集保留每個資源的舊版：卡片下方的「其他版本」可以指定安裝舊版（降級要先確認）。Cube 的「更新」會一起把**平台**上這個插槽的綁定換到新版；工作區的安裝不會跟著升。",
-    "插槽定義要先在這一頁安裝，平台才有那個插槽的綁定頁，八大核心插槽必須先安裝才能把平台綁到就緒。",
-    "Skill／Assistant 本機改過內容＝分叉：市集不再覆寫（卡片標「本機分支」、不給更新），要回官方版請到它自己的頁面按「還原市集版」，還原到分叉當時那一版。",
+    "插槽定義要先在這一頁安裝，平台才有那個插槽的綁定頁，七大核心插槽必須先安裝才能把平台綁到就緒。",
+    "Skill／Assistant 本機改過內容＝分叉：市集不再覆寫（卡片標「本機分支」、不給更新），要回官方版請到它自己的頁面按「還原官方版」，還原到分叉當時那一版。",
     "分類 chip 的順序固定（插槽 → 各類 Cube → Skill → Assistant），點 chip 會在網址加上 ?type=，可以直接分享或上一頁；一頁 9 張卡。",
   ].filter((fact) => fact.length > 0);
 
+  const uplineLabel = upline.cubeId
+    ? `${upline.name ?? upline.cubeId}${upline.version ? ` v${upline.version}` : ""}`
+    : null;
   const pageModel: PageModel = {
     path: filterType ? `/marketplace?type=${filterType}` : "/marketplace",
     title: "市集",
-    summary: "官方市集的分類卡片列表：下載 Cube、插槽定義、Skill 與 Assistant。下載插槽之後，平台才有對應的綁定頁。",
+    summary: uplineLabel
+      ? `上線（${uplineLabel}）的市集：分類卡片列表，從上線下載 Cube、插槽定義、Skill 與 Assistant。自己有的貨在「我的貨架」。`
+      : "上線的市集：分類卡片列表，從上線下載 Cube、插槽定義、Skill 與 Assistant。自己有的貨在「我的貨架」。",
     facts,
   };
   return layout({
@@ -679,14 +715,37 @@ export function adminMarketplacePage(input: {
     active: "/marketplace",
     pageModel,
     content: `
-      ${pageHeader("市集", "由市集插槽的 Cube 提供列表與下載（未綁定時用內建的官方市集）；Kernel 負責解壓、驗證與寫入。插槽定義也在這裡：下載插槽之後，平台才有對應的綁定頁（八大核心插槽必須先安裝）。")}
+      ${pageHeader(
+        "市集",
+        uplineLabel
+          ? `上線的市集：我向誰進貨。這台的上線是「${uplineLabel}」——清單與檔案都由它提供，Kernel 負責解壓、驗證與寫入；下載完會一併放上「我的貨架」。自己的貨（含官方基本貨與自己下載的 zip）在「我的貨架」，不在這裡。`
+          : "上線的市集：我向誰進貨。清單與檔案都由上線插槽綁的那顆 Cube 提供，Kernel 負責解壓、驗證與寫入；下載完會一併放上「我的貨架」。自己的貨（含官方基本貨與自己下載的 zip）在「我的貨架」，不在這裡。",
+      )}
       ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined })}
+      ${
+        input.cacheNote
+          ? `<div class="mb-4 alert alert-info text-sm">
+               <span>${esc(input.cacheNote)}。<a class="link" href="/marketplace?refresh=1">重新抓取</a></span>
+             </div>`
+          : ""
+      }
       ${
         available
           ? ""
           : `<div class="mb-4 rounded-xl border border-dashed border-base-300 bg-base-100 p-6 text-sm text-base-content/60">
-               尚未綁定可用的市集 Cube。請先到「總覽」設定市集插槽。
+               ${
+                 !upline.cubeId
+                   ? `這台沒有上線，所以沒有市集可以逛——出貨給下線是另一件事（<code>marketplace</code> 插槽＋我的貨架）。要向上線進貨，先到 <a class="link" href="/bindings/upline">上線插槽</a> 綁一顆市集 Cube（官方那顆叫「HTTP 上線」）；自己手上的 zip 請到「我的貨架」匯入安裝。`
+                   : `上線（<span class="font-mono">${esc(uplineLabel ?? "")}</span>）目前拿不到清單${error ? "，原因見上方提示" : "：先確認 <a class=\"link\" href=\"/bindings/upline?tab=config\">上線的設定</a> 填好了（位址、金鑰），細節在伺服器 log"}。上線也可以換一顆：<a class="link" href="/bindings/upline">上線插槽</a>。`
+               }
              </div>`
+      }
+      ${
+        input.selfReferential
+          ? `<div class="mb-4 alert alert-info text-sm">
+               <span>上線跟自己市集（<code>marketplace</code> 插槽）綁的是**同一份安裝** —— 這頁列出的其實就是你自己的貨架，不是別台機器人的貨。要真的「向上線進貨」，請到 <a class="link" href="/bindings/upline">上線插槽</a> 換一顆指向別處的 Cube。</span>
+             </div>`
+          : ""
       }
       <div class="mb-4 alert alert-warning">
         <span>⚠️ 這些資源尚未經過沙盒測試，請確認來源安全</span>
@@ -1346,6 +1405,17 @@ export function adminSlotPage(input: {
    * `verifySlotCapability()` 與契約驗證；這裡只是把同一個判斷提前畫出來。
    */
   missingCapabilities?: Record<string, string[]>;
+  /**
+   * 已安裝、但**不在我的貨架**上而被過濾掉的版本數（綁定只列貨架上的商品）。
+   *
+   * 大於 0 就在下拉選單下面寫一行：不寫的話，管理員只會覺得「我明明裝過怎麼不見了」。
+   */
+  shelfHidden?: number;
+  /**
+   * 目前綁定、但不在貨架上的版本 id。它留在選項裡（標「目前綁定，不在貨架上」），
+   * 免得表單一送出就把現有綁定弄掉。
+   */
+  notOnShelf?: string[];
   installation: InstallationView | null;
   /** 開發者政策（只有系統工作區的綁定有）。 */
   developerAccess: DeveloperAccess;
@@ -1379,6 +1449,13 @@ export function adminSlotPage(input: {
   warn?: string | null;
   /** 這一輪剛貼上、還沒存進去的 AI 金鑰（測試後重畫時回填，別讓它消失）。 */
   secretValue?: string | null;
+  /**
+   * 插在設定頁籤下面的「平台面板」（由路由算好 HTML）。
+   *
+   * 目前只有上線插槽用它（申請卡）。放這裡而不是塞進那顆 Cube 的設定表單：
+   * 申請是**平台**跟另一台平台之間的事（狀態存在平台庫），不是那顆 Cube 的設定。
+   */
+  slotPanel?: string | null;
 }): string {
   const { user, slot, versions, installation, developerAccess, status, ok, error, warn } = input;
   const tab: SlotTab = input.tab === "config" ? "config" : "bind";
@@ -1408,7 +1485,9 @@ export function adminSlotPage(input: {
       // 現在綁著的那一個不鎖：管理員要看得出來「正在用的是哪個」，即使它此刻
       // 缺了必要插槽或 API（例如 db 綁定被換掉），也輪不到這個下拉選單擋人。
       const blocked = (missing.length > 0 || missingApis.length > 0) && !selected;
+      const offShelf = input.notOnShelf?.includes(version.id) ?? false;
       const notes = [
+        offShelf ? "目前綁定，不在貨架上" : "",
         missing.length > 0
           ? `需先${missing.some((item) => !item.installed) ? "安裝／綁定" : "綁定"} ${missing
               .map((item) => item.slot)
@@ -1436,7 +1515,7 @@ export function adminSlotPage(input: {
                     ...missingFor(version).map((item) =>
                       item.installed
                         ? `需要 <a class="link" href="/bindings/${esc(item.slot)}?tab=bind">${esc(slotLabel(item.slot))}</a> 先有綁定`
-                        : `需要先從市集下載 <span class="font-mono">${esc(item.slot)}</span> 插槽（平台還沒有這個插槽定義）`,
+                        : `需要先到「我的貨架」安裝 <span class="font-mono">${esc(item.slot)}</span> 插槽（平台還沒有這個插槽定義）`,
                     ),
                     ...missingApisFor(version).map(
                       (api) => `沒有提供插槽要求的 API <span class="font-mono">${esc(api)}</span>`,
@@ -1448,6 +1527,16 @@ export function adminSlotPage(input: {
             </ul>
           </div>
         </div>`;
+  // 綁定只列「我的貨架」上的商品：被過濾掉的版本要說一聲，否則像憑空消失。
+  const shelfAlert =
+    (input.shelfHidden ?? 0) > 0
+      ? `<div class="alert alert-info text-sm">
+          <div>
+            綁定只列〈我的貨架〉上的商品；有 ${input.shelfHidden} 個已安裝版本不在貨架上，這裡沒有列出來。
+            <a class="link" href="/shelf">到我的貨架</a>把同一版上架後就能選。
+          </div>
+        </div>`
+      : "";
   // 能不能開放給工作區繼承，寫在插槽定義裡（`db`／`store`／`auth` 一律 false）。
   const inheritable = def.inheritable === true;
   const config = input.values ?? installation?.config ?? {};
@@ -1517,6 +1606,7 @@ export function adminSlotPage(input: {
       }
 
       ${blockedAlert}
+      ${shelfAlert}
 
       <form method="post" action="/bindings/${esc(def.key)}" class="flex flex-col gap-3">
         <label class="form-control">
@@ -1658,6 +1748,7 @@ export function adminSlotPage(input: {
       ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined, warn: warn ?? undefined })}
       ${slotTabs(tab, def.key)}
       ${tab === "bind" ? bindCard : configCard}
+      ${tab === "config" && input.slotPanel ? input.slotPanel : ""}
     `,
   });
 }
@@ -1773,7 +1864,7 @@ function resourceSourceCell(input: {
       ? `<span class="whitespace-nowrap">官方 v${esc(input.version)}</span>`
       : `<span class="whitespace-nowrap">官方（版本未記錄）</span>`,
   ];
-  // 分叉＝管理員把它改成自己的版本了：市集不再覆寫，也就沒有「有新版」這條路。
+  // 分叉＝管理員把它改成自己的版本了：來源不再覆寫，也就沒有「有新版」這條路。
   if (input.state?.modified) {
     parts.push(
       badge(input.version ? `本機分支（分叉自 v${input.version}）` : "本機分支", "warning"),
@@ -1785,18 +1876,14 @@ function resourceSourceCell(input: {
     const state = resourceUpdateState(input.version, latest);
     if (state === "available") {
       parts.push(
-        `<a class="link text-primary whitespace-nowrap" href="/marketplace?type=${encodeURIComponent(
-          input.type,
-        )}" title="到市集更新">有新版 v${esc(latest)}</a>`,
+        `<a class="link text-primary whitespace-nowrap" href="/shelf" title="到我的貨架更新">有新版 v${esc(latest)}</a>`,
       );
     } else if (state === "downgrade") {
-      parts.push(`<span class="text-base-content/50 whitespace-nowrap">市集較舊</span>`);
+      parts.push(`<span class="text-base-content/50 whitespace-nowrap">貨架較舊</span>`);
     } else if (state === "unknown") {
-      // 版本未記錄：比不出「是不是最新」，但市集上有這個條目，至少給一條路過去。
+      // 版本未記錄：比不出「是不是最新」，但貨架上有這個條目，至少給一條路過去。
       parts.push(
-        `<a class="link text-primary whitespace-nowrap" href="/marketplace?type=${encodeURIComponent(
-          input.type,
-        )}" title="到市集更新">到市集更新</a>`,
+        `<a class="link text-primary whitespace-nowrap" href="/shelf" title="到我的貨架更新">到貨架更新</a>`,
       );
     }
   } else if (input.marketError) {
@@ -1862,7 +1949,7 @@ export function adminSkillsPage(input: {
       "上方表單新增 skill：名稱、slug（小寫英數與連字號）、說明、內容（Markdown，上限 40000 字）與是否立即啟用。",
       "列表每列的「編輯」進到該 skill 的內容頁，「啟用／停用」直接切換狀態；停用的 skill 不會被放進任何執行計畫。",
       "助手只有在 use_tools 打開、且 skill_slugs 有列出這個 skill 時才會帶它。",
-      "「來源／版本」欄：從市集下載的會寫官方版本；管理員改過內容會標「本機分支」且不再連到市集（要回官方版用編輯頁的「還原市集版」）；沒改過又有新版時才顯示「有新版」。更新要回市集頁按，平台不會自己升。",
+      "「來源／版本」欄：從貨架（或上線）裝進來的會寫官方版本；管理員改過內容會標「本機分支」且不再連到市集（要回官方版用編輯頁的「還原官方版」）；沒改過又有新版時才顯示「有新版」。更新要回「我的貨架」按，平台不會自己升。",
     ],
   };
   return layout({
@@ -1910,7 +1997,7 @@ export function adminSkillsPage(input: {
 export function adminSkillEditPage(input: {
   user: SessionUser;
   skill: SkillRecord;
-  /** 內容跟市集版不同＝本機分叉；顯示「還原市集版」，不顯示「更新」。 */
+  /** 內容跟來源版不同＝本機分叉；顯示「還原官方版」，不顯示「更新」。 */
   forked?: boolean;
   error?: string | null;
 }): string {
@@ -1921,12 +2008,12 @@ export function adminSkillEditPage(input: {
           <div class="font-semibold">這是本機分叉</div>
           <p class="mt-1 text-xs">
             內容已經跟市集版不同，市集不會再覆寫它（卡片上也不會出現「更新」）。
-            按「還原市集版」會換回分叉當時的版本${skill.sourceVersion ? `（v${esc(skill.sourceVersion)}）` : ""}，
+            按「還原官方版」會換回分叉當時的版本${skill.sourceVersion ? `（v${esc(skill.sourceVersion)}）` : ""}，
             之後就能再從市集更新；本頁的修改會被蓋掉。
           </p>
           <form method="post" action="/skills/${esc(skill.id)}/restore" class="mt-2"
             onsubmit="return confirm('還原會用市集版覆蓋你在本頁做的修改，無法復原。要繼續嗎？')">
-            <button class="btn btn-outline border-warning text-warning btn-sm" type="submit">還原市集版</button>
+            <button class="btn btn-outline border-warning text-warning btn-sm" type="submit">還原官方版</button>
           </form>
         </div>
       </div>`
@@ -2453,7 +2540,7 @@ export function adminAssistantsPage(input: {
       "表格的「使用頁面」欄是被這條對應指到的頁面；仍被使用的助手不能刪除（刪除鈕是灰色的）。",
       "「對話歷史」欄：不留＝關掉面板就清空；瀏覽器 N 則＝只存在使用者自己的 localStorage，平台不保存；有「（全站）」代表那個助手不管在哪一頁都用同一段對話。",
       "新助手的 systemPrompt 是「你是誰、負責什麼」，服務範圍欄決定超出範圍時用的固定婉拒句。",
-      "「來源／版本」欄跟 Skills 一樣：市集下載的會寫官方版本、改過標「本機分支」（可用編輯頁的「還原市集版」回去）、沒改過又有新版才連到市集；平台不會自動升級官方助手。",
+      "「來源／版本」欄跟 Skills 一樣：從貨架（或上線）裝進來的會寫官方版本、改過標「本機分支」（可用編輯頁的「還原官方版」回去）、沒改過又有新版才連到貨架；平台不會自動升級官方助手。",
     ],
   };
   return layout({
@@ -2547,7 +2634,7 @@ export function adminAssistantEditPage(input: {
   user: SessionUser;
   assistant: AssistantRecord;
   skills: SkillRecord[];
-  /** 內容跟市集版不同＝本機分叉；顯示「還原市集版」。 */
+  /** 內容跟來源版不同＝本機分叉；顯示「還原官方版」。 */
   forked?: boolean;
   error?: string | null;
 }): string {
@@ -2557,13 +2644,13 @@ export function adminAssistantEditPage(input: {
         <div>
           <div class="font-semibold">這是本機分叉</div>
           <p class="mt-1 text-xs">
-            內容已經跟市集版不同，市集不會再覆寫它。按「還原市集版」會換回分叉當時的版本${
+            內容已經跟官方版不同，來源不會再覆寫它。按「還原官方版」會換回分叉當時的版本${
               assistant.sourceVersion ? `（v${esc(assistant.sourceVersion)}）` : ""
             }，之後就能再從市集更新；本頁的修改會被蓋掉。
           </p>
           <form method="post" action="/assistants/${esc(assistant.id)}/restore" class="mt-2"
             onsubmit="return confirm('還原會用市集版覆蓋你在本頁做的修改，無法復原。要繼續嗎？')">
-            <button class="btn btn-outline border-warning text-warning btn-sm" type="submit">還原市集版</button>
+            <button class="btn btn-outline border-warning text-warning btn-sm" type="submit">還原官方版</button>
           </form>
         </div>
       </div>`

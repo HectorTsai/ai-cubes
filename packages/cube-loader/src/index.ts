@@ -188,7 +188,7 @@ function collectFiles(dir: string): Record<string, Uint8Array> {
   const out: Record<string, Uint8Array> = {};
   const walk = (current: string): void => {
     for (const name of readdirSync(current)) {
-      // 測試檔不進套件（同 build-cubes 的理由）。
+      // 測試檔不進套件：套件是「要安裝／要賣的東西」，測試不該跟著出貨。
       if (name.endsWith(".test.ts") || name.endsWith(".test.js")) continue;
       const full = join(current, name);
       const stat = statSync(full);
@@ -204,16 +204,24 @@ function collectFiles(dir: string): Record<string, Uint8Array> {
   return out;
 }
 
+/**
+ * 把一個 Cube 目錄打包成 zip 位元組（不寫檔、不碰 DB）。
+ *
+ * 抽出來給兩條路共用：安裝（`installCubeFromDir`）與貨架種子（`services/shelf.ts`）——
+ * 種子放進貨架的 zip 必須跟安裝用的是**同一份**，否則「貨架上這顆」與「庫裡這顆」
+ * 遲早會是兩份不同的東西。
+ */
+export function packCubeDir(dir: string): Uint8Array {
+  return new Uint8Array(zipSync(collectFiles(dir), { level: 6 }));
+}
+
 export async function installCubeFromDir(
   store: PlatformStore,
   paths: Paths,
   dir: string,
   options: InstallOptions = {},
 ): Promise<CubeVersionRecord> {
-  const files = collectFiles(dir);
-  const zipped = zipSync(files, { level: 6 });
-  const bytes = new Uint8Array(zipped);
-  return installCubeFromZip(store, paths, bytes, options);
+  return installCubeFromZip(store, paths, packCubeDir(dir), options);
 }
 
 export interface OfficialSeedResult {

@@ -297,7 +297,7 @@ describe("Skills / Assistants 列表：來源與版本", () => {
     ...overrides,
   });
 
-  test("Skill 列表：官方版本與「有新版」連到市集（沒分叉時）", () => {
+  test("Skill 列表：官方版本與「有新版」連到我的貨架（沒分叉時）", () => {
     const html = adminSkillsPage({
       user: USER,
       skills: [skill()],
@@ -308,10 +308,11 @@ describe("Skills / Assistants 列表：來源與版本", () => {
     });
     expect(html).toContain("官方 v1.0.0");
     expect(html).toContain("有新版 v1.2.0");
-    expect(html).toContain('href="/marketplace?type=skill"');
+    // 新版是「貨架上有那一版」，所以入口是貨架，不是上線的市集（v1.52）。
+    expect(html).toContain('href="/shelf"');
   });
 
-  test("Skill 列表：分叉後標「本機分支」，不再給市集更新入口", () => {
+  test("Skill 列表：分叉後標「本機分支」，不再給更新入口", () => {
     const html = adminSkillsPage({
       user: USER,
       skills: [skill()],
@@ -324,7 +325,7 @@ describe("Skills / Assistants 列表：來源與版本", () => {
     expect(visibleHtml(html)).not.toContain("有新版");
   });
 
-  test("Assistant 列表：市集較舊時不誤報有新版", () => {
+  test("Assistant 列表：貨架版本較舊時不誤報有新版", () => {
     const html = adminAssistantsPage({
       user: USER,
       assistants: [assistant()],
@@ -335,18 +336,18 @@ describe("Skills / Assistants 列表：來源與版本", () => {
       }),
     });
     expect(html).toContain("官方 v1.2.0");
-    expect(html).toContain("市集較舊");
+    expect(html).toContain("貨架較舊");
     expect(visibleHtml(html)).not.toContain("有新版");
   });
 
-  test("版本未記錄但市集有條目：給「到市集更新」的入口", () => {
+  test("版本未記錄但貨架有條目：給「到貨架更新」的入口", () => {
     const html = adminSkillsPage({
       user: USER,
       skills: [skill({ sourceVersion: null, sourceHash: null })],
       resourceStates: states({ latest: { "skill.tone-formal": "1.2.0" } }),
     });
     expect(html).toContain("官方（版本未記錄）");
-    expect(html).toContain("到市集更新");
+    expect(html).toContain("到貨架更新");
   });
 
   test("本機建立的資源寫「本機建立」，不會被當成官方", () => {
@@ -496,5 +497,44 @@ describe("市集分類 chip：排程也要有標籤", () => {
     expect(html).toContain(">Schedule<span");
     expect(html).toContain("badge-sm\">Schedule<");
     expect(html).not.toContain(">schedule-cube<");
+  });
+});
+
+/**
+ * 上線清單暫存（`services/upline-cache.ts`）之後，頁面要分得出「這是新的」與
+ * 「這是幾分鐘前的」。畫面上要有一條提示＋「重新抓取」；助理的 facts 也要知道，
+ * 不然它會照舊講「市集現在有這些」，而那份清單其實來自暫存。
+ */
+describe("市集頁：清單來自暫存時要說清楚", () => {
+  const cacheNote = "上線現在連不上（連不上上線（ECONNREFUSED））；下面是 5 分鐘前抓到的清單，可能已經不是最新的";
+
+  const render = (note: string | null): string =>
+    adminMarketplacePage({
+      user: USER,
+      available: true,
+      entries: [entry("1.1.0")],
+      resourceStates: states(),
+      cacheNote: note,
+    });
+
+  test("畫面上有提示與「重新抓取」，而且直接連回上線（?refresh=1）", () => {
+    const html = visibleHtml(render(cacheNote));
+    expect(html).toContain("上線現在連不上");
+    expect(html).toContain("重新抓取");
+    expect(html).toContain('href="/marketplace?refresh=1"');
+  });
+
+  test("沒有暫存提示時不會多出那條連結（新鮮的清單不該看起來像壞了）", () => {
+    const html = visibleHtml(render(null));
+    expect(html).not.toContain("重新抓取");
+    expect(html).not.toContain("/marketplace?refresh=1");
+  });
+
+  test("助理的頁面資料也要寫「來自暫存」", () => {
+    const html = render(cacheNote);
+    const match = html.match(/<script type="application\/json" id="page-model">([\s\S]*?)<\/script>/);
+    if (!match) throw new Error("HTML 裡沒有 page-model");
+    const facts = pageModelSchema.parse(JSON.parse(match[1]!)).facts.join("\n");
+    expect(facts).toContain("這份清單來自暫存");
   });
 });

@@ -120,7 +120,7 @@ describe("骨架檢視：顏色不是狀態", () => {
     expect(html).not.toContain('href="/assistants"');
     // 沒有 `<a>` 就沒有 hover 高亮、游標也不變手指。
     expect(html).not.toContain('class="part-link" href="/skills"');
-    // 八個核心插槽的部位與手一樣照畫。
+    // 七個核心插槽的部位與手一樣照畫。
     expect(html).toContain('class="part part-head"');
   });
 
@@ -165,16 +165,16 @@ describe("骨架檢視：更新、刪除與新增", () => {
     expect(tail).not.toContain("<button");
   });
 
-  test("最後一顆是加號晶片，連到市集的 slot 分類", () => {
+  test("最後一顆是加號晶片，連到我的貨架（插槽定義從那裡安裝）", () => {
     const html = page();
-    expect(html).toContain('href="/marketplace?type=slot"');
+    expect(html).toContain('href="/shelf"');
     expect(html).toContain("新增插槽");
     expect(html).toContain("rack-chip-plus");
   });
 
-  test("沒有擴充插槽時只剩加號晶片（還是進得去市集）", () => {
+  test("沒有擴充插槽時只剩加號晶片（還是進得去貨架）", () => {
     const html = page({ slots: SLOTS.filter((item) => item.place !== "rack") });
-    expect(html).toContain('href="/marketplace?type=slot"');
+    expect(html).toContain('href="/shelf"');
     expect(html).not.toContain("rack-chip-del");
   });
 });

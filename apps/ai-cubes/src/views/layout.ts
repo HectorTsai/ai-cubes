@@ -1,5 +1,7 @@
 import type { PageModel, SessionUser } from "@aicubes/shared";
 import { currentPlatformSettings } from "../services/platform-settings";
+import { currentDownstream, downstreamReady } from "../services/downstream";
+import { currentUpline, marketplaceMenuVisible } from "../services/upline";
 
 export function esc(value: unknown): string {
   return String(value ?? "")
@@ -88,11 +90,27 @@ function navigation(user: SessionUser | null, active: string): string {
         ].join(""),
       ) +
       // `系統設定` 以外的 `/admin/*` 全部搬到頂層（v1.45）：那些是「預設機器人」的
-      // 事 —— 插槽、資源庫、市集、Skill、Assistant —— 不是平台自己的設定。
+      // 事 —— 插槽、資源庫、貨架、市集、Skill、Assistant —— 不是平台自己的設定。
       // 插槽不再有自己的選單項：總覽頁就是插槽狀態（v1.47，`docs/規格草案-工作區資料庫.md` §6.2）。
+      //
+      // 貨架排在資源庫之後（v0.7）：`資源庫` 是「裝進來的版本」、`我的貨架` 是「我有的貨」。
+      //
+      // `市集` 只有**有上線**才出現（v1.53）：上線是一個插槽（`upline`），綁了才有
+      // 進貨對象。使用者兩次定案兜在一起：「就算有 marketplace 也不需要開，那是對
+      // 下線的；`/marketplace` 頁是顯示上線的市集內容」、「上線不該硬編碼，要一個
+      // 上線 slot ＋ cube」。自己的市集是出向的（`marketplace` 插槽＋貨架），跟這一
+      // 頁無關；沒上線就沒有來源，不給一個點進去什麼都沒有的入口。
       navGroup(
         "預設機器人",
-        [navLink("/cubes", "Cube 資源庫", active), navLink("/marketplace", "市集", active)].join(""),
+        [
+          navLink("/cubes", "Cube 資源庫", active),
+          navLink("/shelf", "我的貨架", active),
+          marketplaceMenuVisible(currentUpline()) ? navLink("/marketplace", "市集", active) : "",
+          // `下線` 只有**有門**（`downstream` 插槽綁了）才出現：門就是「我收下線」
+          // 這件事本身。沒門還給入口，等於開一頁「你還沒有資格」的空白頁 ——
+          // 要收下線的人第一步是去 `/bindings/downstream` 綁一顆，不是來發憑據。
+          downstreamReady(currentDownstream()) ? navLink("/downline", "下線", active) : "",
+        ].join(""),
       ) +
       workspaceLinks
     );

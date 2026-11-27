@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "本機目錄市集設定",
+  "title": "我的貨架設定",
   "type": "object",
   "properties": {
-    "registryDir": {
+    "shelfDir": {
       "type": "string",
       "minLength": 1
     }

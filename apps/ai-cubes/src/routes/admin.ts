@@ -1,15 +1,22 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import {
+  applicationState,
   assistantIsLocallyModified,
   clearPageAssistant,
   createAssistant,
+  createDownline,
+  decideDownlineApplication,
   createSkill,
   decryptSecret,
   deleteAssistant,
   encryptSecret,
+  getActiveJwtKey,
   getAssistant,
   getCubeVersion,
+  getDownlineApplication,
   getInstallation,
   getInstallationSecret,
   getBinding,
@@ -22,14 +29,21 @@ import {
   listAudit,
   listAuditActions,
   listCubeVersions,
+  listDownlineApplications,
+  listDownlines,
   listPageAssistants,
   listSkills,
   listSlots,
+  markApplicationNotified,
   missingRequiredSlots,
   normalizePageKey,
+  publicKeyFingerprint,
   recentRuns,
   removeSlot,
   resolveAssistantForPage,
+  revokeDownline,
+  sealToPublicKey,
+  signDownlineDecision,
   skillIsLocallyModified,
   setAssistantEnabled,
   setBinding,
@@ -80,6 +94,7 @@ import {
   rebindWorkspaceDatabase,
 } from "../services/workspace-db";
 import { overviewStats } from "../services/overview-data";
+import { listUplineEntries } from "../services/upline-cache";
 import {
   cubeInstallStates,
   definitionUpdateState,
@@ -87,10 +102,22 @@ import {
   entryVersions,
   loadMarketplace,
   loadOfficialResourceStates,
+  loadShelfMarketplace,
+  MARKETPLACE_SLOT,
   officialResourceStatesFrom,
   restoreResourceFromMarketplace,
 } from "../services/marketplace";
 import type { DefinitionUpdateState, LoadedMarketplace } from "../services/marketplace";
+import { loadUplineState, UPLINE_SLOT } from "../services/upline";
+import {
+  applyForUpline,
+  checkUplineApplication,
+  readApplicationKeyFingerprints,
+  resetUplineApplication,
+} from "../services/upline-application";
+import { DOWNSTREAM_SLOT, loadDownstreamState } from "../services/downstream";
+import { pushDownlineDecision } from "../services/downline-decision";
+import { downstreamEndpointUrl } from "./marketplace-endpoint";
 import { listAiModels, probeAiEndpoint } from "../services/ai-probe";
 import { parseExtraBody } from "../services/ai-extra";
 import { runCubeOptions, runCubeProbe, settingsCapabilities } from "../services/cube-settings";
@@ -99,6 +126,14 @@ import { auditSinkStatus, reloadPlatformSlot } from "../services/audit-sink";
 import { loadPlatformSettings, savePlatformSettings } from "../services/platform-settings";
 import { DEFAULT_AUDIT_RETENTION_DAYS, purgeExpiredAudit } from "../services/audit-retention";
 import { rebindPlatformCubeVersion } from "../services/marketplace-update";
+import {
+  identifyShelfZip,
+  importShelfZip,
+  installShelfEntry,
+  shelfIds,
+  shelfInstallState,
+} from "../services/shelf-import";
+import { readShelfIndex, removeFromShelf, shelfDir } from "../services/shelf";
 import { scheduleStatus } from "../services/schedule-source";
 import { listSlotDefs, slotDef } from "../services/slots";
 import type { SlotProbeView } from "../views/admin";
@@ -126,6 +161,9 @@ import {
   adminSkillsPage,
   adminSlotPage,
 } from "../views/admin";
+import { downlinePage } from "../views/downline";
+import { uplineApplicationCard } from "../views/upline-application";
+import { shelfPage } from "../views/shelf";
 import { adminSkeletonPage } from "../views/skeleton";
 import type { SkeletonForcePrompt, SkeletonSlot } from "../views/skeleton";
 
@@ -158,30 +196,49 @@ export function parseAssistantForm(form: FormData) {
   };
 }
 
+/**
+ * 出向市集插槽（`marketplace`）綁的是哪一顆，給畫面顯示用（`cubeId@version`）。
+ *
+ * 只讀綁定，**不載入那顆 Cube**：`/downline` 只是要寫出「貨是哪一顆給的」，
+ * 為了一行字去 `create()` 一個 Worker 沒有意義（載入失敗還會讓整頁 500）。
+ */
+async function outboundCubeLabel(deps: Deps): Promise<string | null> {
+  const binding = await getBinding(deps.store, MARKETPLACE_SLOT);
+  if (!binding?.installation_id) return null;
+  const installation = await getInstallation(deps.store, binding.installation_id);
+  if (!installation) return null;
+  return `${installation.version.cubeId}@${installation.version.version}`;
+}
+
 async function count(store: Deps["store"], sql: string, ...params: SqlParam[]): Promise<number> {
   const row = await store.get<{ n: number }>(sql, ...params);
   return Number(row?.n ?? 0);
 }
 
 /**
- * 市集的一次快照：**清單只抓一次**。
+ * 貨架的一次快照：**清單只讀一次**。
  *
- * 骨架頁要為每一個插槽比「有沒有新定義」，而每一顆晶片各抓一次市集清單等於
- * 插槽數 × 一趟 IPC。載入失敗就當作「比不出來」（`null`）：晶片會說「點一下更新定義」，
- * 按下去才由 `inspectDefinitionUpdate` 給出真正的錯誤 —— 總比整頁 500 好。
+ * 骨架頁要為每一個插槽比「有沒有新定義」，而每一顆晶片各讀一次 `index.json`
+ * 等於插槽數 × 一次檔案讀取。讀不到就當作「比不出來」（`null`）：晶片會說
+ * 「點一下更新定義」，按下去才由 `inspectDefinitionUpdate` 給出真正的錯誤
+ * —— 總比整頁 500 好。
+ *
+ * **為什麼是貨架不是市集（v1.52）**：插槽定義是從貨架裝進來的（`installShelfEntries()`），
+ * 市集只剩上線（入向）—— 跟自己的機器人要定義，不該經過上線。
  */
-interface MarketplaceSnapshot {
+interface ShelfSnapshot {
   loaded: LoadedMarketplace;
   entries: MarketplaceCubeEntry[];
 }
 
-async function snapshotMarketplace(deps: Deps): Promise<MarketplaceSnapshot | null> {
-  const loaded = await loadMarketplace(deps);
-  if (!loaded) return null;
+function snapshotShelf(deps: Deps): ShelfSnapshot | null {
   try {
-    return { loaded, entries: await loaded.cube.listCubes() };
+    // 貨架條目就是市集條目（`index.json` 同一套欄位），只有 `type` 在貨架上是
+    // `string`；這裡只是把型別對齊，不改資料。
+    const entries = readShelfIndex(deps) as MarketplaceCubeEntry[];
+    return { loaded: loadShelfMarketplace(deps), entries };
   } catch (cause) {
-    console.log("[skeleton] 讀取市集清單失敗：", (cause as Error).message);
+    console.log("[skeleton] 讀取貨架清單失敗：", (cause as Error).message);
     return null;
   }
 }
@@ -189,7 +246,7 @@ async function snapshotMarketplace(deps: Deps): Promise<MarketplaceSnapshot | nu
 /** 骨架頁的清單：只取插槽**定義**，不碰綁定（綁定是機器人頁的事）。 */
 async function skeletonSlotList(
   store: Deps["store"],
-  market: MarketplaceSnapshot | null,
+  market: ShelfSnapshot | null,
 ): Promise<SkeletonSlot[]> {
   const installed = await listSlots(store);
   return installed.map((slot) => {
@@ -217,14 +274,14 @@ async function skeletonSlotList(
 /**
  * 更新插槽定義前要知道的每一件事。
  *
- * 骨架頁的「點一下更新」只有一顆按鈕，但要回答的問題有六個：插槽在不在、市集可不可
- * 用、市集裡是哪個條目、版本是否已經最新（或居然是舊版）、新定義會不會讓現在綁著
- * 的 Cube 失效。集中成一個函式，是因為**同一個判斷要用兩次**：送出更新時一次，
+ * 骨架頁的「點一下更新」只有一顆按鈕，但要回答的問題有六個：插槽在不在、貨架讀不
+ * 讀得到、貨架上是哪個條目、版本是否已經最新（或居然是舊版）、新定義會不會讓現在
+ * 綁著的 Cube 失效。集中成一個函式，是因為**同一個判斷要用兩次**：送出更新時一次，
  * 被擋下後重新畫「要不要強制更新？」的確認卡時再一次（那次是 GET，沒有表單資料）。
  */
 type DefinitionUpdateReport =
   | { kind: "missing" }
-  | { kind: "no-marketplace" }
+  | { kind: "no-shelf" }
   | { kind: "no-entry"; name: string; resourceId: string }
   | { kind: "same"; name: string; version: string }
   | { kind: "invalid"; name: string; reason: string }
@@ -234,7 +291,7 @@ type DefinitionUpdateReport =
       installed: InstalledSlot;
       loaded: LoadedMarketplace;
       entry: MarketplaceCubeEntry;
-      /** 已經抓下來的資源檔：接著安裝時直接沿用，不再打一次市集。 */
+      /** 已經讀進來的資源檔：接著安裝時直接沿用，不再讀一次貨架。 */
       bytes: Uint8Array;
       next: SlotDefinition;
       /** 平台現在綁著的 Cube（`cubeId@version`）；沒綁就是 `null`。 */
@@ -250,24 +307,24 @@ type DefinitionUpdateReport =
 /**
  * 判斷一個插槽的定義能不能更新。
  *
- * `snapshot` 有值時沿用它（骨架頁為了畫晶片狀態已經抓過一次市集）；傳 `null`
- * 表示「那次抓失敗／沒有市集」，不再重試。不傳（`undefined`）就自己抓一次 ——
+ * `snapshot` 有值時沿用它（骨架頁為了畫晶片狀態已經讀過一次貨架）；傳 `null`
+ * 表示「那次讀失敗」，不再重試。不傳（`undefined`）就自己讀一次 ——
  * POST 更新那條路徑只有一個插槽要看，不必先撈整份清單。
  */
 async function inspectDefinitionUpdate(
   deps: Deps,
   slotKey: string,
-  snapshot?: MarketplaceSnapshot | null,
+  snapshot?: ShelfSnapshot | null,
 ): Promise<DefinitionUpdateReport> {
   const installed = await getSlot(deps.store, slotKey);
   if (!installed) return { kind: "missing" };
   const name = installed.definition.name;
 
-  const market = snapshot === undefined ? await snapshotMarketplace(deps) : snapshot;
-  if (!market) return { kind: "no-marketplace" };
+  const market = snapshot === undefined ? snapshotShelf(deps) : snapshot;
+  if (!market) return { kind: "no-shelf" };
   const { loaded, entries } = market;
   // 用 `resource_id` 找來源條目，而不是「掃全清單看哪個 payload 的 key 一樣」：
-  // 後者要為每一個條目抓一次檔案，插槽一多就是幾十趟市集。
+  // 後者要為每一個條目讀一次 zip，插槽一多就是幾十次檔案讀取。
   const entry = entries.find(
     (candidate) => (candidate.kind ?? "cube") === "slot" && candidate.id === installed.resourceId,
   );
@@ -277,7 +334,7 @@ async function inspectDefinitionUpdate(
   // 才不會出現「晶片說有新版、點下去說已經是最新」這種自相矛盾。
   const state = definitionUpdateState(installed.version, entry.version);
   if (state === "latest") return { kind: "same", name, version: installed.version };
-  // 市集換回舊版（回滾、或綁到一份舊索引）時不直接做：降級會讓已綁的 Cube
+  // 貨架換回舊版（回滾、或把舊 zip 重新上架）時不直接做：降級會讓已綁的 Cube
   // 突然要退回舊契約，所以照樣先驗，驗完跳一次「真的要降級嗎」。
   const direction = state === "downgrade" ? "down" : "up";
 
@@ -285,7 +342,7 @@ async function inspectDefinitionUpdate(
   try {
     bytes = new Uint8Array(await loaded.cube.fetchCube(entry.id));
   } catch (cause) {
-    return { kind: "invalid", name, reason: `讀取市集條目失敗：${(cause as Error).message}` };
+    return { kind: "invalid", name, reason: `讀取貨架條目失敗：${(cause as Error).message}` };
   }
   let parsedEnvelope;
   try {
@@ -304,7 +361,7 @@ async function inspectDefinitionUpdate(
     return {
       kind: "invalid",
       name,
-      reason: `插槽資源 id 與市集條目不一致：條目 ${entry.id}，檔案 ${parsedEnvelope.data.id}`,
+      reason: `插槽資源 id 與貨架條目不一致：條目 ${entry.id}，檔案 ${parsedEnvelope.data.id}`,
     };
   }
 
@@ -359,22 +416,22 @@ function describeNotReady(
   switch (report.kind) {
     case "missing":
       return { kind: "error", message: "這個插槽已經不存在（可能剛被刪除）。" };
-    case "no-marketplace":
+    case "no-shelf":
       return {
         kind: "error",
-        message: "尚未綁定可用的 marketplace Cube，拿不到插槽定義的新版本。",
+        message: "讀不到「我的貨架」（`data/shelf/index.json`），拿不到插槽定義的新版本。",
       };
     case "no-entry":
       return {
         kind: "error",
-        message: `市集裡找不到「${report.name}」的來源條目（${report.resourceId}），無法更新定義。`,
+        message: `貨架上找不到「${report.name}」的來源條目（${report.resourceId}），無法更新定義。`,
       };
     case "same":
       return {
         kind: "ok",
         dialog: true,
         // 標題已經寫「已經是最新」了，內文不再重複一次，只講是哪一版。
-        message: `「${report.name}」目前是 v${report.version}，市集上沒有更新的版本。`,
+        message: `「${report.name}」目前是 v${report.version}，貨架上沒有更新的版本。`,
       };
     case "invalid":
       return { kind: "error", message: `更新「${report.name}」失敗：${report.reason}` };
@@ -561,20 +618,29 @@ export function adminRoutes(deps: Deps) {
     }
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      await assertQuota(deps.store, bytes.byteLength);
-      const version = await installCubeFromZip(deps.store, deps.config.paths, bytes, {
-        status: "published",
-      });
+      // 上傳的 Cube 同時進「我的貨架」：資源庫是「裝進來的版本」，貨架是「我有的貨」，
+      // 而綁定只列貨架上的商品。走同一支匯入（驗證 → 安裝 → 上架），兩邊不會走樣。
+      const info = identifyShelfZip(bytes);
+      if (info.kind !== "cube") {
+        return c.redirect(
+          `/cubes?error=${encodeURIComponent(
+            "這不是 Cube 套件（少了 cube.json）：插槽／Skill／Assistant 的 zip 請到「我的貨架」匯入。",
+          )}`,
+        );
+      }
+      const result = await importShelfZip(deps, bytes);
       await writeAudit(deps.store, {
         actorType: "user",
         actorId: user.id,
         action: "cube.upload",
-        resource: `${version.cubeId}@${version.version}`,
+        resource: `${result.entry.id}@${result.version}`,
         result: "ok",
-        detail: { checksum: version.checksum },
+        detail: { cubeId: result.entry.id, cubeVersion: result.version },
       });
       return c.redirect(
-        `/cubes?ok=${encodeURIComponent(`已發布 ${version.cubeId}@${version.version}`)}`,
+        `/cubes?ok=${encodeURIComponent(
+          `已發布 ${result.entry.id}@${result.version}（同時上架到「我的貨架」）`,
+        )}`,
       );
     } catch (error) {
       return c.redirect(`/cubes?error=${encodeURIComponent((error as Error).message)}`);
@@ -590,7 +656,7 @@ export function adminRoutes(deps: Deps) {
     }
     const version = await getCubeVersion(deps.store, c.req.param("id"));
     if (!version) throw Errors.notFound("Cube 版本不存在");
-    // 官方市集不能連最後一個 published 版本都下架（否則平台再也沒有市集來源）。
+    // 官方市集不能連最後一個 published 版本都下架（那顆是給下線的貨架端點）。
     if (status !== "published") {
       try {
         await assertMarketplaceCoverage(deps.store, version, "unpublish");
@@ -636,6 +702,115 @@ export function adminRoutes(deps: Deps) {
     return c.redirect(`/cubes?ok=${encodeURIComponent(`已刪除 ${ref}`)}`);
   });
 
+  // ── 我的貨架（`data/shelf/`）─────────────────────────────────────────
+  //
+  // 四類商品一律 zip。上傳的 zip 先驗證、再安裝、最後上架；「安裝」與「下架」都在
+  // 這一頁。綁定頁只列這裡的商品（`shelfIds()`），所以這一頁是「我有的貨」的
+  // 唯一入口（種子與市集下載是另外兩條，但都會落在同一份 index.json）。
+  router.get("/shelf", async (c) => {
+    const user = requireAdmin(c);
+    const entries = readShelfIndex(deps);
+    const states: Record<string, { installed: string | null }> = {};
+    for (const entry of entries) states[entry.id] = await shelfInstallState(deps, entry);
+    return c.html(
+      shelfPage({
+        user,
+        entries,
+        states,
+        ok: c.req.query("ok") ?? null,
+        error: c.req.query("error") ?? null,
+      }),
+    );
+  });
+
+  router.post("/shelf/import", async (c) => {
+    const user = requireAdmin(c);
+    let body: Record<string, string | File>;
+    try {
+      body = (await c.req.parseBody()) as Record<string, string | File>;
+    } catch (error) {
+      return c.redirect(`/shelf?error=${encodeURIComponent((error as Error).message)}`);
+    }
+    const file = body.package;
+    if (!file || typeof file === "string") {
+      return c.redirect(`/shelf?error=${encodeURIComponent("請選擇 zip 檔案")}`);
+    }
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const result = await importShelfZip(deps, bytes);
+      await writeAudit(deps.store, {
+        actorType: "user",
+        actorId: user.id,
+        action: "shelf.import",
+        resource: `${result.entry.id}@${result.version}`,
+        result: "ok",
+        detail: { cubeId: result.entry.id, cubeVersion: result.version },
+      });
+      return c.redirect(
+        `/shelf?ok=${encodeURIComponent(
+          result.created
+            ? `已匯入並安裝 ${result.entry.id}@${result.version}（${result.entry.kind}）`
+            : `已上架 ${result.entry.id}@${result.version}（這一版資源庫已經有了）`,
+        )}`,
+      );
+    } catch (error) {
+      const message = error instanceof AppError ? error.message : (error as Error).message;
+      await writeAudit(deps.store, {
+        actorType: "user",
+        actorId: user.id,
+        action: "shelf.import",
+        resource: String(file.name ?? "unknown"),
+        result: "error",
+        detail: { errorCode: error instanceof AppError ? error.code : "shelf.invalid_zip" },
+      });
+      return c.redirect(`/shelf?error=${encodeURIComponent(`匯入失敗：${message}`)}`);
+    }
+  });
+
+  router.post("/shelf/:id/install", async (c) => {
+    const user = requireAdmin(c);
+    const id = c.req.param("id");
+    const entry = readShelfIndex(deps).find((candidate) => candidate.id === id);
+    if (!entry) throw Errors.notFound(`貨架上沒有 ${id}：先匯入它的 zip`);
+    try {
+      const bytes = new Uint8Array(readFileSync(join(shelfDir(deps), entry.file)));
+      const result = await installShelfEntry(deps, entry, bytes);
+      await writeAudit(deps.store, {
+        actorType: "user",
+        actorId: user.id,
+        action: "shelf.install",
+        resource: result.ref,
+        result: "ok",
+        detail: { cubeId: entry.id, cubeVersion: result.version },
+      });
+      return c.redirect(
+        `/shelf?ok=${encodeURIComponent(
+          result.created
+            ? `已從貨架安裝 ${result.ref}`
+            : `${result.ref} 本來就在資源庫裡`,
+        )}`,
+      );
+    } catch (error) {
+      const message = error instanceof AppError ? error.message : (error as Error).message;
+      return c.redirect(`/shelf?error=${encodeURIComponent(`安裝失敗：${message}`)}`);
+    }
+  });
+
+  router.post("/shelf/:id/remove", async (c) => {
+    const user = requireAdmin(c);
+    const id = c.req.param("id");
+    const result = removeFromShelf(deps, id);
+    if (!result.removed) throw Errors.notFound(`貨架上沒有 ${id}`);
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "shelf.remove",
+      resource: id,
+      result: "ok",
+    });
+    return c.redirect(`/shelf?ok=${encodeURIComponent(`已下架 ${id}（已安裝的版本不受影響）`)}`);
+  });
+
   // 舊的「綁定」頁已經併進總覽（v1.47）：`/bindings` 只留導頁，書籤、舊的
   // 存檔後導回、助手講過的連結都還能用（查詢字串一起帶過去，`ok`／`error` 才不會掉）。
   // 單一插槽的頁面（`/bindings/<slot>`）沒有搬：那是「插槽的設定頁」，不是總覽。
@@ -673,6 +848,8 @@ export function adminRoutes(deps: Deps) {
       secretValue?: string | null;
       configErrors?: string[];
       canTest?: boolean;
+      /** 設定頁籤下面的平台面板（目前只有上線插槽的「申請」卡）。 */
+      slotPanel?: string | null;
     } = {},
   ): Promise<string> {
     const binding = await getBinding(deps.store, slot);
@@ -717,12 +894,22 @@ export function adminRoutes(deps: Deps) {
     const installedSlot = await getSlot(deps.store, slot);
     if (!installedSlot) {
       throw Errors.notFound(
-        `插槽 ${slot} 尚未安裝：請先到市集下載它的插槽定義，才會有這一頁`,
+        `插槽 ${slot} 尚未安裝：請先到「我的貨架」安裝它的插槽定義，才會有這一頁`,
       );
     }
     const def = installedSlot.definition;
 
-    const versions = await listCubeVersions(deps.store, { status: "published" });
+    // 綁定只列「我的貨架」上的商品（使用者 2026-11-28）：貨架是「我有的貨」的清單，
+    // 庫裡有但不在貨架上的版本不給新綁定 —— 唯一的例外是**目前綁定的那一版**，
+    // 它留在選項裡（標「目前綁定，不在貨架上」），否則表單一送出就會把現有綁定弄掉。
+    const onShelf = shelfIds(deps);
+    const allVersions = await listCubeVersions(deps.store, { status: "published" });
+    const versions = allVersions.filter(
+      (version) => onShelf.has(version.cubeId) || version.id === installation?.cubeVersionId,
+    );
+    const shelfHiddenCount = allVersions.length - versions.length;
+    const notOnShelf = versions.filter((version) => !onShelf.has(version.cubeId)).map((version) => version.id);
+
     // 哪些候選版本「還缺必要插槽」：綁定頁把那些選項停用，並在下面寫清楚缺哪一個。
     // 這是把 POST 的契約檢查提前到畫面上（真正的擋人仍然在 POST 與契約驗證）。
     const missingSlots: Record<string, Awaited<ReturnType<typeof missingRequiredSlots>>> = {};
@@ -752,6 +939,8 @@ export function adminRoutes(deps: Deps) {
       versions,
       missingSlots,
       missingCapabilities,
+      shelfHidden: shelfHiddenCount,
+      notOnShelf,
       installation,
       // 沒有綁定時，可繼承的插槽預設 `fallback`（跟 `setBinding()` 的預設一致）；
       // 不可繼承的（db／store／auth／schedule）固定 `off`。
@@ -778,6 +967,31 @@ export function adminRoutes(deps: Deps) {
       error: extra.error ?? null,
       warn: extra.warn ?? null,
       secretValue: extra.secretValue ?? null,
+      slotPanel: extra.slotPanel ?? (slot === "upline" ? await uplinePanel() : null),
+    });
+  }
+
+  /**
+   * 上線插槽的「申請」面板（設定頁籤下方）。
+   *
+   * 只在上線插槽有綁定時才畫：沒綁就沒有「向誰申請」這件事，先讓他把版本選好。
+   * 狀態一律用 `loadUplineState()` 重讀（不只看快取）：管理員剛按完「立即檢查」，
+   * 這一頁要看到最新的那一格。
+   */
+  async function uplinePanel(): Promise<string | null> {
+    const binding = await getBinding(deps.store, UPLINE_SLOT);
+    const installation = binding?.installation_id
+      ? await getInstallation(deps.store, binding.installation_id)
+      : null;
+    if (!installation) return null;
+    const state = await loadUplineState(deps);
+    return uplineApplicationCard({
+      cubeRef: `${installation.version.cubeId}@${installation.version.version}`,
+      baseUrl: String((installation.config ?? {}).baseUrl ?? ""),
+      canApply: state.canApply,
+      application: state.application,
+      hasToken: state.hasToken,
+      fingerprints: state.application ? await readApplicationKeyFingerprints(deps) : null,
     });
   }
 
@@ -1031,7 +1245,7 @@ export function adminRoutes(deps: Deps) {
     const user = requireAdmin(c);
     const slot = c.req.param("slot");
     const installedSlot = await getSlot(deps.store, slot);
-    if (!installedSlot) throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先從市集下載插槽定義）`);
+    if (!installedSlot) throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先到「我的貨架」安裝插槽定義）`);
     const def = installedSlot.definition;
     const type = def.cubeType;
     const slotLabels = await slotNameMap();
@@ -1066,6 +1280,24 @@ export function adminRoutes(deps: Deps) {
     }
     const version = await publishedVersionOrThrow(deps, versionId);
     if (version.type !== type) throw Errors.badRequest("選擇的 Cube 版本不適用於此插槽");
+
+    // 綁定只選貨架上的商品（使用者 2026-11-28）。畫面已經過濾過，這裡再擋一次：
+    // `/bindings/:slot` 是一般的 POST，只看畫面藏不藏得住它。
+    if (!shelfIds(deps).has(version.cubeId)) {
+      await writeAudit(deps.store, {
+        actorType: "user",
+        actorId: user.id,
+        action: "binding.platform.update",
+        resource: slot,
+        result: "error",
+        detail: { slot, cubeId: version.cubeId, cubeVersion: version.version },
+      });
+      return c.redirect(
+        `/bindings/${slot}?tab=bind&error=${encodeURIComponent(
+          `${version.cubeId}@${version.version} 不在你的貨架上：先到「我的貨架」上架同一個版本，才綁得起來。已保留原有綁定。`,
+        )}`,
+      );
+    }
 
     // 型別對了還不夠：插槽有自己的 API 契約（`slots.capabilities`，由市集
     // 安裝的插槽定義決定）。沒有提供那個 API 的版本不給綁 —— 例如一顆
@@ -1110,7 +1342,7 @@ export function adminRoutes(deps: Deps) {
       const notBound = missing.filter((item) => item.installed).map((item) => item.slot);
       const wanted = [
         notInstalled.length > 0
-          ? `先從市集下載 ${notInstalled.join("、")} 插槽`
+          ? `先到「我的貨架」安裝 ${notInstalled.join("、")} 插槽`
           : "",
         notBound.length > 0
           ? `先綁定 ${notBound
@@ -1229,10 +1461,62 @@ export function adminRoutes(deps: Deps) {
         )}`,
       );
     }
+    // 換了上線（或解綁）＝舊的申請與金鑰對通通作廢，留著會讓「市集」選單
+    // 停留在上一台的同意狀態（等於對新的上線假裝自己是下線）。
+    if (slot === UPLINE_SLOT) await resetUplineApplication(deps);
     // 綁好之後直接帶去「設定」：新綁定的插槽通常還有參數要填。
     return c.redirect(
       `/bindings/${slot}?tab=config&ok=${encodeURIComponent("綁定完成，契約驗證通過")}`,
     );
+  });
+
+  /**
+   * 按下「送出申請」：把這台的公開資料與一把新產生的 RSA 公鑰交給上線。
+   *
+   * 這裡**不會**產生任何憑據 —— 上線同意時才產生，而且用它自己手上有私鑰的那把
+   * 公鑰封存。所以按了申請之後，這台手上有的是「申請編號」與「私鑰」（加密存放）。
+   */
+  router.post("/bindings/upline/application", async (c) => {
+    const user = requireAdmin(c);
+    try {
+      const result = await applyForUpline(deps);
+      return c.redirect(
+        `/bindings/${UPLINE_SLOT}?tab=config&ok=${encodeURIComponent(
+          `已送出申請（編號 ${result.id}）：等上線那一台按下同意。「市集」選單會在同意之後出現。`,
+        )}`,
+      );
+    } catch (error) {
+      return c.redirect(
+        `/bindings/${UPLINE_SLOT}?tab=config&error=${encodeURIComponent((error as Error).message)}`,
+      );
+    }
+  });
+
+  /**
+   * 按下「立即檢查」：現在就去問上線，不等下一分鐘。
+   *
+   * 狀態**不會**由這一頁直接寫死：走的是跟定時器同一支 `checkUplineApplication()`，
+   * 所以「手動查」與「自動查」不可能得出兩個答案。
+   */
+  router.post("/bindings/upline/application/check", async (c) => {
+    const user = requireAdmin(c);
+    const result = await checkUplineApplication(deps, { force: true });
+    if (result.error) {
+      return c.redirect(
+        `/bindings/${UPLINE_SLOT}?tab=config&error=${encodeURIComponent(result.error)}`,
+      );
+    }
+    const text =
+      result.status === "approved"
+        ? "上線已同意：憑據已存進 UPLINE_TOKEN，「市集」選單出現了"
+        : result.status === "rejected"
+          ? "上線拒絕了這次申請：可以改好設定後重新申請"
+          : result.status === "revoked"
+            ? "上線撤銷了這台的憑據：「市集」選單已收起，要恢復請重新申請"
+            : result.status === "superseded"
+              ? "這筆申請已被新的申請取代"
+              : "上線還沒決定：可以過一會再按一次（它每分鐘也會自動查）";
+    return c.redirect(`/bindings/${UPLINE_SLOT}?tab=config&ok=${encodeURIComponent(text)}`);
   });
 
   // 設定：AI 插槽是有名字的欄位，其餘插槽用 cube 自帶的 schema 畫表單。
@@ -1242,7 +1526,7 @@ export function adminRoutes(deps: Deps) {
     const user = requireAdmin(c);
     const slot = c.req.param("slot");
     if (!(await slotDef(deps.store, slot))) {
-      throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先從市集下載插槽定義）`);
+      throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先到「我的貨架」安裝插槽定義）`);
     }
     const binding = await getBinding(deps.store, slot);
     // db 插槽沒有 `bindings` 那一列：它的「安裝」從系統庫 `workspaces.db` 合成。
@@ -1388,6 +1672,15 @@ export function adminRoutes(deps: Deps) {
       JSON.stringify(config),
       installation.id,
     );
+    // 改了上線網址＝換了一台上線：舊申請（連同那把金鑰對）已經沒有意義。
+    // 只比 `baseUrl`，其他參數（逾時、要不要帶金鑰）改了不該讓申請作廢。
+    if (
+      slot === UPLINE_SLOT &&
+      String((config as Record<string, unknown>).baseUrl ?? "") !==
+        String((installation.config ?? {}).baseUrl ?? "")
+    ) {
+      await resetUplineApplication(deps);
+    }
     for (const [key, value] of Object.entries(secretsToWrite)) {
       await upsertInstallationSecret(
         deps.store,
@@ -1611,7 +1904,7 @@ export function adminRoutes(deps: Deps) {
     const user = requireAdmin(c);
     const slot = c.req.param("slot");
     if (!(await slotDef(deps.store, slot))) {
-      throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先從市集下載插槽定義）`);
+      throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先到「我的貨架」安裝插槽定義）`);
     }
     const source = String(c.req.query("source") ?? "").trim();
     if (!source) {
@@ -1674,17 +1967,53 @@ export function adminRoutes(deps: Deps) {
     return c.json({ options: result.options });
   });
 
+  /**
+   * 市集＝**上線**的市集（入向），不是這台機器人自己的貨。
+   *
+   * 自己那顆（`marketplace` 插槽）是**出向**的：它把「我的貨架」端給下線，這頁
+   * 不該讀它 —— 讀它就是第二個 `/shelf`。所以這頁的來源只有一個：**上線插槽綁的
+   * 那顆 Cube**。沒綁上線就沒有來源（不退回任何本地目錄，規格 §4）。
+   *
+   * 左側選單也照同一條規則藏起來（`views/layout.ts`）；直接打網址的人會看到
+   * 「還沒有上線」的空狀態，而不是一個假裝有貨的頁面。
+   */
   router.get("/marketplace", async (c) => {
     const user = requireAdmin(c);
     let error: string | null = c.req.query("error") ?? null;
-    const loaded = await loadMarketplace(deps);
+    // 先刷新上線狀態：選單是模組快取，這裡讀一次順便把它跟上資料庫。
+    const upline = await loadUplineState(deps);
+    // 上線跟出向的 `marketplace` 綁的是**同一份安裝**＝拿自己的貨架當上線，那這頁
+    // 列出來的就是自己的貨（使用者 2026-11-28 特別在意這件事：「那頁不該是第二個
+    // /shelf」）。不擋，但要講出來 —— 管理員很可能只是選錯了下拉選單。
+    //
+    // 這個判斷在抓清單之前就要有：自己的貨架是**本機檔案**，不能走暫存，否則剛上架
+    // 的貨要等五分鐘才出現。
+    const outbound = await getBinding(deps.store, MARKETPLACE_SLOT);
+    const selfReferential =
+      Boolean(upline.installationId) && upline.installationId === outbound?.installation_id;
+    // `?refresh=1`：現在就重連上線（清單有暫存，五分鐘內不會自己重抓）。
+    const refresh = c.req.query("refresh") === "1";
+    let loaded: LoadedMarketplace | null = null;
     let entries: MarketplaceCubeEntry[] = [];
-    if (loaded) {
-      try {
-        entries = await loaded.cube.listCubes();
-      } catch (cause) {
-        error = `讀取市集清單失敗：${(cause as Error).message}`;
+    let cacheNote: string | null = null;
+    try {
+      loaded = await loadMarketplace(deps);
+      if (loaded) {
+        // 清單走暫存（`services/upline-cache.ts`）：五分鐘內不重抓，上線斷線時退回
+        // 上次看到的清單並把原因帶回畫面。
+        const listing = await listUplineEntries(deps, loaded, {
+          fresh: selfReferential || refresh,
+        });
+        entries = listing.entries;
+        cacheNote = listing.warning ?? null;
       }
+    } catch (cause) {
+      // 上線壞掉（連不上、回的格式不對、綁錯一顆不是市集的 Cube）不該讓整頁 500：
+      // 空狀態要說得出「上線現在怎麼了」。
+      error = `讀取上線的市集失敗：${(cause as Error).message}`;
+    } finally {
+      // 上線是插槽 Cube：每次載入都是新實例，用完一定放掉。
+      await loaded?.close?.();
     }
     // 已安裝識別碼：Cube 帶版本，Skill / Assistant 是 `<kind>.<slug>`（見 `views/admin.ts`）。
     // 插槽另外處理：它是就地更新（同一個 key 換版本），所以比的是版本而不是有無。
@@ -1711,6 +2040,9 @@ export function adminRoutes(deps: Deps) {
       adminMarketplacePage({
         user,
         available: Boolean(loaded),
+        upline,
+        selfReferential,
+        cacheNote,
         entries,
         installedRefs,
         installedSlotVersions,
@@ -1727,14 +2059,20 @@ export function adminRoutes(deps: Deps) {
   router.post("/marketplace/:id/download", async (c) => {
     const user = requireAdmin(c);
     const loaded = await loadMarketplace(deps);
-    if (!loaded) throw Errors.badRequest("尚未綁定可用的 marketplace Cube");
+    if (!loaded) {
+      throw Errors.badRequest(
+        "這台還沒有上線：先到「上線插槽」綁一顆市集 Cube。要安裝自己手上的 zip，請到「我的貨架」",
+      );
+    }
     const cubeId = c.req.param("id");
     // 卡片可以指定版本（「其他版本」清單）；降級要第二次確認，不帶 confirm 不給裝。
     const body = await c.req.parseBody();
     const requested = String(body.version ?? "").trim() || undefined;
     const confirmed = String(body.confirm ?? "") === "1";
     try {
-      const entries = await loaded.cube.listCubes();
+      // 下載前一定重抓：暫存清單說某一版還在，不代表上線還有那一版 ——
+      // 拿舊清單去抓，錯的會是「版本不存在」這種看不出原因的錯。
+      const { entries } = await listUplineEntries(deps, loaded, { fresh: true });
       const entry = entries.find((candidate) => candidate.id === cubeId);
       if (!entry) throw Errors.notFound("市集沒有此項目");
       const kind = entry.kind ?? "cube";
@@ -1774,6 +2112,9 @@ export function adminRoutes(deps: Deps) {
           fromVersion: outcome.previousVersion ?? null,
           downgrade: target !== entry.version ? true : undefined,
           rebound: rebound?.rebound.length ? rebound.rebound : undefined,
+          // 誰給的、有沒有對過 checksum：出問題時這一欄才答得出「裝進去的東西
+          // 是不是清單上說的那一份」。
+          checksum: outcome.checksum,
         },
       });
 
@@ -1813,6 +2154,10 @@ export function adminRoutes(deps: Deps) {
           ? `已安裝 ${outcome.kind}：${outcome.ref}`
           : `已更新 ${outcome.kind}：${outcome.ref}（${previous ?? "版本未記錄"} → v${outcome.version}）`;
       }
+      // 驗過就安靜，沒得驗就要講：上線沒給 checksum 時，這份位元組只靠 TLS 背書。
+      if (outcome.checksum === "missing") {
+        message += "（上線沒有提供這個版本的 checksum，內容未經驗證）";
+      }
       return c.redirect(
         `/marketplace?${verifyNote ? "error" : "ok"}=${encodeURIComponent(message)}`,
       );
@@ -1832,6 +2177,9 @@ export function adminRoutes(deps: Deps) {
       return c.redirect(
         `/marketplace?error=${encodeURIComponent(`下載失敗：${message}`)}`,
       );
+    } finally {
+      // 上線是插槽 Cube：下載成功或失敗都要放掉這個實例。
+      await loaded.close?.();
     }
   });
 
@@ -1892,6 +2240,235 @@ export function adminRoutes(deps: Deps) {
   }
 
   /**
+   * 下線（`/downline`）：**誰能來我這裡拿貨**（規格 §4〈下線的門〉）。
+   *
+   * 這一頁只管名冊；門的政策在那顆 Cube 的設定、貨在貨架。三件事各有一個地方，
+   * 所以「換一顆門的 Cube」不會把名冊帶走，「換貨」也不會動到名單。
+   *
+   * 沒有門（`downstream` 插槽沒綁）時頁面照樣畫（說明缺什麼），但**不給建立憑據**：
+   * 發了也沒有人會來驗。
+   */
+  /**
+   * 申請列 + 它們「現在算什麼狀態」。
+   *
+   * `revoked` 要看名冊那一列的撤銷時間（申請表不抄這份真相），所以一次算好交給畫面。
+   */
+  /**
+   * 簽一張結論 JWT 並推給對方。`issuer`＝這台的公開網址（對方會比對釘住的那一個）。
+   */
+  async function pushDecision(
+    source: string,
+    applicationId: string,
+    status: "approved" | "rejected",
+    sealed?: string,
+  ): Promise<{ ok: boolean; detail: string }> {
+    let token: string;
+    try {
+      token = await signDownlineDecision(
+        deps.system,
+        deps.config.masterKey,
+        deps.config.publicUrl,
+        applicationId,
+        sealed ? { status, sealed } : { status },
+      );
+    } catch (error) {
+      return { ok: false, detail: `簽不出結論（${(error as Error).message}），對方會自己來查` };
+    }
+    return pushDownlineDecision(source, token);
+  }
+
+  async function applicationRows() {
+    const rows = await listDownlineApplications(deps.store);
+    return Promise.all(
+      rows.map(async (row) => ({ ...row, state: await applicationState(deps.store, row) })),
+    );
+  }
+
+  /**
+   * 這台**自己的**簽章公鑰指紋（`jwt_keys` 那一把，推結論的 JWT 用它簽）。
+   *
+   * 對方在它的「上線申請」卡上顯示的是「它釘住的那一把」的指紋；兩邊拿出來對，
+   * 對得上就代表對方釘到的**真的是這一台**（中間沒有人換掉 `.well-known` 上的公鑰）。
+   * 算不出來（還沒建金鑰）就少一行，不是讓整頁 500。
+   */
+  async function signingKeyFingerprint(): Promise<string | null> {
+    try {
+      const key = await getActiveJwtKey(deps.system);
+      return key ? publicKeyFingerprint(key.public_pem) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  router.get("/downline", async (c) => {
+    const user = requireAdmin(c);
+    const door = await loadDownstreamState(deps);
+    const outbound = await getBinding(deps.store, MARKETPLACE_SLOT);
+    return c.html(
+      downlinePage({
+        user,
+        doorCubeId: door.cubeId,
+        marketCubeId: outbound?.installation_id ? (await outboundCubeLabel(deps)) : null,
+        downlines: await listDownlines(deps.store),
+        applications: await applicationRows(),
+        endpointUrl: downstreamEndpointUrl(deps.config.publicUrl),
+        signingFingerprint: await signingKeyFingerprint(),
+        ok: c.req.query("ok") ?? null,
+        error: c.req.query("error") ?? null,
+      }),
+    );
+  });
+
+  router.post("/downline", async (c) => {
+    const user = requireAdmin(c);
+    const door = await loadDownstreamState(deps);
+    if (!door.cubeId) {
+      return c.redirect(
+        `/downline?error=${encodeURIComponent("先綁定「下線插槽」才能發憑據：沒有門的話憑據發了也用不了")}`,
+      );
+    }
+    const form = await c.req.formData();
+    const label = String(form.get("label") ?? "").trim();
+    let created;
+    try {
+      created = await createDownline(
+        deps.store,
+        { label, note: String(form.get("note") ?? "") },
+        deps.config.apiKeyPepper,
+      );
+    } catch (error) {
+      return c.redirect(
+        `/downline?error=${encodeURIComponent((error as Error).message)}`,
+      );
+    }
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "downstream.create",
+      resource: created.row.id,
+      result: "ok",
+      detail: { scopes: created.row.scopes },
+    });
+    // 明文只在這一次的回應裡（平台只存 HMAC），所以直接畫頁面而不是 redirect：
+    // redirect 就得把憑據塞進網址，那會留在瀏覽器歷史與反向代理的 log 裡。
+    const outbound = await getBinding(deps.store, MARKETPLACE_SLOT);
+    return c.html(
+      downlinePage({
+        user,
+        doorCubeId: door.cubeId,
+        marketCubeId: outbound?.installation_id ? (await outboundCubeLabel(deps)) : null,
+        downlines: await listDownlines(deps.store),
+        applications: await applicationRows(),
+        endpointUrl: downstreamEndpointUrl(deps.config.publicUrl),
+        signingFingerprint: await signingKeyFingerprint(),
+        newPlain: created.plain,
+        newLabel: created.row.label,
+      }),
+    );
+  });
+
+  router.post("/downline/:id/revoke", async (c) => {
+    const user = requireAdmin(c);
+    const id = c.req.param("id");
+    const revoked = await revokeDownline(deps.store, id);
+    if (!revoked) {
+      return c.redirect(`/downline?error=${encodeURIComponent("下線不存在或已經撤銷")}`);
+    }
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "downstream.revoke",
+      resource: id,
+      result: "ok",
+    });
+    return c.redirect(`/downline?ok=${encodeURIComponent("已撤銷：對方的下一次請求就會被拒絕")}`);
+  });
+
+  /**
+   * 按下「同意」：**這一刻才產生憑據**，並用申請時收到的那把公鑰封存。
+   *
+   * 憑據本體不落地（只存 HMAC 與密文），所以之後沒有任何一頁回顯得出它 ——
+   * 想看也看不到，這是申請制比「管理員複製貼上」更安全的地方。
+   *
+   * 結論會順手推給對方（`services/downline-decision.ts`）。推不到**不算失敗**：
+   * 對方有自己的定時查詢，一分鐘內會拿到同一段密文。
+   */
+  router.post("/downline/applications/:id/approve", async (c) => {
+    const user = requireAdmin(c);
+    const id = c.req.param("id");
+    const row = await getDownlineApplication(deps.store, id);
+    if (!row) {
+      return c.redirect(`/downline?error=${encodeURIComponent("找不到這筆申請")}`);
+    }
+    // 封存用的公鑰是**申請時收到的**那一把：私鑰在對方身上，這台解不開。
+    let sealed = "";
+    const decided = await decideDownlineApplication(deps.store, id, "approved", user.id, {
+      pepper: deps.config.apiKeyPepper,
+      seal: (plain) => {
+        sealed = sealToPublicKey(row.public_key, plain);
+        return sealed;
+      },
+    });
+    if (!decided) {
+      return c.redirect(
+        `/downline?error=${encodeURIComponent("這筆申請已經決定過了（重新整理看目前狀態）")}`,
+      );
+    }
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "downstream.approve",
+      resource: id,
+      result: "ok",
+      detail: { status: "approved" },
+    });
+    const pushed = await pushDecision(row.source, id, "approved", sealed);
+    if (pushed.ok) await markApplicationNotified(deps.store, id);
+    return c.redirect(
+      `/downline?ok=${encodeURIComponent(
+        `已同意「${decided.label}」：憑據已用它的公鑰封存，只有它解得開。${pushed.detail}`,
+      )}`,
+    );
+  });
+
+  /** 按下「不同意」。拒絕不產生憑據，只把狀態寫成 `rejected`（對方可以再申請）。 */
+  router.post("/downline/applications/:id/reject", async (c) => {
+    const user = requireAdmin(c);
+    const id = c.req.param("id");
+    const row = await getDownlineApplication(deps.store, id);
+    if (!row) {
+      return c.redirect(`/downline?error=${encodeURIComponent("找不到這筆申請")}`);
+    }
+    const decided = await decideDownlineApplication(deps.store, id, "rejected", user.id, {
+      pepper: deps.config.apiKeyPepper,
+      // 拒絕時不會用到封存；給一個明確會爆的實作，免得哪天有人不小心在拒絕路徑呼叫它。
+      seal: () => {
+        throw new Error("拒絕申請不該產生憑據");
+      },
+    });
+    if (!decided) {
+      return c.redirect(
+        `/downline?error=${encodeURIComponent("這筆申請已經決定過了（重新整理看目前狀態）")}`,
+      );
+    }
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "downstream.reject",
+      resource: id,
+      result: "ok",
+      detail: { status: "rejected" },
+    });
+    const pushed = await pushDecision(row.source, id, "rejected");
+    if (pushed.ok) await markApplicationNotified(deps.store, id);
+    return c.redirect(
+      `/downline?ok=${encodeURIComponent(
+        `已拒絕「${decided.label}」。${pushed.detail}`,
+      )}`,
+    );
+  });
+
+  /**
    * 骨架檢視：插槽**定義**的入口（`/bindings` 的另一個頁籤）。
    *
    * 帶 `?force=<slot>` 時表示「剛剛按了更新、但新定義跟現在的 Cube 不相容」，
@@ -1901,14 +2478,14 @@ export function adminRoutes(deps: Deps) {
   router.get("/skeleton", async (c) => {
     const user = requireAdmin(c);
     const forceKey = (c.req.query("force") ?? "").trim();
-    // 市集只載入一次：畫晶片狀態要用，`?force=` 的確認卡也要用（同一份快照）。
-    const market = await snapshotMarketplace(deps);
+    // 貨架只讀一次：畫晶片狀態要用，`?force=` 的確認卡也要用（同一份快照）。
+    const market = snapshotShelf(deps);
     let force: SkeletonForcePrompt | null = null;
     if (forceKey) {
       const report = await inspectDefinitionUpdate(deps, forceKey, market);
       if (report.kind === "ready") {
         const incompatible = report.cubeRef !== null && !report.compatible;
-        // 兩種確認共用同一張卡：不相容（會解綁）與降級（市集版本比較舊）。
+        // 兩種確認共用同一張卡：不相容（會解綁）與降級（貨架上的版本比較舊）。
         if (incompatible || report.direction === "down") {
           force = {
             slot: forceKey,
@@ -1965,14 +2542,14 @@ export function adminRoutes(deps: Deps) {
       return back(
         "error",
         `「${report.name}」的新定義跟目前綁定的 ${report.cubeRef} 不相容：${report.reasons.join("；")}。` +
-          `${report.name}不能解除綁定（平台會失去入口），請先到市集把目前綁定的 Cube 更新到支援新定義的版本（或改綁到其他 Cube）。`,
+          `${report.name}不能解除綁定（平台會失去入口），請先把目前綁定的 Cube 更新到支援新定義的版本（或改綁到其他 Cube）。`,
       );
     }
     if (incompatible && !force) {
       // 不直接動手：先把「會解綁」講清楚，讓管理員自己按那一顆。
       return c.redirect(`/skeleton?force=${encodeURIComponent(slotKey)}`);
     }
-    // 降級一樣要先問：市集保留舊版是為了「有問題裝回去」，不是要平台偷偷降版。
+    // 降級一樣要先問：貨架保留舊版是為了「有問題裝回去」，不是要平台偷偷降版。
     if (report.direction === "down" && !force) {
       return c.redirect(`/skeleton?force=${encodeURIComponent(slotKey)}`);
     }
@@ -1980,8 +2557,15 @@ export function adminRoutes(deps: Deps) {
     // 先換定義、再解綁：順序反過來的話，中間那一刻 `slots` 還是舊定義，
     // 稽核插槽會立刻被 `ensureAuditBinding()` 用「合舊定義」的 Cube 補回去
     // （看起來就像解綁沒生效）。定義先換掉，補綁定那邊才驗得到新要求。
+    //
+    // 定義來自**貨架**（v1.52）：讀進來的 zip 直接走貨架的安裝路徑，不再繞市集。
+    // 那一版本來就在貨架上，所以不會再上架一次。
     try {
-      await downloadMarketplaceEntry(deps, report.loaded, report.entry, report.bytes);
+      await installShelfEntry(
+        deps,
+        { kind: "slot", id: report.entry.id, version: report.entry.version },
+        report.bytes,
+      );
     } catch (cause) {
       const message = cause instanceof AppError ? cause.message : (cause as Error).message;
       await writeAudit(deps.store, {
@@ -2137,6 +2721,8 @@ export function adminRoutes(deps: Deps) {
   router.post("/admin/cubes/:id/status", (c) => c.redirect("/cubes"));
   router.post("/admin/cubes/:id/delete", (c) => c.redirect("/cubes"));
   router.get("/admin/marketplace", (c) => c.redirect("/marketplace"));
+  router.get("/admin/downline", (c) => c.redirect("/downline"));
+  router.post("/admin/downline", (c) => c.redirect("/downline"));
   router.post("/admin/marketplace/:id/download", (c) => c.redirect("/marketplace"));
   router.get("/admin/skeleton", (c) => c.redirect("/skeleton"));
   router.post("/admin/slots/update", (c) => c.redirect("/skeleton"));

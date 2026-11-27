@@ -21,7 +21,7 @@ import { testDeps } from "../services/test-support";
 /**
  * `/overview` 是**同一個入口、兩種人**（`docs/規格草案-工作區資料庫.md` §6）：
  *
- * - 系統管理員 → 系統工作區（＝平台預設機器人）的數字與八個插槽
+ * - 系統管理員 → 系統工作區（＝平台預設機器人）的數字與七個核心插槽
  * - 開發者 → 自己工作區的數字與插槽（含每張卡片的設定表單）
  * - 舊路徑（`/bindings`、`/admin/bindings`、`/app/bindings`、`/app`）一律 302 到總覽；
  *   單一插槽的設定頁 `/bindings/<slot>` 沒有搬。

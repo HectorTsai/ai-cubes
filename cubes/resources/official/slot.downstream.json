@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "slot",
+  "id": "official.slot.downstream",
+  "version": "1.0.0",
+  "payload": {
+    "key": "downstream",
+    "name": "下線插槽",
+    "nameEn": "downstream-slot",
+    "hint": "誰能進來：哪些機器人可以來我這裡拿貨、拿到什麼範圍。綁一顆提供「檢查下線憑據」的下線 Cube（authorize）；名冊在平台（`/downline` 建立與撤銷），政策在那顆 Cube 的設定裡。選配插槽，預設不裝：沒綁就是這台不收下線，平台照常執行。門與貨是兩件事——有門沒貨（沒綁市集）就是「只分享憑據、沒有內容」，有貨沒門就是「沒人進得來」。",
+    "cubeType": "downstream-cube",
+    "core": false,
+    "inheritable": false,
+    "place": "rack",
+    "capabilities": [
+      {
+        "capability": "downstream.access",
+        "version": "^1.0"
+      }
+    ],
+    "optionalCapabilities": [],
+    "sortOrder": 20
+  }
+}

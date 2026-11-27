@@ -44,7 +44,9 @@ import type { AuditResult, AuditRow, AuditSink, PlatformStore } from "@aicubes/k
 import type { CubeManifest, CubeVersionRecord } from "@aicubes/shared";
 import type { Deps } from "../config";
 import { ensureSystemInstallation } from "./bootstrap";
+import { DOWNSTREAM_SLOT, loadDownstreamState } from "./downstream";
 import { reloadScheduleSource, SCHEDULE_SLOT } from "./schedule-source";
+import { loadUplineState, UPLINE_SLOT } from "./upline";
 
 export const AUDIT_SLOT = "audit";
 export const DEFAULT_AUDIT_CUBE = "official.audit.jsonl";
@@ -120,6 +122,12 @@ function resolveCubeDir(
 export async function reloadPlatformSlot(deps: Deps, slot: string): Promise<void> {
   if (slot === AUDIT_SLOT) await openAuditSink(deps);
   if (slot === SCHEDULE_SLOT) await reloadScheduleSource(deps);
+  // 上線插槽：選單的 `市集` 讀的是模組快取（`layout()` 同步畫），綁定／解綁之後
+  // 不刷新就要等下一次 `/marketplace` 或重啟才會變 —— 管理員剛把上線綁好，左邊
+  // 卻沒有入口，會以為綁失敗。
+  if (slot === UPLINE_SLOT) await loadUplineState(deps);
+  // 下線插槽：選單的 `下線` 同理（綁／解綁之後不刷新，左邊就沒有入口）。
+  if (slot === DOWNSTREAM_SLOT) await loadDownstreamState(deps);
 }
 
 /** 隨程式附帶的預設 audit-cube 版本（找不到檔案時回 `null`）。 */

@@ -1,4 +1,5 @@
 import { readFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
 import { AppError } from "@aicubes/shared";
@@ -9,12 +10,21 @@ import type { AppEnv } from "./middleware/session";
 import { adminRoutes } from "./routes/admin";
 import { consoleRoutes } from "./routes/console";
 import { internalApiRoutes } from "./routes/internal-api";
+import { marketplaceEndpointRoutes } from "./routes/marketplace-endpoint";
+import { uplineApplicationRoutes } from "./routes/upline-application";
 import { publicApiRoutes } from "./routes/public-api";
 import { setupRoutes } from "./routes/setup";
 import { errorPage, websiteRoutes } from "./routes/website";
 import { unoCssFor } from "./services/uno";
 import { loadInstalledCubeIcon, loadMarketplace, loadMarketplaceIcon } from "./services/marketplace";
-import { fallbackIconForEntry, fallbackIconName, readBundledIcon } from "./services/marketplace-icons";
+import type { LoadedMarketplace } from "./services/marketplace";
+import {
+  fallbackIconForEntry,
+  fallbackIconName,
+  readBundledIcon,
+  slotIconName,
+} from "./services/marketplace-icons";
+import { readShelfIndex } from "./services/shelf";
 
 /** layout 會在 <head> 留這個佔位符，回應前換成即時產生的 CSS。 */
 export const UNO_PLACEHOLDER = "<!--uno-->";
@@ -80,21 +90,51 @@ export function createApp(deps: Deps) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.png$/.test(file)) return c.notFound();
     const id = file.slice(0, -".png".length);
 
-    const loaded = await loadMarketplace(deps);
-    if (!loaded) return c.notFound();
-    const entries = await loaded.cube.listCubes();
-    const entry = entries.find((candidate) => candidate.id === id);
-    if (!entry) {
-      // 條目不在市集裡（換版、刪除）：給類型圖也不對，直接 404。
-      return c.notFound();
-    }
+    // 上線是插槽 Cube：這條路由每次都是一個新實例，用完（含提前 return）要放掉。
+    // 上線連不上時回 404 而不是 500：一張圖的來源掛掉不該讓整個頁面跳出錯誤頁，
+    // 卡片會退回類型圖。
+    let loaded: LoadedMarketplace | null = null;
+    try {
+      loaded = await loadMarketplace(deps);
+      if (!loaded) return c.notFound();
+      const entries = await loaded.cube.listCubes();
+      const entry = entries.find((candidate) => candidate.id === id);
+      if (!entry) {
+        // 條目不在市集裡（換版、刪除）：給類型圖也不對，直接 404。
+        return c.notFound();
+      }
 
-    const own = await loadMarketplaceIcon(loaded, id);
-    const bytes = own ?? readBundledIcon(fallbackIconForEntry(entry));
+      const own = await loadMarketplaceIcon(loaded, id);
+      const bytes = own ?? readBundledIcon(fallbackIconForEntry(entry));
+      if (!bytes) return c.notFound();
+      return c.body(Buffer.from(bytes), 200, {
+        "content-type": "image/png",
+        "cache-control": "public, max-age=86400",
+      });
+    } catch {
+      return c.notFound();
+    } finally {
+      await loaded?.close?.();
+    }
+  });
+
+  // 貨架上的商品圖示：上架時從 zip 帶進來的 `icons/<id>.png`；沒有就退回類型圖。
+  // 貨架是「我有的貨」，沒有圖示不該是一個破圖 —— 所以這條路由永遠有東西回（除非
+  // 那個 id 根本不在貨架上，那才是真的 404）。
+  app.get("/assets/shelf-icons/:file", (c) => {
+    const file = c.req.param("file");
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.png$/.test(file)) return c.notFound();
+    const id = file.slice(0, -".png".length);
+    const entry = readShelfIndex(deps).find((candidate) => candidate.id === id);
+    if (!entry) return c.notFound();
+    const own = join(deps.config.paths.shelfDir, "icons", `${id}.png`);
+    const bytes =
+      (existsSync(own) ? readFileSync(own) : null) ??
+      readBundledIcon(entry.kind === "slot" ? slotIconName(entry.id.split(".").pop() ?? "") : fallbackIconName(entry.type));
     if (!bytes) return c.notFound();
     return c.body(Buffer.from(bytes), 200, {
       "content-type": "image/png",
-      "cache-control": "public, max-age=86400",
+      "cache-control": "public, max-age=300",
     });
   });
 
@@ -116,6 +156,12 @@ export function createApp(deps: Deps) {
   app.route("/", websiteRoutes(deps));
   app.route("/", consoleRoutes(deps));
   app.route("/", adminRoutes(deps));
+  // 對下線的市集端點：`/.well-known/aicubes` ＋ `/api/marketplace/*`。
+  // 認證走**下線憑據**（`Authorization: Bearer dl_live_…`），不是 session cookie，
+  // 所以排在這裡（與 `/v1` 同一類「程式呼叫」的路由）。
+  app.route("/", marketplaceEndpointRoutes(deps));
+  // 上線推申請結論進來的收件端點（只在上線 Cube 支援申請時存在，見檔頭）。
+  app.route("/", uplineApplicationRoutes(deps));
   app.route("/", publicApiRoutes(deps));
 
   app.notFound((c) => {

@@ -1,7 +1,7 @@
 /**
  * 機器人與眼睛的狀態語義（平台規劃書 §5.1／§5.3）。
  *
- * 重點：**眼睛只代表核心插槽能不能運作** —— 只看身上的插槽（八個核心），
+ * 重點：**眼睛只代表核心插槽能不能運作** —— 只看身上的插槽（七個核心），
  * 下方擴充排（`place: "rack"`）的選配插槽壞掉不影響眼睛，只讓自己那張卡轉紅、
  * 出現在摘要的「選配插槽異常」。
  *
@@ -29,7 +29,7 @@ const USER: SessionUser = {
 };
 
 /** 可開放工作區繼承的插槽（與官方插槽定義一致）。 */
-const INHERITABLE = new Set(["marketplace", "ai", "agent", "policy"]);
+const INHERITABLE = new Set(["ai", "agent", "policy"]);
 
 function status(
   slot: string,
@@ -56,11 +56,10 @@ function status(
 }
 
 /**
- * 九個官方插槽的狀態（八個核心 ＋ audit）。
+ * 九個官方插槽的狀態（七個核心 ＋ marketplace、audit 兩個選配）。
  *
  * 順序與 `place` 都跟 `cubes/resources/official/slot.*.json` 一致：
- * 身上六個部位 ＋ 左腳旁的購物袋（marketplace）＋ 右腳旁的鬧鐘（schedule）；
- * audit 在擴充排。
+ * 身上六個部位 ＋ 右腳旁的鬧鐘（schedule）；marketplace 與 audit 在擴充排。
  */
 const ALL_SLOTS: SlotStatus[] = [
   status("ai", { name: "人工智慧插槽", place: "head" }),
@@ -69,7 +68,7 @@ const ALL_SLOTS: SlotStatus[] = [
   status("store", { name: "儲存插槽", place: "footRight" }),
   status("auth", { name: "驗證插槽", place: "badgeLeft" }),
   status("policy", { name: "政策插槽", place: "badgeRight" }),
-  status("marketplace", { name: "市集插槽", place: "bagLeft" }),
+  { ...status("marketplace", { name: "市集插槽" }), core: false },
   status("schedule", { name: "排程插槽", place: "clockRight" }),
   {
     ...status("audit", { name: "稽核插槽" }),
@@ -115,7 +114,7 @@ function page(statuses: SlotStatus[]): string {
 }
 
 describe("eyeState", () => {
-  test("八個核心插槽都未綁定 → 灰", () => {
+  test("七個核心插槽都未綁定 → 灰", () => {
     expect(eyeState(BASE_SLOTS.map(() => "unset" as const))).toBe("unset");
   });
 
@@ -157,7 +156,7 @@ describe("機器人 SVG", () => {
   });
 
   test("左右手是捷徑：固定綠色，但不會把眼睛點亮", () => {
-    // 八個核心插槽全部未綁 → 眼睛灰；兩隻手仍然綠（它們沒有東西可以綁）。
+    // 七個核心插槽全部未綁 → 眼睛灰；兩隻手仍然綠（它們沒有東西可以綁）。
     const svg = robotSVG(
       BODY_ONLY.map((slot) => ({
         ...slot,
@@ -257,20 +256,21 @@ describe("擴充排", () => {
   });
 
   test("擴充排有自己的小標與數量", () => {
-    // 只有 audit 在擴充排（核心插槽都在身上）→ 小標旁邊寫 1。
-    expect(extensionRack(ALL_SLOTS)).toMatch(/擴充插槽<\/span>\s*<span[^>]*>1<\/span>/);
-    // 數量是算出來的，不是寫死的：兩個 rack 插槽就寫 2。
-    const twoRack = [status("audit"), status("sandbox")];
-    expect(extensionRack(twoRack)).toMatch(/擴充插槽<\/span>\s*<span[^>]*>2<\/span>/);
+    // 擴充排有兩個選配插槽（市集、稽核）→ 小標旁邊寫 2。
+    expect(extensionRack(ALL_SLOTS)).toMatch(/擴充插槽<\/span>\s*<span[^>]*>2<\/span>/);
+    // 數量是算出來的，不是寫死的：三個 rack 插槽就寫 3。
+    const threeRack = [status("audit"), status("sandbox"), status("backup")];
+    expect(extensionRack(threeRack)).toMatch(/擴充插槽<\/span>\s*<span[^>]*>3<\/span>/);
   });
 
-  test("核心插槽在身上的位子（購物袋、鬧鐘），不佔擴充排", () => {
+  test("只有核心插槽佔身上的位子；市集退到擴充排", () => {
     const html = extensionRack(ALL_SLOTS);
-    expect(html).not.toContain('href="/bindings/marketplace"');
+    // 市集是選配（v1.3.0 起 `place: "rack"`），所以它在擴充排、不在身上。
+    expect(html).toContain('href="/bindings/marketplace"');
     expect(html).not.toContain('href="/bindings/schedule"');
     const svg = robotSVG(ALL_SLOTS);
-    expect(svg).toContain('class="part part-bagLeft" data-slot="marketplace"');
     expect(svg).toContain('class="part part-clockRight" data-slot="schedule"');
+    expect(svg).not.toContain("part-bagLeft");
   });
 
   test("底色就是狀態：data-state 跟著插槽狀態，不再畫狀態圓點", () => {
@@ -291,10 +291,11 @@ describe("擴充排", () => {
     expect(html).toContain('src="/assets/icons/audit.png"');
   });
 
-  test("身上海個插槽的 tooltip 講的是自己的位置", () => {
+  test("身上每個插槽的 tooltip 講的是自己的位置", () => {
     const svg = robotSVG(ALL_SLOTS);
-    expect(svg).toContain("市集插槽（左腳旁）");
     expect(svg).toContain("排程插槽（右腳旁）");
+    // 市集現在是擴充排的 chip，不是身上的部位，所以沒有部位 tooltip。
+    expect(svg).not.toContain("市集插槽（");
   });
 
   test("未綁定的 chip 是 unset、而且不寫版本", () => {

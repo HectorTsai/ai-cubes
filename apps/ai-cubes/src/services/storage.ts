@@ -36,12 +36,14 @@ export async function assertQuota(store: PlatformStore, incomingBytes: number): 
 }
 
 /**
- * 官方市集至少要留一個 `published` 版本。
+ * 官方市集（`official.marketplace.local`）至少要留一個 `published` 版本。
  *
- * 為什麼是「最後一個」而不是「這個 Cube 不可刪」：官方市集更新過就會有舊版
- * （1.3.0、1.4.0），清舊版是正常維運；但連最後一版都刪掉／下架時，平台就再也
- * 沒有市集可以下載任何資源，內建 fallback 讀的也是同一顆 Cube 的版本
- * （`loadBundledMarketplace`）。這時只能重跑安裝或手動塞回檔案。
+ * 它是**出向**的端點：把「我的貨架」端給下線的那顆 Cube。本機的貨源已經不是它
+ * （v0.9 起直接讀貨架，`loadShelfMarketplace()`），所以理由跟著換：連最後一版都
+ * 刪掉／下架時，**下線就抓不到貨**，而 `marketplace` 插槽的綁定也還在指一個不存在
+ * 的版本 —— 要恢復得重新安裝或手動塞回檔案。
+ *
+ * 清舊版仍然是正常維運，所以只擋「最後一個」。
  */
 export async function assertMarketplaceCoverage(
   store: PlatformStore,
@@ -59,8 +61,8 @@ export async function assertMarketplaceCoverage(
   if (others.length > 0) return;
   throw Errors.marketplaceProtected(
     action === "delete"
-      ? "這是官方市集最後一個已發佈的版本；刪掉之後平台就沒有市集可以下載資源了"
-      : "這是官方市集最後一個已發佈的版本；下架之後平台就沒有市集可以下載資源了",
+      ? "這是官方市集最後一個已發佈的版本；刪掉之後下線就抓不到你的貨架了"
+      : "這是官方市集最後一個已發佈的版本；下架之後下線就抓不到你的貨架了",
   );
 }
 

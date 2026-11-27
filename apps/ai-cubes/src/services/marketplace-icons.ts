@@ -28,6 +28,7 @@ const SLOT_ICONS: Record<string, string> = {
   store: "store",
   auth: "auth",
   marketplace: "marketplace",
+  upline: "upline",
   schedule: "schedule",
   audit: "audit",
 };

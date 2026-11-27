@@ -3,9 +3,9 @@
  *
  * 三件事在這裡被釘住，因為它們都是「**改壞了不會有任何錯誤，只是選單安靜地變樣**」：
  *
- * 1. 系統管理員的四個入口分成兩段：`平台管理`＝總覽 → 系統設定（平台自己的東西），
- *    `預設機器人`＝Cube 資源庫 → 市集（組出那顆機器人要用的東西）。插槽沒有自己的
- *    選單項：總覽頁就是插槽狀態（v1.47）。
+ * 1. 系統管理員的五個入口分成兩段：`平台管理`＝總覽 → 系統設定（平台自己的東西），
+ *    `預設機器人`＝Cube 資源庫 → 我的貨架 → 市集（組出那顆機器人要用的東西）。
+ *    插槽沒有自己的選單項：總覽頁就是插槽狀態（v1.47）。
  * 2. **只有系統設定還在 `/admin` 底下**（v1.45）：其他頁面搬到頂層，選單不該再出現
  *    一個 `/admin/*` 的入口。使用者管理不在這裡：它跟著 auth-cube 走（v1.44 移除
  *    `/admin/users`）。
@@ -15,11 +15,13 @@
  *    所以兩端一起驗：選單沒有、頁面自己一定進得去。
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { SessionUser } from "@aicubes/shared";
 import type { SlotStatus } from "../services/bootstrap";
 import { adminOverviewPage } from "./admin";
 import { layout } from "./layout";
+import { applyDownstreamState, resetDownstreamStateForTests } from "../services/downstream";
+import { applyUplineState, resetUplineStateForTests } from "../services/upline";
 
 const ADMIN: SessionUser = {
   id: "u-test",
@@ -69,12 +71,117 @@ function adminMenu(user: SessionUser = ADMIN): {
   };
 }
 
+afterEach(() => {
+  resetUplineStateForTests();
+  resetDownstreamStateForTests();
+});
+
 describe("管理員主選單", () => {
-  test("四個入口的順序固定，且分成「平台管理」與「預設機器人」兩段", () => {
+  test("入口的順序固定，且分成「平台管理」與「預設機器人」兩段", () => {
     expect(adminMenu().groups.map((group) => [group.title, group.labels])).toEqual([
       ["平台管理", ["總覽", "系統設定"]],
-      ["預設機器人", ["Cube 資源庫", "市集"]],
+      ["預設機器人", ["Cube 資源庫", "我的貨架"]],
     ]);
+  });
+
+  test("沒有上線就沒有「市集」：那頁顯示的是上線的貨（v1.53）", () => {
+    expect(adminMenu().labels).not.toContain("市集");
+    // 上線是插槽的一顆 Cube（規格 §4）：綁了才有進貨對象。
+    applyUplineState({
+      cubeId: "official.upline.http",
+      installationId: "inst_upline",
+      version: "1.0.0",
+      name: "HTTP 上線",
+      // 不支援申請的上線（靜態目錄、FTP）：綁了就有市集，跟 v1.53 一樣。
+      canApply: false,
+      application: null,
+      hasToken: true,
+    });
+    expect(adminMenu().labels).toContain("市集");
+    expect(adminMenu().groups[1]?.labels).toEqual(["Cube 資源庫", "我的貨架", "市集"]);
+  });
+
+  test("上線支援申請：同意之前沒有「市集」（規格 §4〈申請制〉）", () => {
+    // 支援申請的上線：還沒同意之前，進去只會看到 401，不給入口。
+    applyUplineState({
+      cubeId: "official.upline.http",
+      installationId: "inst_upline",
+      version: "1.1.0",
+      name: "HTTP 上線",
+      canApply: true,
+      application: {
+        id: "apply000000000001",
+        status: "pending",
+        label: "B 店",
+        createdAt: 0,
+        checkedAt: null,
+        decidedAt: null,
+      },
+      hasToken: false,
+    });
+    expect(adminMenu().labels).not.toContain("市集");
+
+    // 被拒絕、被撤銷同理。
+    applyUplineState({
+      cubeId: "official.upline.http",
+      installationId: "inst_upline",
+      version: "1.1.0",
+      name: "HTTP 上線",
+      canApply: true,
+      application: {
+        id: "apply000000000001",
+        status: "rejected",
+        label: "B 店",
+        createdAt: 0,
+        checkedAt: null,
+        decidedAt: 1,
+      },
+      hasToken: false,
+    });
+    expect(adminMenu().labels).not.toContain("市集");
+
+    // 同意之後才出現。
+    applyUplineState({
+      cubeId: "official.upline.http",
+      installationId: "inst_upline",
+      version: "1.1.0",
+      name: "HTTP 上線",
+      canApply: true,
+      application: {
+        id: "apply000000000001",
+        status: "approved",
+        label: "B 店",
+        createdAt: 0,
+        checkedAt: 1,
+        decidedAt: 1,
+      },
+      hasToken: true,
+    });
+    expect(adminMenu().labels).toContain("市集");
+  });
+
+  test("沒有門就沒有「下線」：那頁是「誰能來拿貨」，門就是這件事本身（v1.54）", () => {
+    expect(adminMenu().labels).not.toContain("下線");
+    // 門與貨是兩個插槽（規格 §4.11）：只綁市集插槽不會長出「下線」。
+    applyDownstreamState({
+      cubeId: "official.downstream.basic",
+      installationId: "inst_door",
+      version: "1.0.1",
+      name: "下線閘門",
+    });
+    expect(adminMenu().labels).toContain("下線");
+    // 位置在「預設機器人」最後（市集之後）：貨 → 門，順序照「我有的東西」排。
+    applyUplineState({
+      cubeId: "official.upline.http",
+      installationId: "inst_upline",
+      version: "1.0.0",
+      name: "HTTP 上線",
+      canApply: false,
+      application: null,
+      hasToken: true,
+    });
+    expect(adminMenu().groups[1]?.labels).toEqual(["Cube 資源庫", "我的貨架", "市集", "下線"]);
+    expect(adminMenu().hrefs).toContain("/downline");
   });
 
   test("只有系統設定還在 /admin 底下，其他入口都是頂層路徑", () => {
@@ -83,7 +190,7 @@ describe("管理員主選單", () => {
       "/overview",
       "/admin/settings",
       "/cubes",
-      "/marketplace",
+      "/shelf",
     ]);
     expect(hrefs.filter((href) => href.startsWith("/admin/"))).toEqual(["/admin/settings"]);
   });

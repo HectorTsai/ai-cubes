@@ -1,5 +1,5 @@
 /**
- * 一個**工作區庫**裡的表（13 張，不含稽核 sink 自己的表）。
+ * 一個**工作區庫**裡的表（16 張，不含稽核 sink 自己的表）。
  *
  * 為什麼是硬編碼而不是「跟資料庫要表名」：換庫搬資料時需要兩邊相同的順序，
  * 而查表名的語法每個方言都不一樣（sqlite 的 `sqlite_master`、MariaDB 的
@@ -23,5 +23,8 @@ export const WORKSPACE_TABLES: readonly string[] = [
   "runs",
   "usage_records",
   "api_keys",
+  "downlines",
+  "downline_applications",
+  "upline_applications",
   "agent_nodes",
 ];

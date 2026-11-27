@@ -1,14 +1,13 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { unzipSync, zipSync } from "fflate";
 import { cubeDirFor, installCubeFromZip } from "@aicubes/cube-loader";
 import {
   assistantIsLocallyModified,
   getAssistant,
   getAssistantBySlug,
   getCubeVersionByRef,
-  getInstallation,
-  getBinding,
   getSkill,
   getSkillBySlug,
   hashAssistantContent,
@@ -17,7 +16,6 @@ import {
   installSkill,
   installSlot,
   listAssistants,
-  listCubeVersions,
   listSkills,
   skillIsLocallyModified,
 } from "@aicubes/kernel";
@@ -38,6 +36,11 @@ import {
   skillSchema,
   slotResourceSchema,
 } from "@aicubes/shared";
+import { addToShelf, readShelfIndex, shelfDir } from "./shelf";
+import type { ShelfEntry, ShelfKind } from "./shelf";
+import { loadSlotCube } from "./slot-cube";
+import type { SlotCubeHandle } from "./slot-cube";
+import { UPLINE_SLOT } from "./upline";
 import type {
   MarketplaceCubeContract,
   MarketplaceCubeEntry,
@@ -48,22 +51,16 @@ import type { Deps } from "../config";
 import { assertQuota } from "./storage";
 import { isPng } from "./marketplace-icons";
 
-interface MarketplaceCubeCtx {
-  id: string;
-  config: Record<string, unknown>;
-  log: (...args: unknown[]) => void;
-}
-
-const cache = new Map<string, MarketplaceCubeContract>();
-
-/** 隨安裝附帶的官方市集 Cube：setup 階段還沒綁定任何插槽時，用它作為來源。 */
+/** 隨安裝附帶的官方市集 Cube（出向：把貨架上的貨端給下線）。 */
 export const OFFICIAL_MARKETPLACE_ID = OFFICIAL_MARKETPLACE_CUBE_ID;
 
-function isMarketplaceCube(cube: unknown): cube is MarketplaceCubeContract {
-  if (!cube || typeof cube !== "object") return false;
-  const candidate = cube as Record<string, unknown>;
-  return typeof candidate.listCubes === "function" && typeof candidate.fetchCube === "function";
-}
+/**
+ * 出向插槽的 key：**我拿什麼給下線**。
+ *
+ * 與 `UPLINE_SLOT`（入向：我向誰進貨）是一對。兩個都叫「市集」，方向相反，
+ * 所以模組裡刻意分兩個 loader、兩個常數，不共用。
+ */
+export const MARKETPLACE_SLOT = "marketplace";
 
 /**
  * 市集條目的版本清單（新→舊）。
@@ -122,117 +119,208 @@ async function fetchEntryBytes(
 }
 
 export interface LoadedMarketplace {
-  /** 綁定來源才有 installation；內建來源為 null。 */
+  /** 上線那顆 Cube 的安裝（貨架沒有 installation，是 `null`）。 */
   installation: InstallationView | null;
   cube: MarketplaceCubeContract;
-  /** `binding` = 管理員綁定的市集插槽；`bundled` = 隨程式附帶的官方市集。 */
-  source: "binding" | "bundled";
+  /**
+   * `upline` = 上線的市集（入向：我向誰進貨）。
+   * `shelf`  = 我的貨架包成市集契約（本機的貨；不是頁面，也不是端點）。
+   * `outbound` = `marketplace` 插槽綁的那顆（出向：我拿什麼給下線）。
+   */
+  source: "upline" | "shelf" | "outbound";
+  /**
+   * 這個來源的快取識別（圖示快取用）。
+   *
+   * 上線換一顆 Cube、或同一顆換版本，都不該沿用上一個來源的圖示 —— 所以鍵不是
+   * 只有 `source`，要帶「哪一顆、哪一版」。
+   */
+  key: string;
+  /**
+   * 放掉這個來源。上線是**插槽 Cube**：每次 `loadMarketplace()` 都是一個新實例，
+   * 呼叫端用完一定要 `close()`（`try/finally`）。貨架是檔案讀取，沒有東西要放。
+   */
+  close?(): Promise<void>;
 }
 
-function buildCtx(installation: InstallationView): MarketplaceCubeCtx {
+/**
+ * 把「我的貨架」包成市集的樣子。
+ *
+ * 這個 adapter 存在，是因為**一群內部流程的形狀本來就是「清單＋抓檔」**：插槽定義
+ * 更新、Skill／Assistant 比「有沒有新版」、還原分叉、舊資料補來源版本。它們以前都
+ * 走「市集」那顆 Cube —— 而那顆 Cube 讀的就是貨架，等於繞一圈。
+ *
+ * v0.9 起把方向講清楚：**本機的貨源就是貨架**，市集只剩上線（入向）。所以這裡直接
+ * 讀 `index.json` 與 zip，不載入任何 Cube。**它不是出貨口**：`redistributable` 的
+ * 過濾在給下線的那顆 Cube 裡，不在這裡。
+ */
+export function loadShelfMarketplace(deps: Deps): LoadedMarketplace {
+  const entries = readShelfIndex(deps);
+  const zipOf = (entry: ShelfEntry, version: string): Uint8Array => {
+    const file =
+      entry.version === version
+        ? entry.file
+        : entry.versions?.find((candidate) => candidate.version === version)?.file;
+    if (!file) throw Errors.marketplaceVersionUnavailable(entry.id, version);
+    const path = join(shelfDir(deps), file);
+    if (!existsSync(path)) {
+      throw new AppError(
+        "marketplace.version_unavailable",
+        409,
+        `貨架上的 ${entry.id} v${version} 檔案不見了（${file}）；重新匯入那個 zip 就會恢復`,
+      );
+    }
+    return new Uint8Array(readFileSync(path));
+  };
+  const cube: MarketplaceCubeContract = {
+    async listCubes() {
+      // `index.json` 的條目**刻意**跟 `MarketplaceCubeEntry` 同一套欄位（市場 cube
+      // 換 `shelfDir` 就能直接讀），只有 `type` 在貨架上是 `string`（zip 是外部
+      // 輸入、驗證留給安裝時）—— 同一份資料，這裡把型別對齊而已。
+      return entries as MarketplaceCubeEntry[];
+    },
+    async fetchCube(id: string) {
+      const entry = entries.find((candidate) => candidate.id === id);
+      if (!entry) throw Errors.notFound(`貨架上沒有 ${id}`);
+      return zipOf(entry, entry.version);
+    },
+    async fetchCubeVersion(id: string, version: string) {
+      const entry = entries.find((candidate) => candidate.id === id);
+      if (!entry) throw Errors.notFound(`貨架上沒有 ${id}`);
+      return zipOf(entry, version);
+    },
+  };
+  return { installation: null, cube, source: "shelf", key: "shelf" };
+}
+
+/**
+ * 上線的市集＝**`upline` 插槽綁的那顆 Cube**。
+ *
+ * 平台這一層只做三件事：把插槽解析成一顆 Cube、確認它真的提供
+ * `marketplace.registry`（`listCubes()`＋`fetchCube()`）、把方法包成
+ * `MarketplaceCubeContract`。**傳輸方式不在平台裡**：HTTP、FTP、目錄、雲端硬碟
+ * 都是那顆 Cube 的實作（使用者 2026-11-28：「上線不一定要走 HTTP，那是 cube 的
+ * 威力」）。
+ *
+ * 三種結果，故意不一樣：
+ *
+ * - **沒綁插槽**：回 `null`（這台沒有上線，`/marketplace` 就是空的）。
+ * - **綁了但載不起來**（檔案不見、`create()` 丟錯、契約驗不過）：也回 `null`，
+ *   原因 `loadSlotCube()` 已經寫進 log。上線暫時掛掉不該把整頁打成 500 —— 頁面
+ *   要能畫出「上線現在抓不到」，同時還能換一顆。
+ * - **綁的是一顆沒有市集契約的 Cube**（管理員綁錯）：丟 `upline.not_marketplace`。
+ *   這是設定錯、不是暫時故障，訊息要直接指到「上線插槽」那一頁叫他自己改。
+ *
+ * ⚠️ 回傳的 `close()` 一定要呼叫：`loadSlotCube()` 每次都是新實例。
+ */
+export async function loadMarketplace(deps: Deps): Promise<LoadedMarketplace | null> {
+  const handle = await loadSlotCube(deps, UPLINE_SLOT);
+  if (!handle) return null;
+  const cube = asMarketplaceContract(handle);
+  if (!cube) {
+    await handle.close();
+    throw Errors.uplineNotMarketplace(`${handle.cubeId}@${handle.version}`);
+  }
   return {
-    id: installation.version.cubeId,
-    config: { ...(installation.version.manifest.defaultConfig ?? {}), ...installation.config },
-    log: (...args: unknown[]) => console.log("[marketplace]", ...args),
+    installation: handle.installation,
+    cube,
+    source: "upline",
+    key: `${handle.cubeId}@${handle.version}`,
+    close: () => handle.close(),
   };
 }
 
-async function createCube(
-  cacheKey: string,
-  entryPath: string,
-  ctx: MarketplaceCubeCtx,
-): Promise<MarketplaceCubeContract | null> {
-  const cached = cache.get(cacheKey);
-  if (cached) return cached;
-  const mod = await import(pathToFileURL(entryPath).href);
-  const factory = mod.default ?? mod;
-  if (typeof factory.create !== "function") return null;
-  const cube = await factory.create(ctx);
-  if (!isMarketplaceCube(cube)) return null;
-  cache.set(cacheKey, cube);
-  return cube;
-}
-
-/** 載入平台 marketplace 插槽綁定的 Cube（契約：listCubes / fetchCube，fetchIcon 選填）。 */
-async function loadBoundMarketplace(deps: Deps): Promise<LoadedMarketplace | null> {
-  const binding = await getBinding(deps.store, "marketplace");
-  if (!binding?.installation_id) return null;
-  const installation = await getInstallation(deps.store, binding.installation_id);
-  if (!installation || installation.status !== "active") return null;
-
-  const entry = installation.version.manifest.entry;
-  if (!entry) return null;
-  const dir = cubeDirFor(deps.config.paths, installation.version.cubeId, installation.version.version);
-  const entryPath = join(dir, entry);
-  if (!existsSync(entryPath)) return null;
-
-  const cube = await createCube(
-    `${installation.id}@${installation.version.version}`,
-    entryPath,
-    buildCtx(installation),
-  );
-  return cube ? { installation, cube, source: "binding" } : null;
-}
-
 /**
- * 內建來源：直接載入「資源庫中已安裝」的官方市集 Cube。
+ * **出向**的市集＝`marketplace` 插槽綁的那顆 Cube（我拿什麼給下線）。
  *
- * 這是 setup 階段能從市集取得官方 Assistant / Skill 的關鍵——
- * 市集 Cube 已隨安裝匯入，但依 §7.3 尚未綁定，所以不能走 binding 路徑。
- */
-/**
- * 內建市集的 `registryDir` 是相對路徑（預設 `data/marketplace`），市集 cube 會把它
- * 對**行程的工作目錄**解析。平台不一定從專案根目錄啟動（測試、systemd、`--cwd`），
- * 那時相對路徑指到不存在的地方，市集就變成空的 —— 插槽定義也跟著裝不起來，
- * 開機時 `ensureOfficialSlots()` 會「成功但裝了 0 個」。
+ * 與 `loadMarketplace()`（入向）是一對：同一個契約、方向相反。刻意寫成兩支而
+ * 不是一支帶參數，因為兩邊的「沒有東西」意思完全不同 —— 入向沒有＝沒有進貨對象
+ * （頁面空的），出向沒有＝沒有貨可以給下線（端點 403）。混成一個 `null` 只會讓
+ * 呼叫端猜。
  *
- * 所以：相對路徑先對 `paths.root` 解析，而且只有解析出來真的有序索引時才換。
- * 工作目錄剛好正確的情況（平常從專案根目錄跑）行為完全不變。
+ * 回 `null`：插槽沒綁、或綁的那顆載不起來（log 有原因）。
+ * 丟 `marketplace.not_registry`：綁錯了（不是暫時故障，要管理員改）。
+ *
+ * ⚠️ 回傳的 `close()` 一定要呼叫：`loadSlotCube()` 每次都是新實例。
  */
-function resolveRegistryDir(
-  deps: Deps,
-  defaultConfig: Record<string, unknown>,
-): Record<string, unknown> {
-  const raw = String(defaultConfig.registryDir ?? "");
-  if (!raw || isAbsolute(raw)) return { ...defaultConfig };
-  const fromRoot = join(deps.config.paths.root, raw);
-  if (!existsSync(join(fromRoot, "index.json"))) return { ...defaultConfig };
-  return { ...defaultConfig, registryDir: fromRoot };
-}
-
-async function loadBundledMarketplace(deps: Deps): Promise<LoadedMarketplace | null> {
-  // 已安裝的官方市集可能有好幾版（更新過）。用**版本最高**的那一版，不是
-  // 「created_at 最新」的那一列 —— 兩者只在回滾時不同，但回滾時選錯就會拿到
-  // 舊的 registry 契約（例如不認得 `versions`）。
-  const candidates = (await listCubeVersions(deps.store, { status: "published" }))
-    .filter((candidate) => candidate.cubeId === OFFICIAL_MARKETPLACE_ID)
-    .sort((a, b) => {
-      const cmp = compareVersions(a.version, b.version);
-      return cmp === null ? 0 : -cmp;
-    });
-  // 逐版往下找：最高版本如果檔案不完整（手動清過、安裝中斷），退回下一個
-  // 還能用的版本 —— 市集是救援來源，不該因為一版壞掉就整個消失。
-  for (const version of candidates) {
-    if (!version.manifest.entry) continue;
-    const dir = cubeDirFor(deps.config.paths, version.cubeId, version.version);
-    const entryPath = join(dir, version.manifest.entry);
-    if (!existsSync(entryPath)) continue;
-    const config = resolveRegistryDir(deps, version.manifest.defaultConfig ?? {});
-    // 快取鍵要帶設定：同一個版本在**不同資料庫**裡可能有不同的 `registryDir`
-    // （每個 root 一份 registry）。只按版本 id 快取，第二次就會拿到第一次那個
-    // 行程設定的市集 cube ——測試裡兩個暫存 root 交替跑就會踩到。
-    const cube = await createCube(`bundled:${version.id}:${String(config.registryDir ?? "")}`, entryPath, {
-      id: version.cubeId,
-      config,
-      log: (...args: unknown[]) => console.log("[marketplace:bundled]", ...args),
-    });
-    if (cube) return { installation: null, cube, source: "bundled" };
+export async function loadOutboundMarketplace(deps: Deps): Promise<LoadedMarketplace | null> {
+  const handle = await loadSlotCube(deps, MARKETPLACE_SLOT);
+  if (!handle) return null;
+  const cube = asMarketplaceContract(handle, "outbound");
+  if (!cube) {
+    await handle.close();
+    throw Errors.marketplaceNotRegistry(`${handle.cubeId}@${handle.version}`);
   }
-  return null;
+  return {
+    installation: handle.installation,
+    cube,
+    source: "outbound",
+    key: `${handle.cubeId}@${handle.version}`,
+    close: () => handle.close(),
+  };
 }
 
-export async function loadMarketplace(deps: Deps): Promise<LoadedMarketplace | null> {
-  return (await loadBoundMarketplace(deps)) ?? (await loadBundledMarketplace(deps));
+/**
+ * 把插槽 Cube 的實例包成市集契約。
+ *
+ * 為什麼要包一層而不是直接把 `instance` 丟出去：
+ * - 契約是**選填方法可缺席**的（`fetchCubeVersion`／`fetchIcon`），不會出現在
+ *   實例上就不能出現在契約上 —— 否則 `typeof cube.fetchCubeVersion === "function"`
+ *   永遠成立，平台會去呼叫一個不存在的東西。
+ * - 回傳值可能是 Buffer／ArrayBuffer／`number[]`（第三方 Cube 誰知道），這裡統一
+ *   轉成 `Uint8Array`，不要讓每一條呼叫端各寫一次轉換。
+ *
+ * 缺 `listCubes()` 或 `fetchCube()` 就回 `null`：那顆 Cube 不具備這個契約。
+ *
+ * `role` 只影響**錯誤碼**（同一份契約、兩個方向）：入向的錯指到「上線插槽」、
+ * 出向的錯指到「市集插槽」。訊息指錯頁面比沒有訊息更糟。
+ */
+function asMarketplaceContract(
+  handle: SlotCubeHandle,
+  role: "upline" | "outbound" = "upline",
+): MarketplaceCubeContract | null {
+  const instance = handle.instance as Record<string, unknown>;
+  const listCubes = instance.listCubes;
+  const fetchCube = instance.fetchCube;
+  if (typeof listCubes !== "function" || typeof fetchCube !== "function") return null;
+
+  const bad = (message: string) =>
+    role === "upline" ? Errors.uplineBadResponse(message) : Errors.marketplaceBadResponse(message);
+  const side = role === "upline" ? "上線" : "市集插槽";
+
+  const bytes = (value: unknown): Uint8Array => {
+    if (value instanceof Uint8Array) return value;
+    if (value instanceof ArrayBuffer) return new Uint8Array(value);
+    if (Array.isArray(value)) return new Uint8Array(value as number[]);
+    throw bad(`${side}的 ${handle.cubeId} 回的檔案不是位元組（${typeof value}）`);
+  };
+
+  const contract: MarketplaceCubeContract = {
+    async listCubes() {
+      const entries = await (listCubes as () => Promise<unknown>).call(instance);
+      if (!Array.isArray(entries)) {
+        throw bad(`${side}的 ${handle.cubeId} 回的清單不是陣列`);
+      }
+      return entries as MarketplaceCubeEntry[];
+    },
+    async fetchCube(id: string) {
+      return bytes(await (fetchCube as (id: string) => Promise<unknown>).call(instance, id));
+    },
+  };
+
+  const fetchVersion = instance.fetchCubeVersion;
+  if (typeof fetchVersion === "function") {
+    contract.fetchCubeVersion = async (id: string, version: string) =>
+      bytes(await (fetchVersion as (id: string, v: string) => Promise<unknown>).call(instance, id, version));
+  }
+  const fetchIcon = instance.fetchIcon;
+  if (typeof fetchIcon === "function") {
+    contract.fetchIcon = async (id: string) => {
+      const value = await (fetchIcon as (id: string) => Promise<unknown>).call(instance, id);
+      // 沒有圖示的來源回 `null`（契約允許），不要轉成 `new Uint8Array(null)`。
+      return value === null || value === undefined ? null : bytes(value);
+    };
+  }
+  return contract;
 }
 
 /**
@@ -326,28 +414,27 @@ export function officialResourceStatesFrom(
   return result;
 }
 
+/**
+ * 「有沒有新版」比的是**我的貨架**，不是市集。
+ *
+ * 官方 Skill／Assistant 是從貨架裝進來的（`installShelfEntries()`），新版也是
+ * 上架到貨架之後才進得來 —— 所以貨架就是它們的來源。市集（上線）只在真的去
+ * 上線抓貨時才有意義，那時下載完成也會上架，這裡照樣看得到。
+ */
 export async function loadOfficialResourceStates(deps: Deps): Promise<OfficialResourceStates> {
   const [skills, assistants] = await Promise.all([
     listSkills(deps.store),
     listAssistants(deps.store),
   ]);
-  let loaded: LoadedMarketplace | null = null;
   try {
-    loaded = await loadMarketplace(deps);
-  } catch (error) {
-    return officialResourceStatesFrom(skills, assistants, [], (error as Error).message);
-  }
-  if (!loaded) {
-    return officialResourceStatesFrom(skills, assistants, [], "沒有可用的市集來源");
-  }
-  try {
+    const loaded = loadShelfMarketplace(deps);
     return officialResourceStatesFrom(skills, assistants, await loaded.cube.listCubes());
   } catch (error) {
     return officialResourceStatesFrom(
       skills,
       assistants,
       [],
-      `讀取市集清單失敗：${(error as Error).message}`,
+      `讀取貨架清單失敗：${(error as Error).message}`,
     );
   }
 }
@@ -439,7 +526,7 @@ interface CachedIcon {
   expiresAt: number;
 }
 
-/** 圖示快取 5 分鐘：市集 registry 的圖可以換（重建 `data/marketplace`），不該永久黏住。 */
+/** 圖示快取 5 分鐘：來源目錄的圖可以換（上線重上架、貨架換了 icon），不該永久黏住。 */
 const ICON_CACHE_TTL_MS = 5 * 60 * 1000;
 const iconCache = new Map<string, CachedIcon>();
 
@@ -447,8 +534,8 @@ const iconCache = new Map<string, CachedIcon>();
  * 條目自己的圖示（PNG 位元組），沒有就回 `null`。
  *
  * 圖示是二進位，`listCubes()` 不該扛它：一個頁面九張卡，卻要為每張卡重讀一次
- * 清單太浪費，所以在這裡按 `條目 id` 快取。快取 key 帶來源（綁定的安裝 id 或
- * `bundled`）與條目 id，換市集來源時不會拿到上一個市集的圖。
+ * 清單太浪費，所以在這裡按 `條目 id` 快取。快取 key 帶來源與條目 id，換來源時
+ * 不會拿到上一個市集的圖。
  *
  * 舊市集沒有 `fetchIcon`（契約是選填的）就一律回 `null`，由呼叫端退回類型圖。
  */
@@ -456,7 +543,7 @@ export async function loadMarketplaceIcon(
   loaded: LoadedMarketplace,
   entryId: string,
 ): Promise<Uint8Array | null> {
-  const cacheKey = `${loaded.source}:${loaded.installation?.id ?? "bundled"}:${entryId}`;
+  const cacheKey = `${loaded.source}:${loaded.key}:${entryId}`;
   const cached = iconCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return cached.bytes;
 
@@ -503,7 +590,18 @@ export interface DownloadResult {
   previousVersion?: string | null;
   /** 實際安裝的版本（插槽是定義自己的版本）。 */
   version: string;
+  /** 這份位元組與清單上的 `checksum` 對照結果（見 `ChecksumState`）。 */
+  checksum: ChecksumState;
 }
+
+/**
+ * 下載內容與清單宣稱的 checksum 的對照結果。
+ *
+ * - `verified`：清單有給、內容相符。
+ * - `missing`：清單沒給這一版的 checksum（舊市集、手寫的靜態目錄），沒得比。
+ * - `not_fetched`：沒有下載（這個版本已經在庫裡），也就沒有東西要驗。
+ */
+export type ChecksumState = "verified" | "missing" | "not_fetched";
 
 /** 市集下載的額外選項。 */
 export interface DownloadOptions {
@@ -511,17 +609,104 @@ export interface DownloadOptions {
   version?: string;
 }
 
+/** 下載內容的 sha256（hex）：與清單上的 `checksum` 對照用。 */
+function sha256Hex(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+/**
+ * 清單上「這一個版本」宣稱的 checksum；沒有就回 `null`。
+ *
+ * 指定舊版時**不能**拿 `entry.checksum` 去比 —— 那是目前版本的，比了必定不符
+ * （那不是被篡改，是我們拿錯東西比）。所以只有 `versions[]` 裡那一筆能代表舊版。
+ */
+function expectedChecksum(entry: MarketplaceCubeEntry, version: string): string | null {
+  const listed = entryVersions(entry)
+    .find((item) => item.version === version)
+    ?.checksum?.trim()
+    .toLowerCase();
+  if (listed) return listed;
+  if (version !== entry.version) return null;
+  const own = entry.checksum?.trim().toLowerCase();
+  return own ? own : null;
+}
+
+/**
+ * 驗一次 checksum：**不符就丟**，不是警告。
+ *
+ * 不符＝這份位元組不是清單說的那一份，裝進去就是把「別人給的東西」當成「市集
+ * 說的那個東西」。清單沒給就放行（`missing`）—— 舊市集與手寫的靜態目錄沒有這個
+ * 欄位，硬擋會把它們全打死，所以退回「沒得比」，並讓呼叫端把這件事講出來。
+ */
+function verifyChecksum(
+  entry: MarketplaceCubeEntry,
+  version: string,
+  bytes: Uint8Array,
+): ChecksumState {
+  const expected = expectedChecksum(entry, version);
+  if (!expected) return "missing";
+  const actual = sha256Hex(bytes);
+  if (actual !== expected) {
+    throw Errors.marketplaceChecksumMismatch(
+      `${entry.id}@${version}`,
+      expected.slice(0, 16),
+      actual.slice(0, 16),
+    );
+  }
+  return "verified";
+}
+
 /**
  * 依條目的 `kind` 分流：
  * - `cube`：檢查配額後解壓、驗證 manifest、寫入 `cube_versions`；
  * - `skill` / `assistant`：市集封套的 `payload` 寫入 `skills` / `assistants`（不是 Cube）；
- * - `slot`：市集封套的 `payload`（插槽定義）寫入 `slots`。八大核心插槽只能
+ * - `slot`：市集封套的 `payload`（插槽定義）寫入 `slots`。七大核心插槽只能
  *   由官方市集（`official.slot.*`）提供，換版本就是就地更新 —— 這是「插槽改版
  *   不用換平台版本」的落地點（規劃書 §4.1）。
  *
  * `options.version` 指定舊版時，市集必須實作 `fetchCubeVersion`（沒有就丟
  * `marketplace.version_unavailable`，不會偷偷裝最新版）。
  */
+/**
+ * 把剛下載的貨放上「我的貨架」。
+ *
+ * 下載＝取得一件我有的貨，所以它跟我自己上傳的 zip 一樣要出現在貨架清單上
+ * （綁定只列貨架上的東西）。貨架合約是「四類一律 zip」：舊市集可能回純 JSON，
+ * 這裡補成 `entry.json` 的 zip。
+ *
+ * 上架失敗不讓下載失敗：貨已經裝進資源庫了，硬要回滾反而是丢東西。只記一筆
+ * 警告 —— 真的遇到時，畫面上「我的貨架」沒有這一筆就是線索。
+ */
+function shelveDownloaded(
+  deps: Deps,
+  entry: MarketplaceCubeEntry,
+  version: string,
+  bytes: Uint8Array,
+): void {
+  // 已經在貨架上（同一版）就不要再寫一次：開機／setup 的官方基本貨會從市集
+  // 「下載」回來（那個市集就是自己的貨架），重寫會把 `origin: "official"` 蓋成
+  // 「市集下載」—— 全新的機器一開機，官方基本貨就全部變成市集下載來的。
+  const existing = readShelfIndex(deps).find((candidate) => candidate.id === entry.id);
+  if (existing?.versions.some((item) => item.version === version)) return;
+  const isZip = bytes.byteLength >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+  try {
+    addToShelf(deps, {
+      kind: (entry.kind ?? "cube") as ShelfKind,
+      id: entry.id,
+      name: entry.name,
+      nameEn: entry.nameEn,
+      version,
+      type: entry.type,
+      description: entry.description,
+      entitlement: entry.entitlement,
+      origin: "marketplace",
+      bytes: isZip ? bytes : new Uint8Array(zipSync({ "entry.json": bytes }, { level: 6 })),
+    });
+  } catch (error) {
+    console.warn(`[shelf] 下載後上架失敗（${entry.id}@${version}）：${(error as Error).message}`);
+  }
+}
+
 export async function downloadMarketplaceEntry(
   deps: Deps,
   loaded: LoadedMarketplace,
@@ -538,19 +723,41 @@ export async function downloadMarketplaceEntry(
 ): Promise<DownloadResult> {
   const kind = entry.kind ?? "cube";
   const version = options.version ?? entry.version;
-  const bytes = prefetched ?? (await fetchEntryBytes(loaded, entry, version));
 
+  // Cube 的版本已經在庫裡＝不會安裝任何東西，所以也不必抓（抓了只是多一趟）。
   if (kind === "cube") {
     const existing = await getCubeVersionByRef(deps.store, entry.id, version);
-    if (existing) return { ref: `${entry.id}@${version}`, kind, created: false, version };
+    if (existing) {
+      return {
+        ref: `${entry.id}@${version}`,
+        kind,
+        created: false,
+        version,
+        checksum: "not_fetched",
+      };
+    }
+  }
+
+  const bytes = prefetched ?? (await fetchEntryBytes(loaded, entry, version));
+  // 驗在「安裝之前」：不符就什麼都不寫，資源庫與貨架都不留半成品。
+  const checksum = verifyChecksum(entry, version, bytes);
+
+  if (kind === "cube") {
     await assertQuota(deps.store, bytes.byteLength);
     const installed = await installCubeFromZip(deps.store, deps.config.paths, bytes, {
       status: "published",
     });
-    return { ref: `${installed.cubeId}@${installed.version}`, kind, created: true, version };
+    shelveDownloaded(deps, entry, installed.version, bytes);
+    return {
+      ref: `${installed.cubeId}@${installed.version}`,
+      kind,
+      created: true,
+      version,
+      checksum,
+    };
   }
 
-  const envelope = decodeEnvelope(bytes, kind);
+  const envelope = decodeResourceEnvelope(bytes, kind);
 
   if (kind === "slot") {
     const parsed = slotResourceSchema.safeParse(envelope);
@@ -565,35 +772,39 @@ export async function downloadMarketplaceEntry(
       version: parsed.data.version,
       definition: parsed.data.payload,
     });
+    shelveDownloaded(deps, entry, parsed.data.version, bytes);
     return {
       ref: `${entry.id}@${parsed.data.version}`,
       kind,
       created: result.created,
       version: parsed.data.version,
+      checksum,
     };
   }
 
   if (kind === "skill") {
     const payload = parseSkillPayload(bytes);
     const existing = await getSkillBySlug(deps.store, payload.slug);
-    assertInstallAllowed(existing, existing ? skillIsLocallyModified(existing) : false);
+    assertResourceInstallAllowed(existing, existing ? skillIsLocallyModified(existing) : false);
     const installed = await installSkill(deps.store, payload, {
       id: entry.id,
       version,
       hash: hashSkillContent(payload),
     });
+    shelveDownloaded(deps, entry, version, bytes);
     return {
       ref: `skill.${payload.slug}`,
       kind,
       created: installed.created,
       previousVersion: installed.previousVersion,
       version,
+      checksum,
     };
   }
 
   const payload = parseAssistantPayload(bytes);
   const existing = await getAssistantBySlug(deps.store, payload.slug);
-  assertInstallAllowed(
+  assertResourceInstallAllowed(
     existing,
     existing ? assistantIsLocallyModified(existing) : false,
   );
@@ -602,12 +813,14 @@ export async function downloadMarketplaceEntry(
     version,
     hash: hashAssistantContent(payload),
   });
+  shelveDownloaded(deps, entry, version, bytes);
   return {
     ref: `assistant.${payload.slug}`,
     kind,
     created: installed.created,
     previousVersion: installed.previousVersion,
     version,
+    checksum,
   };
 }
 
@@ -621,7 +834,7 @@ export async function downloadMarketplaceEntry(
  * **沒有**任何「確認後覆蓋」的路徑；要回官方線只能從資源自己的頁面按
  * 「還原市集版」（`restoreResourceFromMarketplace`）。
  */
-function assertInstallAllowed(
+export function assertResourceInstallAllowed(
   existing: { name: string; source: string | null } | null,
   modified: boolean,
 ): void {
@@ -646,11 +859,11 @@ export interface RestoreResult {
 }
 
 /**
- * 把分叉的 Skill / Assistant 還原成市集版（資源自己的頁面才有這顆按鈕）。
+ * 把分叉的 Skill / Assistant 還原成**貨架版**（資源自己的頁面才有這顆按鈕）。
  *
  * 目標是**分叉當時的來源版本**（`source_version`），還原完 `source_hash` 會重新
- * 對上，市集卡片就又能正常更新。市集若已經沒有那一版，退回目前版本並用
- * `exact: false` 告訴畫面「不是回到原本那一版」。
+ * 對上，卡片就又能正常更新。貨架若已經沒有那一版（下架了、或只留著 zip 的最新
+ * 一版），退回目前版本並用 `exact: false` 告訴畫面「不是回到原本那一版」。
  */
 export async function restoreResourceFromMarketplace(
   deps: Deps,
@@ -667,14 +880,13 @@ export async function restoreResourceFromMarketplace(
     throw Errors.notFound(kind === "skill" ? "Skill 不存在" : "Assistant 不存在");
   }
   if (!record.source) {
-    throw Errors.badRequest("這個資源不是從市集來的，沒有官方版可以還原");
+    throw Errors.badRequest("這個資源沒有來源版本（不是從貨架／市集裝進來的），沒有官方版可以還原");
   }
-  const loaded = loadedMarket ?? (await loadMarketplace(deps));
-  if (!loaded) throw Errors.notFound("目前沒有可用的市集來源");
+  const loaded = loadedMarket ?? loadShelfMarketplace(deps);
   const entry = (await loaded.cube.listCubes()).find(
     (candidate) => candidate.id === record.source && (candidate.kind ?? "cube") === kind,
   );
-  if (!entry) throw Errors.notFound(`市集上找不到來源 ${record.source}`);
+  if (!entry) throw Errors.notFound(`貨架上找不到來源 ${record.source}`);
 
   const target = record.sourceVersion ?? entry.version;
   let version = target;
@@ -686,12 +898,15 @@ export async function restoreResourceFromMarketplace(
     version = entry.version;
     bytes = await fetchEntryBytes(loaded, entry, version);
   }
+  // 還原走的是「我的貨架」：這裡不符＝自己的貨架檔案壞了或被人換了，
+  // 比照下載把他擋下來比裝回去更重要。
+  verifyChecksum(entry, version, bytes);
 
   if (kind === "skill") {
     const payload = parseSkillPayload(bytes);
     if (payload.slug !== record.slug) {
       throw Errors.conflict(
-        `市集版的 slug 是 ${payload.slug}，跟本機的 ${record.slug} 不同；這不是同一份資源，請自行改名或刪除後重新安裝`,
+        `貨架版的 slug 是 ${payload.slug}，跟本機的 ${record.slug} 不同；這不是同一份資源，請自行改名或刪除後重新安裝`,
       );
     }
     await installSkill(deps.store, payload, {
@@ -717,13 +932,24 @@ export async function restoreResourceFromMarketplace(
 }
 
 /** 解開市集封套並確認 `kind` 跟呼叫端預期的一樣。 */
-function decodeEnvelope(
+export function decodeResourceEnvelope(
   bytes: Uint8Array,
   kind: MarketplaceResourceKind,
 ): { kind?: string; payload?: unknown } {
+  // 貨架的四類商品一律 zip：slot／skill／assistant 的信封包在 `entry.json` 裡。
+  // 舊市集仍可能回純 JSON，兩種都收（ZIP 檔頭 `PK`）。
+  let raw = bytes;
+  if (bytes.byteLength >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b) {
+    try {
+      const files = unzipSync(bytes);
+      raw = files["entry.json"] ?? files["index.json"] ?? raw;
+    } catch (error) {
+      throw new Error(`資源檔不是合法 zip：${(error as Error).message}`);
+    }
+  }
   let envelope: { kind?: string; payload?: unknown };
   try {
-    envelope = JSON.parse(new TextDecoder().decode(bytes));
+    envelope = JSON.parse(new TextDecoder().decode(raw));
   } catch {
     throw new Error("資源檔不是合法 JSON");
   }
@@ -741,13 +967,13 @@ function decodeEnvelope(
  * 忘記改。
  */
 export function parseSkillPayload(bytes: Uint8Array): SkillInput {
-  const parsed = skillSchema.safeParse(decodeEnvelope(bytes, "skill").payload);
+  const parsed = skillSchema.safeParse(decodeResourceEnvelope(bytes, "skill").payload);
   if (!parsed.success) throw new Error("Skill 內容格式不正確");
   return parsed.data;
 }
 
 export function parseAssistantPayload(bytes: Uint8Array): AssistantInput {
-  const parsed = assistantSchema.safeParse(decodeEnvelope(bytes, "assistant").payload);
+  const parsed = assistantSchema.safeParse(decodeResourceEnvelope(bytes, "assistant").payload);
   if (!parsed.success) throw new Error("Assistant 內容格式不正確");
   return parsed.data;
 }

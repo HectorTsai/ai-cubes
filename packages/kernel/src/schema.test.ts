@@ -31,7 +31,7 @@ describe("schema 分家", () => {
     await store.close();
   });
 
-  test("工作區庫剛好 13 張，沒有 meta（版本記在系統庫的 workspaces 那列）", async () => {
+  test("工作區庫剛好 16 張，沒有 meta（版本記在系統庫的 workspaces 那列）", async () => {
     const store = openRawStore(":memory:");
     await ensureWorkspaceSchema(store);
 
@@ -43,11 +43,14 @@ describe("schema 分家", () => {
       "bindings",
       "cube_installations",
       "cube_versions",
+      "downline_applications",
+      "downlines",
       "page_assistants",
       "runs",
       "secrets",
       "skills",
       "slots",
+      "upline_applications",
       "usage_records",
       "users",
     ]);

@@ -3,8 +3,10 @@
  *
  * 它**不認識任何工作**，只做三件事：
  *
- * 1. 每分鐘問一次 `schedule` 插槽「有沒有到期的工作」（`dueScheduleJobs()`）；
- * 2. 把回來的 job 交給 `services/schedule-jobs.ts` 的白名單執行；
+ * 1. 每分鐘跑一次平台自己的週期工作（`services/periodic-tasks.ts`：跟插槽無關，
+ *    例如「上線同意我的申請了沒」）；
+ * 2. 每分鐘問一次 `schedule` 插槽「有沒有到期的工作」（`dueScheduleJobs()`），
+ *    把回來的 job 交給 `services/schedule-jobs.ts` 的白名單執行；
  * 3. 記住「上次問到哪裡」（`since`），所以同一個工作一天只跑一次。
  *
  * 為什麼計時器在平台而不是 cube：cube 的生命週期是「被載入、被呼叫、被關掉」，
@@ -18,6 +20,7 @@
  */
 import { activeScheduleSource, dueScheduleJobs } from "@aicubes/kernel";
 import type { Deps } from "../config";
+import { runPeriodicTasks } from "./periodic-tasks";
 import { runScheduledJob } from "./schedule-jobs";
 
 /** 檢查頻率。一分鐘足夠：所有工作都是「每天 HH:MM」，精度到分鐘。 */
@@ -60,6 +63,9 @@ export function startScheduleEngine(
     if (stopped) return;
     if (inFlight) return inFlight;
     inFlight = (async () => {
+      // 平台自己的週期工作（不受 `schedule` 插槽影響）：例如「上線同意我的申請了沒」。
+      // 放在排程來源判斷**之前**，所以沒綁排程插槽也照跑。
+      await runPeriodicTasks(deps);
       const source = activeScheduleSource();
       // 沒有排程插槽：這一輪什麼都不做，但 `since` 照樣往前推。之後綁定時
       // 不會把「沒 source 的那段時間」全部補跑一遍。

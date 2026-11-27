@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "下線閘門設定",
+  "type": "object",
+  "properties": {
+    "enabled": {
+      "type": "boolean",
+      "title": "開放收下線",
+      "description": "關掉＝暫時誰都進不來（不必解綁插槽）。",
+      "default": true
+    },
+    "allow": {
+      "type": "string",
+      "title": "只放行這幾台（空白＝名冊上全部都放行）",
+      "description": "逗號分隔；填名冊上的名字或 id 都可以。",
+      "default": ""
+    },
+    "scopes": {
+      "type": "string",
+      "title": "核准的範圍（逗號分隔）",
+      "description": "門會再收窄一次：這裡列出、而且憑據本身也有的範圍才給。預設 marketplace:read（拿貨）。",
+      "default": "marketplace:read"
+    }
+  },
+  "additionalProperties": false
+}

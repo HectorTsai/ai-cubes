@@ -36,6 +36,22 @@ const versionRangeSchema = z
     "必須是 semver 或 ^ / ~ 相容範圍",
   );
 
+/**
+ * 商品的付費授權宣告（貨架與資源封套共用）。
+ *
+ * `required`＝要授權才能用；`redistributable`＝明確允許轉賣。沒有這一欄＝可自由轉發。
+ * **可上架、但只有 `redistributable: true` 才出貨**（`apps/ai-cubes/src/services/shelf.ts`）。
+ */
+export const resourceEntitlementSchema = z
+  .object({
+    issuer: z.string().max(200).optional(),
+    required: z.boolean().optional(),
+    redistributable: z.boolean().optional(),
+  })
+  .strict();
+
+export type ResourceEntitlement = z.infer<typeof resourceEntitlementSchema>;
+
 const capabilitySchema = z
   .object({
     capability: z.string().min(1).max(64),
@@ -105,6 +121,8 @@ export const cubeManifestSchema = z
       })
       .strict(),
     owner: z.string().max(120).optional(),
+    // 付費商品的授權宣告（可上架、只有 `redistributable: true` 才出貨）。
+    entitlement: resourceEntitlementSchema.optional(),
     license: z.string().max(120).optional(),
     description: z.string().max(2000).optional(),
     defaultConfig: z.record(z.string(), z.unknown()).optional(),
@@ -294,7 +312,7 @@ const slotExtraLinkSchema = z
  *
  * 插槽是「型別 ＋ API ＋ 幾個平台個性」：吃哪種 cube type、綁定時必須提供
  * 哪些 API（`capabilities`）、有沒有更好但非必要（`optionalCapabilities`）、
- * 能不能開放繼承（`inheritable`）、是不是八大核心之一（`core`）。
+ * 能不能開放繼承（`inheritable`）、是不是七大核心之一（`core`）。
  *
  * 這份定義存在 `slots`，由市集安裝與更新 —— 平台程式碼不再硬編任何插槽。
  */
@@ -352,6 +370,7 @@ export const slotResourceSchema = z
     id: z.string().regex(/^[a-z0-9][a-z0-9.-]{2,80}$/, "資源 id 必須是小寫點分隔"),
     version: z.string().regex(/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/, "必須是 semver"),
     payload: slotDefinitionSchema,
+    entitlement: resourceEntitlementSchema.optional(),
   })
   .strict();
 

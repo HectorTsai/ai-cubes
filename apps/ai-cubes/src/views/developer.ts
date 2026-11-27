@@ -219,7 +219,7 @@ function workspaceRobotBlock(statuses: SlotStatus[]): string {
   // 產不出樣式（會變成沒有顏色的文字）。
   const summary =
     eye === "ok"
-      ? `<span class="inline-flex items-center gap-1.5 text-success"><span class="h-1.5 w-1.5 rounded-full bg-success"></span>八個核心插槽都已就緒，這個工作區可以執行</span>`
+      ? `<span class="inline-flex items-center gap-1.5 text-success"><span class="h-1.5 w-1.5 rounded-full bg-success"></span>七個核心插槽都已就緒，這個工作區可以執行</span>`
       : eye === "error"
         ? `<span class="inline-flex items-center gap-1.5 text-error"><span class="h-1.5 w-1.5 rounded-full bg-error"></span>綁定的插槽有異常，修好之前不能執行</span>`
         : `<span class="inline-flex items-center gap-1.5 text-warning"><span class="h-1.5 w-1.5 rounded-full bg-warning"></span>還缺 ${esc(String(missing.length))} 個插槽，眼睛沒綠之前不能執行</span>`;
@@ -333,7 +333,7 @@ export function workspaceOverviewPage(input: {
     "這一頁叫「總覽」，是開發者登入後的首頁：上面是這一顆機器人的數字與資料庫狀態，下面是工作區機器人與每個插槽的設定表單。",
     "未設定的插槽會繼承平台預設；哪些插槽可以拒絕繼承，由插槽定義決定（開發者必須自備的 db／store／auth 永遠不行）。",
     "工作區機器人：身上每個部位就是一個插槽，點部位或下方卡片是頁內錨點（#slot-<slot>），跳到同一頁的那一張表單，不是換頁。",
-    "機器人上方的眼睛是八個核心插槽的總狀態：灰＝都還沒綁、橘＝有插槽未完成（會寫出有幾個並列出那幾張卡片的連結）、紅＝綁了但異常、綠＝全部就緒。",
+    "機器人上方的眼睛是七個核心插槽的總狀態：灰＝都還沒綁、橘＝有插槽未完成（會寫出有幾個並列出那幾張卡片的連結）、紅＝綁了但異常、綠＝全部就緒。",
     "每張插槽卡片：中文名與英文副名、狀態徽章（灰「繼承平台」、綠「已驗證」、橘「未驗證」、紅「綁定異常」、橘「拒絕繼承」）、「目前：」一行寫出現在生效的是誰（未綁定時寫「未綁定，使用平台預設」），以及插槽自己的說明。",
     "卡片的下拉：第一項「— 繼承平台預設 —」＝把這條綁定刪掉、回到繼承；可繼承的插槽才有「— 拒絕繼承（不使用）—」（選它就等於擋掉平台預設）；再往下是這個插槽可選的 Cube 版本（名稱 · 版本）。",
     "下拉下面的 JSON 文字框是那個安裝目前的設定（沒有綁定時是 {}），可以直接改；按「儲存綁定」送出 POST /bindings/<slot>，存檔結果會顯示在頁面上方（綠色成功、紅色錯誤，錯誤時保留原本的綁定）。",

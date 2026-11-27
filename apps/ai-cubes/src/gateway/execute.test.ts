@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -34,6 +34,7 @@ import {
 import type { AppConfig, Deps } from "../config";
 import { executeRun } from "../gateway/execute";
 import { ensureSystemInstallation, ensureOfficialSlots, isPlatformReady } from "../services/bootstrap";
+import { seedShelf } from "../services/shelf";
 import { listSlots } from "@aicubes/kernel";
 import {
   bindSystemSlot,
@@ -87,8 +88,13 @@ async function openCubeSink(dir: string): Promise<AuditSink> {
   };
 }
 
-/** 核心插槽的 key（順序只是拿來比對數量，內容來自 `slots`）。 */
-const SLOT_TYPE_KEYS = ["marketplace", "ai", "agent", "policy", "db", "store", "auth", "schedule"];
+/**
+ * 核心插槽的 key（順序只是拿來比對數量，內容來自 `slots`）。
+ *
+ * `marketplace` 不在這裡：它是**選配**插槽（`core: false`），沒綁就是「沒有貨給下線」，
+ * 不影響平台就緒，所以這一組 e2e 不必為它準備綁定。
+ */
+const SLOT_TYPE_KEYS = ["ai", "agent", "policy", "db", "store", "auth", "schedule"];
 
 /** 極簡 OpenAI 相容 mock：回傳固定 SSE 串流。 */
 /**
@@ -288,12 +294,6 @@ describe("executeRun 執行路徑 e2e", () => {
     root = mkdtempSync(join(tmpdir(), "aicubes-e2e-"));
     const paths = resolvePaths(root);
     ensureDirs(paths);
-    // 內建市集讀的是「資料根目錄下的 data/marketplace」；測試的資料根是暫存目錄，
-    // 沒有這份索引時 `ensureOfficialSlots()` 會成功但裝 0 個（插槽定義全部來自市集）。
-    // 複製一份（<1MB），讓這條 e2e 真的走到跟正式流程一樣的市集安裝路徑。
-    cpSync(join(PROJECT_ROOT, "data", "marketplace"), join(paths.dataDir, "marketplace"), {
-      recursive: true,
-    });
     const masterKey = getMasterKey(paths.masterKeyFile);
     store = await openStore(paths.systemDb);
     await ensureJwtKey(store, masterKey, paths.jwtPublicPem);
@@ -329,8 +329,13 @@ describe("executeRun 執行路徑 e2e", () => {
 
     await seedOfficialCubes(store, paths, PROJECT_ROOT);
 
-    // 插槽定義是市集資源（`kind: "slot"`），跟正式流程一樣從市集安裝 ——
+    // 插槽定義是貨架上的貨（`kind: "slot"`），跟正式開機同一條路：先種貨架
+    // （`data/shelf/`，2.0.0 的市集讀這裡），再從市集安裝插槽定義 ——
     // 這樣「核心插槽只由官方市集提供」「插槽要先安裝才能綁定」也一起被測到。
+    const shelfSeed = seedShelf(base, { assetsRoot: PROJECT_ROOT });
+    if (shelfSeed.failed.length > 0) {
+      throw new Error(`貨架種子失敗：${shelfSeed.failed.map((item) => item.message).join("；")}`);
+    }
     const slotBootstrap = await ensureOfficialSlots(deps);
     if (slotBootstrap.failed.length > 0) {
       throw new Error(`插槽定義安裝失敗：${slotBootstrap.failed.map((item) => item.message).join("；")}`);

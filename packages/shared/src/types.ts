@@ -1,3 +1,5 @@
+import type { ResourceEntitlement } from "./schemas";
+
 export type Role = "system_admin" | "developer" | "guest";
 
 /** 內建 Cube 類型；僅作為 autocomplete 與內建邏輯使用，不是白名單。 */
@@ -38,8 +40,8 @@ export type Slot = string;
  * 插槽在機器人身上的位置。純 UI；不影響綁定。
  *
  * **「身上」＝核心插槽**：`head`／`body`／`footLeft`／`footRight`／`badgeLeft`／
- * `badgeRight` 是身體本體，`bagLeft`／`clockRight` 是腳邊的配件（購物袋／鬧鐘）。
- * 八個位子剛好給八個核心插槽 —— 這是刻意的上限：再多的插槽就是選配，放 `rack`。
+ * `badgeRight` 是身體本體，`clockRight` 是右腳邊的配件（鬧鐘）。
+ * 七個位子剛好給七個核心插槽 —— 這是刻意的上限：再多的插槽就是選配，放 `rack`。
  * 左右手（`handLeft`／`handRight`）不是插槽，是 Skill／Assistant 管理頁的捷徑，
  * 見 `apps/ai-cubes/src/services/slots.ts`。
  */
@@ -52,7 +54,11 @@ export const SLOT_PLACES = [
   "footRight",
   "badgeLeft",
   "badgeRight",
-  /** 左腳外側的購物袋：市集插槽。 */
+  /**
+   * 左腳外側的購物袋：**目前沒有插槽用**（市集自 v1.3.0 起是選配、放擴充排）。
+   *
+   * 留著是因為舊的插槽定義還可能帶這個值，移除會讓那些定義驗不過。
+   */
   "bagLeft",
   /** 右腳外側的鬧鐘：排程插槽。 */
   "clockRight",
@@ -94,7 +100,7 @@ export interface SlotExtraLink {
  * 版本，而且改下去會立刻讓既有綁定在重驗時失敗。放進資料庫之後，插槽定義
  * 跟 Cube 一樣是**有版本、可更新**的資源：市集換一版，平台不必重新發佈。
  *
- * `core: true` 的插槽（八大核心）不可刪除、不可改 `key`／`cubeType`：平台自己
+ * `core: true` 的插槽（七大核心）不可刪除、不可改 `key`／`cubeType`：平台自己
  * 的執行流程直接呼叫它們的 API，那屬於平台契約的一部分。選配插槽則完全由
  * 市集決定，管理員下載什麼就有什麼。
  */
@@ -115,7 +121,7 @@ export interface SlotDefinition {
   /** 只接受這個 type 的 Cube（`ai-cube`、`audit-cube`…）。 */
   cubeType: string;
   /**
-   * 核心插槽（八大）：不可刪除、不可改 key／cubeType，且參與「平台就緒」判斷。
+   * 核心插槽（七大）：不可刪除、不可改 key／cubeType，且參與「平台就緒」判斷。
    * 選配插槽（`audit`、`sandbox`…）不影響就緒，沒綁就是該能力不存在。
    */
   core: boolean;
@@ -362,10 +368,11 @@ export interface InstallationRecord {
 export type MarketplaceResourceKind = "cube" | "skill" | "assistant" | "slot";
 
 /**
- * 官方市集的 Cubic id。
+ * 官方市集的 Cubic id（`official.marketplace.local`）。
  *
- * 平台的內建 fallback（`loadBundledMarketplace`）靠它找到「最後一個可用的市集
- * 來源」，所以它不能被刪到一個 published 版本都不剩（見 `deleteVersion`）。
+ * 它**不是**本機的貨源 —— 本機的貨在「我的貨架」（`data/shelf/`），入向的貨在
+ * 上線。這顆是**出向**的端點：把貨架上的貨端給下線，所以不能被刪到一個
+ * published 版本都不剩（見 `assertMarketplaceCoverage`）。
  */
 export const OFFICIAL_MARKETPLACE_CUBE_ID = "official.marketplace.local";
 
@@ -402,6 +409,13 @@ export interface MarketplaceCubeEntry {
    * 意義是「出問題時可以自己裝回舊版」，不是平台自己的回滾功能。
    */
   versions?: MarketplaceVersion[];
+  /**
+   * 付費授權宣告（可轉售的商品會帶）。沒有這一欄＝可自由轉發。
+   *
+   * 下載時一併寫進「我的貨架」：轉賣鏈上每一手都留著同一個宣告，
+   * 才不會買來的東西一到我這邊就變成可以再賣。
+   */
+  entitlement?: ResourceEntitlement;
 }
 
 export interface MarketplaceCubeContract {
@@ -423,4 +437,62 @@ export interface MarketplaceCubeContract {
    * 沒實作這個方法的舊市集照樣能用 —— 平台退回類型圖。
    */
   fetchIcon?(id: string): Promise<Uint8Array | null>;
+}
+
+// ── 下線的門（`downstream` 插槽） ────────────────────────────────────────────
+
+/**
+ * `downstream` 插槽要求的 capability。
+ *
+ * **跟 `marketplace.registry` 是兩件事**（規格 §4〈下線的門〉）：
+ * 「誰能進來」是 `downstream.access`、「進來看到什麼」是 `marketplace.registry`。
+ * 兩個各一顆插槽，所以「有貨沒門」「有門沒貨」都是合法的狀態，平台要各自講清楚。
+ */
+export const DOWNSTREAM_CAPABILITY = "downstream.access";
+
+/**
+ * 下線拿起貨憑據要的 scope（門核准的範圍之一）。
+ *
+ * 為什麼不沿用 API Key 的 `runs:*`：那是「人 → 我的 App」的鏈；下線是
+ * 「部署 → 部署」，能拿貨不代表能跑我的 agent。scope 不同才擋得住。
+ */
+export const DOWNSTREAM_MARKET_READ_SCOPE = "marketplace:read";
+
+/**
+ * 平台已經**驗過憑據**之後，交給門（`downstream` 插槽的 Cube）看的那一台下線。
+ *
+ * 為什麼憑據在平台驗、不交給 Cube：名冊在系統工作區的庫裡（`downlines`），
+ * 而 Cube 不碰 System DB（規格 §4）。Cube 拿到的是「這台已經驗明正身」的事實，
+ * 決定的是**政策**：放不放行、給哪些 scope。
+ */
+export interface DownstreamPeer {
+  /** 名冊那一列（`downlines.id`）。 */
+  id: string;
+  /** 管理員取的名字（「A 店」「B 店的機器人」）。 */
+  label: string;
+  /** 這支憑據准許的範圍（名冊上登記的）。 */
+  scopes: string[];
+}
+
+/**
+ * 門放行的結果。回 `null`／`undefined`＝不放行（門自己決定，平台不猜）。
+ *
+ * `scopes` 是**門再收窄一次**的結果：名冊說這台能拿貨，門可以只給它
+ * `marketplace:read` 而不給別的。取聯集會讓「門」失去意義，所以是門給什麼算什麼。
+ */
+export interface DownstreamGrant {
+  peerId: string;
+  label?: string;
+  scopes: string[];
+}
+
+/** `downstream-cube` 的契約（`downstream.access` v1.0）。刻意只有一個方法。 */
+export interface DownstreamAccessContract {
+  /**
+   * 這台下線能不能進來、用什麼範圍。
+   *
+   * 丟錯＝門壞了（回 502，不是「拒絕」）；回 `null`＝**明確拒絕**（回 401／403）。
+   * 兩者不能混：前者叫管理員修插槽，後者叫對方去申請或檢查憑據。
+   */
+  authorize(peer: DownstreamPeer): Promise<DownstreamGrant | null>;
 }

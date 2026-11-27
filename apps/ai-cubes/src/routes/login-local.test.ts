@@ -164,12 +164,10 @@ describe("POST /setup 直接簽發 session", () => {
     root = mkdtempSync(join(tmpdir(), "aicubes-setup-cookie-"));
     const paths = resolvePaths(root);
     ensureDirs(paths);
-    // `/setup` 現在真的去開一個 db-cube，而且要把官方插槽／資源從市集裝進來；
-    // 暫存資料根裡沒有這兩份（<2MB），從專案根複製。
+    // `/setup` 現在真的去開一個 db-cube，而且要把官方插槽／資源從**貨架**裝進來
+    // （`seedShelf()` 從 `cubes/` 打包）；暫存資料根裡沒有這一包（<2MB），從專案根
+    // 複製。官方市集 registry 已在 v0.13 拆掉，不需要再複製 `data/marketplace`。
     cpSync(join(PROJECT_ROOT, "cubes"), join(paths.root, "cubes"), { recursive: true });
-    cpSync(join(PROJECT_ROOT, "data", "marketplace"), join(paths.dataDir, "marketplace"), {
-      recursive: true,
-    });
     const masterKey = getMasterKey(paths.masterKeyFile);
     // 這個測試必須走**正式的兩個資料庫角色**（系統庫＋工作區庫）：`/setup`
     // 自己就是「開一個新工作區庫」的那支流程，單一測試庫假不出這個狀態。

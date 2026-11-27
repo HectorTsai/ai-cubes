@@ -24,12 +24,9 @@ import {
   verifySlotCapability,
 } from "@aicubes/kernel";
 import type { InstalledSlot, InstallationView, SlotResolver } from "@aicubes/kernel";
-import {
-  downloadMarketplaceEntry,
-  loadMarketplace,
-  parseAssistantPayload,
-  parseSkillPayload,
-} from "./marketplace";
+import { loadShelfMarketplace, parseAssistantPayload, parseSkillPayload } from "./marketplace";
+import { installShelfEntries } from "./shelf-import";
+import type { ShelfBootstrapResult } from "./shelf-import";
 import { Errors, compareVersions } from "@aicubes/shared";
 import type { CubeVersionRecord, SlotExtraLink, SlotPlace } from "@aicubes/shared";
 import type { Deps } from "../config";
@@ -295,7 +292,7 @@ export async function slotStatuses(
 }
 
 /**
- * 工作區就緒＝八個核心插槽在**這個工作區**都解析得到安裝。
+ * 工作區就緒＝七個核心插槽在**這個工作區**都解析得到安裝。
  *
  * 判定完全交給 `resolveSlot()`，不另寫一套：自己綁的優先、可繼承的落到平台預設、
  * 設成 `none` 的當作沒有。所以 `auth`／`db`／`schedule`／`store` 這四個不可繼承的
@@ -454,105 +451,54 @@ export async function isPlatformReady(
   return true;
 }
 
-export interface ResourceBootstrapResult {
-  downloaded: string[];
-  updated: string[];
-  failed: { ref: string; message: string }[];
-}
+/**
+ * 兩支自舉函式的回傳形狀：都是「從貨架裝進資源庫」的逐件結果
+ * （`installed` 新裝、`updated` 之前是別版、`skipped` 貨架那版已在資源庫、
+ * `failed` 裝不起來）。
+ */
+export type ResourceBootstrapResult = ShelfBootstrapResult;
 
 /**
- * setup 完成後，從市集匯入官方 Assistant / Skill（規劃書 §7.3 / §8.1）。
+ * setup 完成後，從**貨架**匯入官方 Skill / Assistant（規劃書 §7.3）。
  *
- * 八個核心 Cube 已隨安裝匯入資源庫，這裡只處理 `kind` 是 `skill` / `assistant`
- * 的資源，因此不會重複下載核心 Cube。市集來源在尚未綁定時會退回內建的官方市集。
+ * 以前這裡是「從市集下載」，但 2.0.0 的內建市集就是自己的貨架
+ * （`official.marketplace.local`，`shelfDir: data/shelf`）：等於把剛種進貨架的
+ * zip 用市集契約抓回來再裝一次。使用者 2026-11-28 為此定案：貨架在 setup 時就有
+ * 基本貨，不需要再「下載」。現在直接讀貨架上的 zip。
  *
  * **插槽定義不在這裡**：那是 `ensureOfficialSlots()` 的事，而且必須比綁定更早
  * 發生（沒有插槽定義就沒有綁定頁可以畫）。
  */
 export async function bootstrapOfficialResources(deps: Deps): Promise<ResourceBootstrapResult> {
-  const result: ResourceBootstrapResult = { downloaded: [], updated: [], failed: [] };
-  const loaded = await loadMarketplace(deps);
-  if (!loaded) return result;
-
-  let entries;
-  try {
-    entries = await loaded.cube.listCubes();
-  } catch (error) {
-    result.failed.push({ ref: "marketplace.index", message: (error as Error).message });
-    return result;
-  }
-
-  for (const entry of entries) {
-    const kind = entry.kind ?? "cube";
-    if (kind !== "skill" && kind !== "assistant") continue;
-    try {
-      const outcome = await downloadMarketplaceEntry(deps, loaded, entry);
-      (outcome.created ? result.downloaded : result.updated).push(outcome.ref);
-    } catch (error) {
-      result.failed.push({
-        ref: `${entry.id}@${entry.version}`,
-        message: (error as Error).message,
-      });
-    }
-  }
-  return result;
+  return installShelfEntries(deps, { kinds: ["skill", "assistant"] });
 }
 
-export interface SlotBootstrapResult {
-  installed: string[];
-  updated: string[];
-  failed: { ref: string; message: string }[];
-}
+export type SlotBootstrapResult = ShelfBootstrapResult;
 
 /**
- * 從市集安裝／更新插槽定義（`slots`）。
+ * 從**貨架**安裝／更新插槽定義（`slots`）。
  *
- * 插槽跟 Assistane／Skill 一樣是市集資源，差別在它**必須先存在**才能綁定：
- * 沒有插槽定義就沒有 `/admin/bindings/<slot>` 可以開，也就沒有「平台就緒」可算。
- * 所以呼叫時機是：
+ * 插槽**必須先存在**才能綁定：沒有插槽定義就沒有 `/admin/bindings/<slot>` 可以開，
+ * 也就沒有「平台就緒」可算。而貨架在 setup 時就已經種入 `official.slot.*`
+ * （`seedShelf()`），所以「還沒上線、沒有插槽的新機」開機就有得裝 —— 不必先連上
+ * 任何市集，也不必有 `marketplace` 插槽綁定。
  *
- * - **開機**：`onlyIfEmpty: true` —— 只有一個插槽定義都沒有時才補（涵蓋升級與
- *   「資料庫被搬到新機器」的情況）；已有定義就跳過，不在每次開機時打市集。
- * - **setup 完成**：不帶 `onlyIfEmpty` —— 把市集當下的版本補齊／更新，順便讓
- *   管理員看到「插槽定義已下載 N 項」。
+ * 呼叫時機：
  *
- * 整批是同一個來源、同一個版本判斷：`installSlot()` 遇到相同版本是 no-op，
- * 所以重複呼叫是安全的。
+ * - **開機**：`missingOnly: true` —— 只補**還沒有的**插槽定義。這一條同時涵蓋
+ *   第一次啟動、「資料庫被搬到新機器」，以及「升級之後多了一個新插槽」（例如
+ *   `upline`／`downstream`）：舊機器的 `slots` 不是空的，光靠 `onlyIfEmpty`
+ *   永遠看不到新插槽，而新插槽**沒有綁定**，補它不會動到任何人。
+ *   已裝過的舊版**不自動換**（換版會改變平台對綁定的要求，§4.9 要管理員按）。
+ * - **setup 完成**：不帶選項 —— 把貨架當下的版本補齊。
+ *
+ * 兩者都冪等：同一版已在資源庫就是 `skipped`。
  */
 export async function ensureOfficialSlots(
   deps: Deps,
-  options: { onlyIfEmpty?: boolean } = {},
+  options: { missingOnly?: boolean } = {},
 ): Promise<SlotBootstrapResult> {
-  const result: SlotBootstrapResult = { installed: [], updated: [], failed: [] };
-  if (options.onlyIfEmpty && (await listSlots(deps.store)).length > 0) return result;
-
-  const loaded = await loadMarketplace(deps);
-  if (!loaded) {
-    result.failed.push({ ref: "marketplace", message: "沒有可用的市集來源" });
-    return result;
-  }
-
-  let entries;
-  try {
-    entries = await loaded.cube.listCubes();
-  } catch (error) {
-    result.failed.push({ ref: "marketplace.index", message: (error as Error).message });
-    return result;
-  }
-
-  for (const entry of entries) {
-    if ((entry.kind ?? "cube") !== "slot") continue;
-    try {
-      const outcome = await downloadMarketplaceEntry(deps, loaded, entry);
-      (outcome.created ? result.installed : result.updated).push(outcome.ref);
-    } catch (error) {
-      result.failed.push({
-        ref: `${entry.id}@${entry.version}`,
-        message: (error as Error).message,
-      });
-    }
-  }
-  return result;
+  return installShelfEntries(deps, { kinds: ["slot"], missingOnly: options.missingOnly });
 }
 
 export interface LegacyAdoptResult {
@@ -585,15 +531,13 @@ export async function adoptLegacyOfficialResources(deps: Deps): Promise<LegacyAd
   const legacyAssistants = assistants.filter((assistant) => assistant.source === null);
   if (legacySkills.length === 0 && legacyAssistants.length === 0) return result;
 
+  // 來源版本只有一個地方查得到：**我的貨架**（官方資源就是從那裡裝進來的）。
+  // 以前這裡讀市集，而市集讀的也是貨架 —— v1.52 起直接讀貨架，不繞那一圈。
   let loaded;
   try {
-    loaded = await loadMarketplace(deps);
+    loaded = loadShelfMarketplace(deps);
   } catch (error) {
-    result.failed.push({ ref: "marketplace", message: (error as Error).message });
-    return result;
-  }
-  if (!loaded) {
-    result.failed.push({ ref: "marketplace", message: "沒有可用的市集來源" });
+    result.failed.push({ ref: "shelf", message: (error as Error).message });
     return result;
   }
 

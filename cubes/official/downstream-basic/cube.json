@@ -1,0 +1,37 @@
+{
+  "schemaVersion": "1.0",
+  "id": "official.downstream.basic",
+  "name": "下線閘門",
+  "nameEn": "basic-downstream-cube",
+  "version": "1.0.1",
+  "type": "downstream-cube",
+  "apiVersion": "^1.0.0",
+  "runtime": "worker",
+  "entry": "dist/index.js",
+  "configSchema": "config.schema.json",
+  "provides": [
+    {
+      "capability": "downstream.access",
+      "version": "1.0"
+    }
+  ],
+  "requires": [],
+  "permissions": [
+    "log:write"
+  ],
+  "secrets": [],
+  "limits": {
+    "timeoutMs": 30000,
+    "maxConcurrency": 8,
+    "memoryMb": 32
+  },
+  "owner": "Ai-Cubes",
+  "license": "internal",
+  "description": "誰能來我這裡拿貨（`downstream.access` v1.0）。門與貨是兩件事：名冊在平台（`/downline` 建立與撤銷憑據），這顆 Cube 只決定政策——要不要放行、給到哪些範圍。換一顆下線 Cube 就是換政策，名冊不會跟著丟。",
+  "defaultConfig": {
+    "enabled": true,
+    "allow": "",
+    "scopes": "marketplace:read"
+  },
+  "icon": "icon.png"
+}

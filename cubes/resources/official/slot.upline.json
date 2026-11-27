@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "slot",
+  "id": "official.slot.upline",
+  "version": "1.0.0",
+  "payload": {
+    "key": "upline",
+    "name": "上線插槽",
+    "nameEn": "upline-slot",
+    "hint": "進貨的來源：我向哪一台機器人、哪一個目錄、哪一個服務拿元件。綁的是一顆提供「列清單＋給檔案」的市集 Cube —— 走 HTTP、FTP、USB、雲端硬碟都是那顆 Cube 的事，平台只認識契約。選配插槽：沒綁就是這台沒有進貨對象，平台照常執行，手上的 zip 從「我的貨架」匯入。",
+    "cubeType": "marketplace-cube",
+    "core": false,
+    "inheritable": false,
+    "place": "rack",
+    "capabilities": [
+      {
+        "capability": "marketplace.registry",
+        "version": "^1.0"
+      }
+    ],
+    "optionalCapabilities": [],
+    "sortOrder": 5
+  }
+}

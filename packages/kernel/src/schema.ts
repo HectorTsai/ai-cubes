@@ -136,7 +136,7 @@ export const WORKSPACE_SCHEMA_STATEMENTS: readonly string[] = [
    )`,
 
   /**
-   * 八個插槽的綁定。`workspace_id`、`scope`／`scope_key` 都拿掉了：這個庫就是
+   * 插槽的綁定。`workspace_id`、`scope`／`scope_key` 都拿掉了：這個庫就是
    * 一個工作區，插槽只有一種歸屬。
    *
    * - `binding_mode`：只有兩態。`bound`＝綁了這顆；`none`＝我明確不要（擋掉繼承）。
@@ -285,6 +285,87 @@ export const WORKSPACE_SCHEMA_STATEMENTS: readonly string[] = [
      revoked_at BIGINT
    )`,
   `CREATE INDEX IF NOT EXISTS idx_api_keys_prefix ON api_keys(prefix)`,
+
+  /**
+   * 下線名冊：**誰可以來我這裡拿貨**（規格 §4〈下線的門〉）。
+   *
+   * 為什麼跟 `api_keys` 分開：兩條鏈不同。`api_keys` 是「人 → 我的 App」
+   * （`/v1/runs`）；下線是「部署 → 部署」，能拿貨不代表能跑我的 agent。
+   * 混用一張表會讓一支下線憑據意外能用來跑 agent —— 權限是「剛好可以」比
+   * 「本來就不行」難救。
+   *
+   * 名冊放**平台（系統工作區）的庫**，不放 Cube 的設定：換一顆 `downstream`
+   * 的 Cube 不該把名冊一起換掉（§4.3 的凍結只看插槽自己的資料）。
+   */
+  `CREATE TABLE IF NOT EXISTS downlines (
+     id VARCHAR(64) PRIMARY KEY,
+     label VARCHAR(120) NOT NULL,
+     note TEXT NOT NULL DEFAULT '',
+     prefix VARCHAR(40) NOT NULL,
+     token_hash VARCHAR(64) NOT NULL UNIQUE,
+     scopes VARCHAR(255) NOT NULL DEFAULT 'marketplace:read',
+     created_at BIGINT NOT NULL,
+     last_used_at BIGINT,
+     revoked_at BIGINT
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_downlines_prefix ON downlines(prefix)`,
+
+  /**
+   * 下線**申請**（規格 §4〈申請制：對方自己按申請，我這邊同意〉）。
+   *
+   * `downlines` 是名冊（已同意、可拿貨），這張表是**准考證**：對方按申請時填名字、
+   * 自報網址，以及**它自己的 RSA 公鑰**。憑據在同意的那一刻才產生，而且只用對方
+   * 的公鑰加密後存在 `sealed_secret` —— 明文不落地，誰翻資料庫也拿不到，
+   * 對方的查詢端點就算被別人猜到也只拿到一段解不開的密文。
+   *
+   * 同意之前 `downlines` 沒有這一列，所以「申請」本身換不到任何貨。
+   *
+   * `id` 由**對方**產生（128 bit 隨機）：它同時是對方查狀態的把手（capability URL）。
+   * 對方的私鑰從頭到尾沒有離開過它自己。
+   */
+  `CREATE TABLE IF NOT EXISTS downline_applications (
+     id VARCHAR(64) PRIMARY KEY,
+     label VARCHAR(120) NOT NULL,
+     note TEXT NOT NULL DEFAULT '',
+     source VARCHAR(500) NOT NULL DEFAULT '',
+     public_key TEXT NOT NULL,
+     status VARCHAR(16) NOT NULL DEFAULT 'pending',
+     prefix VARCHAR(40),
+     sealed_secret TEXT,
+     created_at BIGINT NOT NULL,
+     decided_at BIGINT,
+     decided_by VARCHAR(320),
+     notified_at BIGINT
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_downline_applications_status ON downline_applications(status)`,
+
+  /**
+   * 我**送出去**的申請（下線那一端）。一列＝這台機器人向它的上線申請過一次。
+   *
+   * 為什麼要存：選單是同步畫的（`layout()`），「市集」要不要出現取決於申請狀態，
+   * 沒有這張表就得在畫選單時去問上線。狀態由定時器、開頁時、以及上線推來的
+   * 結論更新（`checked_at`／`decided_at`）。
+   *
+   * `private_key_enc` 是這台機器人自己的 RSA 私鑰（masterKey 加密）：上線同意時
+   * 只會給「用這把公鑰加密」的憑據。憑據解開之後寫進安裝金鑰 `UPLINE_TOKEN`
+   * （同樣加密），跟使用者自己貼進去的那一支走同一條路。
+   *
+   * `upline_public_pem` 是**釘住**的上線簽章公鑰（申請時從 `/.well-known/aicubes`
+   * 取得）。上線推結論過來時，用這把公鑰驗 JWT —— 不驗簽章的話，任何知道申請
+   * 編號的人都可以假裝上線說「同意了」。
+   */
+  `CREATE TABLE IF NOT EXISTS upline_applications (
+     id VARCHAR(64) PRIMARY KEY,
+     slot VARCHAR(32) NOT NULL DEFAULT 'upline',
+     base_url VARCHAR(500) NOT NULL DEFAULT '',
+     label VARCHAR(120) NOT NULL DEFAULT '',
+     status VARCHAR(16) NOT NULL DEFAULT 'pending',
+     private_key_enc TEXT NOT NULL DEFAULT '',
+     upline_public_pem TEXT NOT NULL DEFAULT '',
+     created_at BIGINT NOT NULL,
+     checked_at BIGINT,
+     decided_at BIGINT
+   )`,
 
   `CREATE TABLE IF NOT EXISTS agent_nodes (
      id VARCHAR(64) PRIMARY KEY,

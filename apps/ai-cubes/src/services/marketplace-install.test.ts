@@ -69,7 +69,8 @@ function fakeMarketplace(
 ): LoadedMarketplace {
   return {
     installation: null,
-    source: "bundled",
+    source: "upline",
+    key: "test-marketplace",
     cube: {
       listCubes: async () => entries,
       fetchCube: async (id: string) => {
@@ -453,8 +454,8 @@ describe("officialResourceStatesFrom", () => {
     expect(Object.keys(states.installed)).toEqual([]);
   });
 
-  test("市集載入失敗只帶 error，已安裝狀態照樣算出來", async () => {
-    // 沒有安裝任何 Cube 的 store → `loadMarketplace()` 會回 null。
+  test("貨架上沒有對應條目時，已安裝狀態照樣算出來（只是沒有「有新版」可講）", async () => {
+    // 空的貨架是合法狀態：來源不是「壞掉」，就是沒有貨。
     const root = mkdtempSync(join(tmpdir(), "aicubes-marketplace-"));
     const paths = resolvePaths(root);
     ensureDirs(paths);
@@ -480,7 +481,8 @@ describe("officialResourceStatesFrom", () => {
         version: "1.0.0",
         modified: false,
       });
-      expect(states.error).not.toBeNull();
+      expect(states.error).toBeNull();
+      expect(states.latest).toEqual({});
     } finally {
       await store.close();
       rmSync(root, { recursive: true, force: true });

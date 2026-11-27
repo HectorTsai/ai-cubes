@@ -43,7 +43,7 @@ export interface InstallationRow {
 }
 
 /**
- * 八個插槽的綁定。**沒有 `workspace_id`**：這個 store 就是那一個工作區。
+ * 插槽的綁定。**沒有 `workspace_id`**：這個 store 就是那一個工作區。
  *
  * `developer_access` 只有系統工作區那一列有意義（見 `resolveSlot()`）。
  */
@@ -509,6 +509,24 @@ export async function upsertInstallationSecret(
     Date.now(),
     Date.now(),
   );
+}
+
+/**
+ * 刪掉某個安裝實例的一把金鑰（換上線／被撤銷時用）。回傳是否真的刪到。
+ *
+ * 為什麼要有這個：換了 `baseUrl`（換一台完全不同的上線）或上線撤銷了憑據，
+ * 那把金鑰就只會變成「每次載入都拿去撞 401」的垃圾；更糟的是插槽還綁著、
+ * `sendToken` 還開著，它會被當成 `Authorization: Bearer` **送到新的那一台**。
+ */
+export async function deleteInstallationSecret(
+  store: PlatformStore,
+  installationId: string,
+  key: string,
+): Promise<boolean> {
+  const existing = await getInstallationSecret(store, installationId, key);
+  if (!existing) return false;
+  await store.run("DELETE FROM secrets WHERE id = ?", existing.id);
+  return true;
 }
 
 /**

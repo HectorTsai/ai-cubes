@@ -394,14 +394,17 @@ function skeletonChip(slot: SkeletonSlot): string {
   </div>`;
 }
 
-/** 加號晶片：這裡不放「新增」表單 —— 插槽定義只能由市集安裝，所以它是一條連結。 */
+/**
+ * 加號晶片：這裡不放「新增」表單 —— 插槽定義只能從貨架安裝（v1.52；市集只剩上線，
+ * 那頁沒有上線時根本不存在），所以它是一條連到「我的貨架」的連結。
+ */
 function addChip(): string {
-  return `<a class="rack-chip rack-chip-skeleton rack-chip-add" href="/marketplace?type=slot"
-      title="到市集安裝新的插槽定義（下載後骨架與綁定頁都會多出這個插槽）">
+  return `<a class="rack-chip rack-chip-skeleton rack-chip-add" href="/shelf"
+      title="到我的貨架安裝新的插槽定義（安裝後骨架與綁定頁都會多出這個插槽）">
     <div class="rack-chip-face">
       <span class="rack-chip-plus" aria-hidden="true">+</span>
       <span class="rack-chip-name">新增插槽</span>
-      <span class="rack-chip-key">marketplace</span>
+      <span class="rack-chip-key">shelf</span>
     </div>
   </a>`;
 }

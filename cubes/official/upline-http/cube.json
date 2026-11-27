@@ -1,0 +1,46 @@
+{
+  "schemaVersion": "1.0",
+  "id": "official.upline.http",
+  "name": "HTTP 上線",
+  "nameEn": "http-upline-cube",
+  "version": "1.1.0",
+  "type": "marketplace-cube",
+  "apiVersion": "^1.0.0",
+  "runtime": "worker",
+  "entry": "dist/index.js",
+  "configSchema": "config.schema.json",
+  "provides": [
+    {
+      "capability": "marketplace.registry",
+      "version": "1.0"
+    },
+    {
+      "capability": "marketplace.application",
+      "version": "1.0"
+    }
+  ],
+  "requires": [],
+  "permissions": [
+    "net:https",
+    "log:write"
+  ],
+  "secrets": [
+    {
+      "key": "UPLINE_TOKEN",
+      "required": false
+    }
+  ],
+  "limits": {
+    "timeoutMs": 30000,
+    "maxConcurrency": 4,
+    "memoryMb": 64
+  },
+  "owner": "Ai-Cubes",
+  "license": "internal",
+  "description": "向上線要清單與檔案（`marketplace.registry` v1.0），也向上線**申請**（`marketplace.application` v1.0）：設定只填根網址，`/api/marketplace`、`/api/downline/apply` 由這顆 Cube 讀 `/.well-known/aicubes` 自己接。上線不必是 Ai-Cubes：任何用 HTTP 提供「index.json ＋ 套件檔」的來源都行（一台 nginx、一個 GitHub Release 目錄、另一台機器人的貨架）——申請端點只是另一台 Ai-Cubes 額外有的東西。平台不認識 HTTP —— 換成 FTP、目錄、雲端硬碟，只是換一顆綁在「上線插槽」的 Cube。",
+  "defaultConfig": {
+    "timeoutMs": 15000,
+    "sendToken": true
+  },
+  "icon": "icon.png"
+}

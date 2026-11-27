@@ -8,6 +8,432 @@
 
 ## [Unreleased]
 
+### 規格：授權數（`seats`）第一版不做，位置先定（平台 v8.26／應用層 v1.63／系統資料庫 v0.5／單節點 v0.18）
+
+使用者：「目前套件（cube/skill/slot/assistant）含有授權就不顯示在下線市集這段應該是硬編碼吧！要不要修改一下，有沒有可能做成授權數，例如某個公司跟官方買這個 agent，但要可以授權給 10 個下線，這樣要怎麼做，我的初步想法是該公司的第一個端點連上官網買 10 個授權，下載放在他的貨架上，他的下線連上後可以在市集看到，但是安裝超過 10 台之後的就看不到，除非第一個端點那邊去刪除授權者，目前不用做到這麼複雜，但是都要預留機制」，接著拍板：「還是第一版的市集 cube 先不做，留給後面的版本處理」。
+
+本輪**只改文件、零程式改動**（連那顆 cube 都沒碰）。單節點 v0.18（§4〈授權數〉）、系統資料庫 v0.5（§9）、平台 v8.26（§8.3）、應用層 v1.63（§3.1 的兩條市集路由）。
+
+**確認是硬編碼，而且門放得比當初講的更裡面**：規則只有一條布林——`entitlement.redistributable === true` 才端出去。實際擋請求的是那顆 `official.marketplace.local` 的 `sellable()`（`cubes/official/marketplace-local/dist/index.js:61`），四個方法都先問它；平台的 `isRedistributable()`（`apps/ai-cubes/src/services/shelf.ts:116`）只給 `/shelf` 畫面貼「僅自用」，**沒有擋任何請求**。文件裡「端點自己也擋一次」講的其實是那顆 Cube，不是平台路由——這一輪把它寫清楚。
+
+**為什麼授權數不能做在那顆 Cube 裡**：Cube 只有 `config` 與檔案，看不到呼叫者是誰，而「這台下線佔沒佔到一格」＝身分加狀態，兩者都在平台（`currentDownstream()` ＋ DB）。放進去等於在 Cube 裡塞一份名冊；換一顆 Cube 就等於換掉授權規則，名冊卻還留在平台。
+
+**位置先定（預留，不是承諾）**：授權綁買方端點的公鑰指紋（`{ productId, seats, issuedTo, issuer, signature }`）；判定在 `GET /api/marketplace/index.json`（已佔一格或有空格才列）、**扣格在 `GET /api/marketplace/files/:file`**（下載成功才算，同一台不重複扣，列清單不扣）、撤銷在買方 `/shelf` 那件貨上逐台撤、**一格＝一台下線**（重裝／換版不重複扣）、授權數**不往下繼承**（B 拿到的是可安裝，不是可再授權，同 §3.1）。所以真開賣時 **Cube 不必改版**、`marketplace.registry` 四個方法不動。資料表 `shelf_licenses`／`shelf_license_seats` 先不建（`UNIQUE(授權, downline_id)`），表數仍是 21 張。
+
+**現在不加 schema 欄位是刻意的**：`resourceEntitlementSchema` 是 `.strict()`，加了 `seats` 而沒有對應的扣格程式，等於「收下這個欄位、照舊無限轉發」。留著不加，帶 `seats` 的 zip 會在**匯入**時被 schema 退掉——fail closed，比默默放行安全。真開賣時欄位、扣格、撤銷要同一版上線。
+
+**沒動到的**：`official.marketplace.local` 仍是 2.0.1（`cube.json` 的 `description` 還寫著「含授權的商品平台就不會上架」，那是 v0.7 之前的說法，等下次該 cube 改版一起修）；`bun test` 不用重跑（沒有 `.ts` 變動）。
+
+### 規格：「等待同意」是文案、「自動審查」是選項（平台 v8.25／應用層 v1.62／規格 v0.4／單節點 v0.17）
+
+使用者：「pending 讓畫面顯示『等待同意』ok，但是機器人還是紅」「另外上線端點的審查設定那邊可以多一個選項（自動審查），官網可能會用到，讓任何人都可以自動變下線」。
+
+本輪仍然**只改文件、零程式改動**。單節點 v0.17（§3.3.1／§4〈審查方式〉／§6）、規格 [`docs/規格草案-系統資料庫.md`](docs/規格草案-系統資料庫.md) v0.4（§6.1／§6.4／§7 P6／§8）、平台 v8.25（§4.11／§5.3／§7）、應用層 v1.62（§3.1／§6／§7）。
+
+**`pending` 不改變判定**：上線申請等同意時，`ai`／`agent`／`systemone` 三格的說明寫「等待同意」——比「缺」更接近事實，也讓擁有者知道自己沒漏做一步——但**眼睛照樣紅、`/v1/runs` 照樣 503**。沒有第四種解析來源叫「等待中」：那句話只在顯示層由「本機沒綁 ＋ `upline_applications.status='pending'`」推出來，`SlotStatus` 不動、DB 不加欄位。首頁、`/overview`、`/bindings/<slot>` 三處**狀態字必須一致（都紅）**，只有說明不一樣——三處各寫各的，很快就會出現「眼睛紅、卡片寫等待同意還配綠點」。
+
+**審查方式 `manual`／`auto`**：存平台 `settings.downline.review`（預設 `manual`），`/downline` 的申請表上方多一張卡。`auto`＝受理即核准（`decided_by='auto'`），給官網這種「誰來申請都收」的節點用。**不進 Cube 契約**：核准要產生憑據、寫名冊、封存、記 `notified_at`，全在平台；`authorize(peer)` 在申請階段根本看不到那一筆，放進 Cube 的設定只會多一份真相（換一顆 Cube 等於換掉審查方式，名冊卻留在平台）。**不加資料表欄位**（`decided_by` 就是記號）、**不新增端點**（`POST /api/downline/apply` 從 `202 pending` 變 `200 {status:'approved', sealed}`）。**`auto` 不跳過政策**：拿貨仍過 `authorize()`（`enabled`／`allow`／`scopes`），所以 `allow` 有名單又開 `auto` ＝「批准一堆進不來的」，那個開關旁要寫明白。三條防護：有效名冊上限 **200 台**（`MAX_AUTO_DOWNLINES`）、自動核准失敗留在 `pending`（不是 500 半成功）、切回 `manual` **只影響之後的申請**（已批准的不動，要斷就撤銷）。`/.well-known/aicubes` 多廣播 `downstream.review`，下線端才知道要不要講「等對方同意」。
+
+**下線端不換 cube 版本**：`official.upline.http` 的 `apply()` 只轉 `status`、不轉 `sealed`，所以下線端看到 `approved` 就**立刻跑一次既有的 `checkUplineApplication()`**（同一支 `applyDecision()`，只是不等下一輪輪詢）。setup 第 3 步因此可能是「已接通」而不是「等對方同意」——那不是 setup 在等，是對方當場回話。
+
+**還沒做（等核可）**：P1–P5 照舊，新增 **P6 審查方式**（`/downline` 卡＋`POST /downline/review`＋apply 自動核准＋`/.well-known` 廣播＋`downstream.auto_approve` 稽核；`downlines.ts` 的函式一支都不改）。
+
+### 規格：setup 補「申請上線」＋上線繼承只留三顆（平台 v8.24／應用層 v1.61／規格 v0.3／單節點 v0.16）
+
+使用者：「我發現我們剛剛的 setup 少了一個步驟，就是申請上線（預設官網 www.aicubes.net），雖然六大核心預設都不綁，但是如果上線連上了，上線的核心如果 ai／agent／embedded／systemone 是可繼承，就可以直接調用不一定要綁定。」接著修正：「但是 embedded 我不建議可以繼承，不然上線掛了就慘了」；另外「`official.systemone.jev` 是錯誤的，會讓人以為是只能用 jev，我是要相容 jev 規格的，就像 chat 是相容 openai」「六大核心一定要有，policy 基礎的安全不能省，排程也是」。
+
+本輪仍然**只改文件、零程式改動**。規格 [`docs/規格草案-系統資料庫.md`](docs/規格草案-系統資料庫.md) v0.3、平台 v8.24（§4.2／§4.5／§4.11／§7／§8.1）、應用層 v1.61（§3.1／§4.8／§6／§7）、單節點 v0.16（§3.3）、知識插槽 §5 註記同步。
+
+**setup 改成 0→1→2→3→4**：第 3 步是「申請上線」——上線網址預填 `https://www.aicubes.net`（表單預設值，可改）＋「申請」／「略過」。動作＝從貨架裝 `official.upline.http`、綁 `upline` 插槽（`baseUrl`）、有 `marketplace.application` 就送 `POST /api/downline/apply`（附本機 RSA 公鑰），狀態停在 `pending`（申請要對方同意，setup 不可能等）；連不上不擋完成，之後到 `/bindings/upline` 重送。第 4 步文案改成「三顆可以等上線、三顆一定要自己綁」。**只種不綁的唯一例外是 `upline`**：setup 之後 `bindings` 只有那一列，而那是使用者自己按下去的動作本身。
+
+**上線繼承**：解析來源多一種 `upline`（本機 `own`／上線 `upline`／都沒有）。`ai`／`agent`／`systemone` 可繼承；**`embedding`／`policy`／`schedule` 只能本機**。理由：嵌入的向量空間綁模型，上線一斷既有索引就成孤兒（不會報錯，只會靜默變垃圾）；政策是安全底線、排程是時間來源，不外包。不進 DB（`slots.inheritable` 仍是刪掉的狀態），是一張程式常數表，解析器「不會去問上線」比「設定成不可繼承」更強。上線必須在 `/.well-known/aicubes`／`index.json` 宣告 `provides`，且申請已 `approved` 才有這種來源；斷線就紅，不偷偷換一顆頂著。
+
+**命名**：官方 cube `official.systemone.jev` → **`official.systemone.jev-compatible`**（照 `official.ai.openai-compatible` 的慣例，`-compatible` 是「相容某規格」不是「綁一家供應商」）；順帶把 `official.embedding.openai` 對齊成 `official.embedding.openai-compatible`（知識插槽 §5 早就這樣寫，兩份文件不一致）。
+
+**還沒做（等核可）**：P1–P4 照舊，新增 **P5 上線繼承**（`resolveSlotDetail()` 多一種來源＋`slotStatuses()`／`isPlatformReady()`／眼睛改吃「解析得到」）。
+
+### 規格：六大核心（手＝插槽）＋ setup 第 0 步初始化（平台 v8.23／應用層 v1.60／單節點規格 v0.15）
+
+使用者：「setup 流程也要改一下。0 建立 sqlite 資料庫＋sqlite-vec 然後建立貨架以及安裝基本 slot skill assistant，畫面顯示初始化＋SVG 等待動畫；1 歡迎＋端點名稱；2 擁有者 email＋密碼；3 告知完成後要做什麼＋完成按鈕（先綁定最重要的四個插槽）；完成按鈕後直接自動登入轉去首頁（機器人頁）。」「對！系統的 embedded 怎麼辦，應該要跟資料庫／知識庫一樣獨立出來比較好。那要不把機器人左右手的 assistant／skill 搬去左邊的選單（反正他本來就是不用綁定的），左手改 embedded 右手改決策模型 systemone，這樣就又回到標準的機器人六大核心——頭、身體、左右手、左右腳。」追問後再定案：「（那四顆）都不要綁，是提示擁有者要先去機器人綁，而且現在要改口是六個」；`systemone` 指的是「最近很流行的 Jev 模型，也延伸出很多相容模型」；向量「直接就用餘弦，skill+assistant 能有幾千筆就很多了」。
+
+這一輪仍然**只定稿、不改程式**（使用者：「我還沒確認要動手喔！先討論 改文件」）。規格升 [`docs/規格草案-系統資料庫.md`](docs/規格草案-系統資料庫.md) v0.2；平台 v8.23（§2／§3／§4／§5／§7／§8）、應用層 v1.60（§3.1／§4.8／§6／§7）、單節點 v0.15（§3.3）同步改寫。
+
+**六大核心**：`ai`（頭）／`agent`（身體）／`embedding`（左手）／`systemone`（右手）／`policy`（左腳）／`schedule`（右腳）。`embedding` 由選配升核心；新增插槽 `systemone`（`systemone.decide ^1.0`，Jev 形狀的決策模型——是非／選項／評分三種題型，回機率不回收文字；官方 cube `official.systemone.jev`）。**手不再是 Skill／Assistant 捷徑**：`ROBOT_LINKS` 刪除，`/skills`、`/assistants` 回到左側選單（它們本來就不需要綁定）。`clockRight`／`bagLeft` 刪除，兩個徽章位空著。**「機器人就緒」＝六顆都綁**（`isPlatformReady()`）；代價（`policy`／`schedule`／`embedding`／`systemone` 沒綁時其實還能跑一部分）已經寫在平台 §4.2 與單節點 §3.3，要放寬只改那一條即可。
+
+**setup 改成 0→1→2→3**：第 0 步是初始化（建 `data/system.db` 21 表 → 種貨架 → 裝插槽定義 → 裝官方 Skill／Assistant），畫面先出來（SVG 等待動畫）再由頁面打 `POST /setup/init`；第 1 步歡迎＋端點名稱；第 2 步擁有者（重跑安全：已有就更新）；第 3 步「接下來去機器人綁六顆」＋完成按鈕 → 簽 cookie ＋ `meta.setup_completed` → **自動登入導 `/`**。「已完成」的判定從「沒有擁有者」改成 `meta.setup_completed`（擁有者第 2 步就建立了）。**第 3 步不代綁任何插槽**——「先綁定最重要的四個」改成「提示去綁六個」。
+
+**向量索引**：系統庫 `vectors` ＋ 純 SQL ＋ JS 餘弦；`sqlite-vec` 不引入、Docker 基底不動（實測 glibc 可用、`oven/bun:1-alpine` 載入失敗，留在規格 §5.2 當紀錄）。`vec0` 的維度寫死在 `CREATE` 裡也是現在不生這個麻煩的理由之一。
+
+**還沒做（等核可才動）**：P1 schema 合併、P2 刪 router／proxy／platform-auth 分支、P3 精靈與 `seedShelf()` 提前、P4 插槽定義與機器人／選單／兩顆新 cube／測試重寫。
+
+### 規格：回到一個資料庫 —— 端點＝機器人＝擁有者（平台 v8.22／應用層 v1.59／單節點規格 v0.14）
+
+使用者：「一台端點就是一台機器人對應一個擁有者，沒有開發者；部署人＝主人＝管理員＝開發者都是同一個人。所以本地資料庫又回來了…所有原本要放資料庫的那些表又可以移回系統資料庫。這樣的情況下 database/store 好像又變成不是必要了…auth-cube 是不是也變成不是必要了…所以 setup 流程應該是做成安裝精靈。」
+
+這一輪**只定稿、不改程式**（使用者指示）。新增權威規格 [`docs/規格草案-系統資料庫.md`](docs/規格草案-系統資料庫.md) v0.1；`docs/規格草案-工作區資料庫.md` 標記作廢；平台規劃書 §2／§3／§4／§5／§7／§8 與應用層 §2／§3／§6／§7 同步改寫；單節點規格升 v0.14。
+
+**模型**：一個 `data/system.db`（21 張表）＝一台機器人；`workspaces`／`agent_nodes`／`bindings.developer_access`／`slots.inheritable`／`sessions.workspace_id` 移除，新增 `immutable_settings`／`vectors`。**系統庫不是插槽**：沒有 `system` slot、沒有連線 JSON、沒有 bootstrap 檔；左腳交給 `policy`、右腳交給 `schedule`、`clockRight` 刪除。**核心四顆**：`ai`／`agent`／`policy`／`schedule`；`db`／`store`／`auth` 退成選配（擁有者 App 的東西，平台不讀），新增選配 `embedding`。**setup 四步精靈**：名稱 → 系統資料庫 → 擁有者 → 完成自動登入進首頁；**只種不綁**。**向量搜尋**：平台自己的 Skill／Assistant 索引在系統庫（`vectors`，純 SQL＋JS 餘弦），App 的知識仍走 `knowledge` 插槽；`sqlite-vec` 實測 glibc 可用、`oven/bun:1-alpine` 載入失敗，故本版不引入原生擴充。
+
+### 修正：市集收尾 —— 下載驗 checksum、上線清單暫存、假市集拆完（平台 v8.21／應用層 v1.58）
+
+使用者：「三二先做」。上一輪盤點出來的四件未解，這裡做掉三件（第四件 setup 上線欄位等下一輪一起改）。
+
+**① 下載驗 checksum**。出向端點本來就把每個版本的 sha256 寫進 `index.json`（`routes/marketplace-endpoint.ts`），
+進貨端卻從來沒對過。上線最常見的長相是**內網 nginx 掛的一份靜態目錄**（`http://`）：那種目錄誰有寫入權
+就是誰說了算，TLS 只保證「連到的那台是誰」，不保證那份 zip 還是當初那一份。
+
+- `services/marketplace.ts`：`DownloadResult` 多 `checksum: "verified" | "missing" | "not_fetched"`；
+  `expectedChecksum()` ＋ `verifyChecksum()` 在**安裝之前**比對 —— 不符的位元組連 `cube_versions` 都不該留。
+  **指定舊版只比 `versions[]` 裡那一筆**：拿目前版本的 `checksum` 比舊版必定不符，那不是篡改、是比錯東西。
+- 清單沒給 checksum（舊市集、手寫目錄）就放行，但結果標 `missing`：下載成功的訊息尾巴加「上線沒有提供
+  這個版本的 checksum，內容未經驗證」，稽核 `marketplace.download` 的 `detail.checksum` 也記一筆。
+- Cube 的版本已經在庫裡時**先擋再抓**（`not_fetched`）：沒有要安裝的東西，就不必下載、也不必驗。
+- `restoreResourceFromMarketplace()`（還原分叉）走同一條：那裡不符＝自己的貨架檔案壞了或被換了。
+- 新錯誤碼 `marketplace.checksum_mismatch`（502）。
+
+**② 上線清單暫存（`data/cache/upline/`）**。規格 §4〈存放〉列了這個位置，程式一直沒用它：每開一次
+`/marketplace` 都同步連上線，上線斷了那頁就只剩錯誤訊息。
+
+- 新檔 `services/upline-cache.ts`：`listUplineEntries()` 把清單存成 `<cubeId>@<version>.json`（TTL 5 分鐘、
+  先寫 `.tmp` 再 rename、壞檔視同沒有）。鍵帶版本：換一顆上線或換版＝換一個來源。
+- 上線連不上時**退回上次的清單**並帶 `warning`（畫面：「幾分鐘前抓到的清單」＋「重新抓取」`?refresh=1`）；
+  **下載前一定 `fresh: true` 重抓**——舊清單說某一版還在，不代表上線還有那一版。
+- 貨架與出向（`marketplace` 插槽）**不走這層**：它們讀本機檔案，加暫存只會讓「剛上架的貨還沒出現」變成 bug。
+  同理，上線跟出向綁同一份安裝（拿自己的貨架當上線）時也強制重抓。
+- `packages/kernel/src/config.ts`：`Paths` 多 `uplineCacheDir`，`ensureDirs()` 一起建。
+
+**③ 假市集拆完**。`Dockerfile` 的 `RUN bun run build:cubes`、`scripts/build-cubes.ts`、`package.json` 的 script、
+`data/marketplace/` 全部移除。程式早在 v8.15 就零引用（`?? loadBundledMarketplace()` 拆掉了），留著只是 image
+多一份沒人讀的 registry、每次 build 多打包一次——而且 Dockerfile 的註解還在講「1.4.0 與 `/marketplace` 的
+內建來源仍讀它」，一句已不成立的話會讓下一個人拆錯。
+
+- 舊版退路改由貨架承擔（`data/shelf/index.json` 的 `versions[]`）。**專案還沒發布過**，沒有已上線
+  節點要顧；開發機若還綁著 `official.marketplace.local` 1.4.0，讀不到 `registryDir` 只是回空清單
+  （不壞，只是沒貨），到 `/marketplace` 按「更新」就換到 2.0.x。
+- `assertMarketplaceCoverage()` **保留**：理由從「內建 fallback」換成「出向端點不能沒有 published 版本」。
+
+驗證：`bun test` **623 pass／0 fail**（新增 16 條：`services/marketplace-checksum.test.ts` 6 條、
+`services/upline-cache.test.ts` 6 條、`views/marketplace-upgrade.test.ts` 3 條（暫存提示與 facts）、
+`services/marketplace-source.test.ts` 1 條（真的跑 HTTP：清單落地、斷線退回暫存））、`bunx tsc --noEmit` 乾淨。
+
+### 修正：申請制補上兩件事 —— 指紋互相核對、撤銷是終點（平台 v8.20／應用層 v1.57）
+
+使用者：「先補上」。上一版把「狀態清了、憑據沒清」補掉，這一版補的是同一條路上的另外兩個缺口。
+
+**① 兩端印出公鑰指紋（TOFU 只能這樣驗）**。申請端點免認證，所以「對方真的是對方」只靠 TLS 與申請時釘住的那把公鑰。TLS 被破的中間人可以換掉任一個方向的金鑰，而**兩邊的畫面都不會壞**：換掉對方送出的 RSA 公鑰，按下同意時憑據就加密給攻擊者；換掉簽章公鑰，之後每一張結論都可能是偽造的。所以：`/downline` 的申請列印出**它收到的那把公鑰**的指紋，同一頁也印出這台的簽章金鑰指紋；下線那張申請卡印出**它自己那把**與**它釘住的那把**。兩組數字都一樣才算通。
+
+- `packages/kernel/src/crypto.ts`：新增 `publicKeyFingerprint()`（SPKI **DER** 的 sha256 前 16 個 hex、四碼一組）與 `publicPemFromPrivate()`。用 DER 是因為 PEM 的換行會讓兩台算出不同指紋；用 16 個 hex（64 bit）是因為 8 個（32 bit）撞得出來。
+- `apps/ai-cubes/src/services/upline-application.ts`：新增 `readApplicationKeyFingerprints()`（算不出來回 `null`，畫面上就是少那幾行，不是讓整頁 500）。
+- `views/upline-application.ts`／`views/downline.ts`／`routes/admin.ts`：把指紋餵進兩張卡。
+
+**② 撤銷／拒絕／被取代是終點**。上線那一台的資料庫若被還原到撤銷之前，它的申請列會變回 `approved`（名冊的 `revoked_at` 也一起被還原，`sealed_secret` 還在），於是查詢與推送都會回「同意了」——照抄的話，那支已經作廢的憑據就會被再裝回本機。
+
+- `applyDecision()` 對 `rejected`／`revoked`／`superseded` 一律不採用後續的「同意」，只更新 `checked_at`，留一筆 `upline.decision.refused` 稽核（`result: "deny"`）。
+- `checkUplineApplication()` 對終點狀態不再輪詢：以前 `revoked` 還在每 5 秒問一次，那正是復活的那條路。
+- 墓碑**刻意不放在上線那一台**：回滾的就是那一台的庫，墓碑會跟著消失。殘留風險講清楚：兩台同時回到撤銷前（對方的庫也一起回滾）時無法分辨，那不是這一層解得了的。
+
+驗證：`bun test` **607 pass／0 fail**（新增 6 條：指紋兩端一致、回滾後「同意」被拒並留稽核、申請卡指紋三種情況、狀態字；`/downline` 頁面斷言兩組指紋都印得出來）、`tsc` 乾淨。
+
+### 修正：撤銷／換網址時一併刪掉本機憑據（平台 v8.19／應用層 v1.56）
+
+使用者問：「以安全性來說 RSA+JWT 是 OK 的嗎？JWT 本身也是簽署過的，會不會其實只是多做的？」
+追下去，加密與簽章的分工沒問題（JWT 只簽不加密、payload 是 base64url 任何人可讀，所以憑據只能另行封存；
+只有加密沒有簽章則會讓免認證的收結論端點變成解密預言機），但「狀態清了、憑據沒清」有兩個洞：
+
+- `checkUplineApplication()` 看到 `revoked`／`superseded` 只改申請列狀態，`UPLINE_TOKEN` 還留在安裝金鑰裡。
+- `resetUplineApplication()`（換綁、改 `baseUrl` 時呼叫）只刪申請列。插槽還綁著、`sendToken` 還開著，
+  下一次載入那顆上線 Cube 就會把**上一台發的憑據**以 `Authorization: Bearer` 送到新的那一台。
+
+兩處都改走新的 `clearUplineToken()`（`packages/kernel/src/cubes.ts` 的 `deleteInstallationSecret()`）；
+`resetUplineApplication()` 現在無條件清，連 v1.0 手工貼上的憑據也清。驗證：`bun test` **601 pass／0 fail**、
+`tsc` 乾淨（新增 1 條測試＋撤銷那條補驗 `hasToken === false`）。
+
+### 變更：申請制——對方按申請、我同意（規格 v0.12）
+
+使用者：「這樣太麻煩了吧！不是應該 端點B 安裝上線 slot ＋ 上線 cube，然後在綁定頁切換到設定頁，
+填上上線的網址（不需要填 api/… 那個由 cube 自己串接），後按申請。端點A 在收到申請後會存入端點B
+狀態：未決定，市集那邊的設定會有下線申請表，看到後按同意／不同意，端點B 會排程定時去檢查申請狀態，
+同意後就會在選單出現市集。」以及「B 發出申請同時要附上 RSA public key，A 向 B 發送結論時如果同意，
+順便發送 JWT，用 public key 加密。」
+
+v0.11 把出向的端點與名冊做完了，但發憑據還是「管理員在 `/downline` 建一支、複製給對方」。
+這版把它接起來：對方自己按申請、我在名冊頁同意，憑據**在同意的那一刻才產生**，而且**只用對方的
+RSA 公鑰封存**——兩台機器之間沒有任何一次明文憑據落地。
+
+**程式**
+
+- 兩個新表（工作區庫）：`downline_applications`（申請編號、對方公鑰、狀態、`sealed_secret`、
+  `notified_at`）與 `upline_applications`（我送出去的申請、自己的私鑰（`masterKey` 加密）、
+  釘住的上線簽章公鑰）。工作區庫 14 → 16 張。
+- `packages/kernel/src/crypto.ts`：`generateDeviceKeyPair()`／`sealToPublicKey()`／`openWithPrivateKey()`
+  （RSA-2048 ＋ OAEP-SHA256）。`jwt.ts`：`signDownlineDecision()`／`verifyDownlineDecision()`
+  （Ed25519，`aud`＝申請編號、`exp` 十分鐘、不驗 `iss`——信任的錨是申請時釘住的公鑰）。
+  `downlines.ts`：`applyDownline()`／`decideDownlineApplication()`（同意時 `seal(plain)` 才產生憑據）／
+  `applicationState()`／`listDownlineApplications()`；待決定申請上限 50 筆。
+- 三條新路由：`POST /api/downline/apply`、`GET /api/downline/status?id=…`、
+  `POST /api/upline/decision`。**路由跟隨 Cube**：沒有門或沒有貨時 apply 回 404，自我介紹不廣告它；
+  沒有上線（或上線 Cube 沒宣告 `marketplace.application`）時 decision 也回 404。
+- `/.well-known/aicubes` 升 `api: "1.1"`：`downstream.applyOpen`／`apply`／`status`、`signingKey`。
+- `official.upline.http` 1.1.0：設定只填**根網址**（`/api/marketplace`、`/api/downline/*` 自己接；
+  問不到自我介紹就退回 v1.0 的靜態目錄行為），新增 `apply()`／`checkApplication()`／`describe()`，
+  manifest 宣告 `marketplace.application ^1.0`、`defaultConfig.sendToken: true`。
+- 選單：`市集` 改成「有上線 且（不支援申請，或申請已被同意）」；定時查詢掛在平台唯一的計時器
+  （`schedule-engine` 那一輪），不受 `schedule` 插槽綁定影響；同意後改五分鐘確認一次撤銷。
+- 頁面：`/downline` 多「下線申請」表（同意／不同意）；`/bindings/upline?tab=config` 多「向上線申請」
+  卡（狀態、送出申請、立即檢查）。**憑據明文不出現在任何一頁**。
+
+**驗證**
+
+- `bun test` **600 pass／0 fail**（新檔 `routes/downline-application.test.ts` 13 條：路由閘門、
+  兩台真跑 HTTP 的申請→同意→推結論→拿貨、偽造簽章、輪詢、拒絕後重申請、撤銷、管理員表單）；
+  `tsc` 乾淨。
+- 隔離資料目錄跑 24 項完整驗收（兩台節點 A／B）：只綁門時 apply 404 → 綁貨後 202 → B 填根網址按申請
+  → A 名冊出現「未決定」→ 同意 → B 選單出現「市集」→ B 的市集頁列出 A 的貨 → A 的 `platform.db`
+  沒有任何明文憑據 → A 撤銷 → B 選單收起。
+
+## [Unreleased]
+
+### 變更：對下線的市集端點 ＋ 下線插槽（門）（規格 v0.11）
+
+使用者：「當然要接這做，市集這部分處理好。」
+
+v0.10 把**入向**（我向誰進貨）做完：`upline` 插槽 ＋ 一顆 Cube。這版補**出向**，而且照同一
+個原則拆成兩個插槽：**門**（誰能進來）與**貨**（進來看到什麼）。合併的話，「要不要收下線」
+會變成市集插槽的副作用——換一顆市集 Cube 等於偷偷改了門禁。
+
+**程式**
+
+- 新增插槽定義 `official.slot.downstream` 1.0.0：`core: false`、`inheritable: false`、
+  `place: "rack"`、`cubeType: downstream-cube`、要求 `downstream.access ^1.0`、`sortOrder: 20`。
+- 新增官方 Cube `official.downstream.basic` 1.0.1（「下線閘門」，`cubes/official/downstream-basic/`）：
+  契約只有 `authorize(peer)`；政策是三個設定（`enabled` 總開關／`allow` 白名單，空白＝名冊全部／
+  `scopes` 核准範圍，與憑據取交集）。設定欄位刻意是**純量字串**（逗號分隔）——宣告成陣列的話
+  平台的設定表單畫不出來，那一欄會在畫面上安靜地消失。
+- 新表 `downlines`（工作區庫，`packages/kernel/src/downlines.ts`）：`prefix`＋`token_hash`
+  （HMAC，主金鑰子金鑰）＋`scopes`＋`revoked_at`＋`last_used_at`；憑據形狀 `dl_live_<id>_<secret>`，
+  明文只在建立那一次出現。**刻意不與 `api_keys` 共用**：下線是「部署 → 部署」（拿貨），
+  API Key 是「人 → App」（`/v1/runs`）——共用一張表會讓「發一支給下線」順手變成「可以跑我的 agent」。
+- 新增 `routes/marketplace-endpoint.ts`：`GET /.well-known/aicubes`（免認證的自我介紹）、
+  `GET /api/marketplace/index.json`、`GET /api/marketplace/files/:file`、
+  `GET /api/marketplace/icons/:file`。認證是 `Authorization: Bearer dl_live_…`，且 grant 要有
+  `marketplace:read` 才給貨。檔名（`<id>@<版本>.zip`）由端點規定並寫進 `index.json` 的
+  `file`／`versions[].file`——契約裡沒有「檔名」這種東西，cube 只給位元組。成功下載寫一筆
+  `downstream.download` 稽核（actor 是下線 id）。
+- 新增 `services/downstream.ts`：門的狀態快取（選單用）＋ `openDownstream()`（驗憑據 →
+  `authorize(peer)` → grant／拒絕）。三種錯分開：門沒綁 403 `downstream.closed`、有門沒貨
+  403 `downstream.no_marketplace`、憑據不對或門不放行 401 `downstream.denied`、門壞了
+  502 `downstream.bad_response`——**誰要修不一樣**。
+- `services/marketplace.ts`：新增 `MARKETPLACE_SLOT` 與 `loadOutboundMarketplace()`（與
+  `loadMarketplace()` 同一個契約、相反方向；綁錯丟 `marketplace.not_registry`）；
+  `LoadedMarketplace.source` 多 `outbound`；`asMarketplaceContract()` 多一個 `role` 參數，
+  錯誤碼才會指到對的那一頁。
+- 新增 `/downline` 頁（`views/downline.ts`）：門與貨兩張狀態卡、要交給對方的位址與憑據、
+  名冊（撤銷）＋建立表單；明文憑據只在建立那一次的回應裡（所以是 POST 直接畫頁面，不是
+  redirect）。選單的 `下線` 只在**有門**時出現。
+- `services/slot-cube.ts`：`ctx` 多 `paths`（`root`／`dataDir`／`shelfDir`／`cubesDir`）。
+  cube 的相對路徑設定要接**平台實際的資料目錄**，不是 `process.cwd()`。
+- `official.marketplace.local` 2.0.1：`shelfDir` 的相對路徑改接 `ctx.paths.root`。2.0.0 接
+  `process.cwd()`，資料目錄一搬家（Docker 掛載、`AICUBES_ROOT` 指到別處）對外端點就只會
+  安靜地回空清單——這一版是隔離環境實測踩到的。
+- `installShelfEntries()` 多 `missingOnly`；`ensureOfficialSlots()` 開機改用它（只補**還沒有的**
+  插槽定義）。升級後新增的插槽（`upline`／`downstream`）才進得了舊機器的 `slots`；已裝的舊版
+  不在開機時換——換版可能讓既有綁定失效（平台 §4.9）。
+- 貨架種子 26 → 28 項、`slots` 10 → 11、`cube_versions` 12 → 13、工作區庫 13 → 14 張表。
+
+**測試**
+
+- `packages/kernel/src/downlines.test.ts`（6 條）：只存 HMAC、改一個字元就驗不過、下線憑據不能
+  拿 API Key 那條路驗、驗過會記 `last_used_at`、撤銷立刻失效且列留著、空白名字不准建立。
+- `apps/ai-cubes/src/routes/marketplace-endpoint.test.ts`（15 條）：走真的 HTTP 路由。含四種組合
+  （沒門／有門沒貨／兩者都有／白名單）與撤銷；含授權（不可轉售）的貨不出現在清單、檔案 404；
+  檔名逃逸 404；**兩端整合**——把 `createApp()` 用 `Bun.serve` 當另一台的上線、綁
+  `official.upline.http`（`baseUrl=<這台>/api/marketplace`、`UPLINE_TOKEN=<下線憑據>`）→
+  `loadMarketplace()` 列 28 筆、抓到真的 zip 與 PNG。
+- 驗證：`bun test` **586 pass／0 fail**、`tsc` 乾淨。另在隔離的資料目錄跑 29 項完整驗收
+  （setup → 綁兩顆 → `/downline` 建憑據 → 端點 200／28 筆／檔案／圖示 → 沒帶與錯的憑據 401 →
+  撤銷後立刻 401 → 解綁市集 403 `no_marketplace` → 解綁門 403 `closed`）。
+
+**還留著**
+
+- `POST /api/downline/apply`（遠端申請）與 `POST /api/downline/token`（refresh → 60 秒 access）
+  還沒做。現在是「管理員在 `/downline` 建立憑據、把明文交給對方」——已經是可用的批准制，只是
+  沒有遠端申請與換發。名冊的表不必跟著改。
+
+### 變更：上線是一個插槽 ＋ 一顆 Cube，不是平台內建的 HTTP client（規格 v0.10）
+
+使用者定案：「依照萬物皆 cube，我們不應該把上線硬編碼，應該要一個上線 slot ＋ cube。這樣未來
+上線不一定要走 HTTP，或許也可以有走 FTP 的上線 cube，或其他……無限擴充，這才是 cube 的威力。」
+
+v0.9 把來源講清楚了（入向＝上線、出向＝貨架），但把上線的**實作**留成兩條沒選的路：(a) 平台
+內建 HTTP client、(b) 一顆 cube。這版選 (b)，而且做成**插槽**——平台認契約、cube 認傳輸。
+順帶把 v0.9 的 `upline.url`／`upline.certified_at`（系統庫 `settings`）整個移除：認不認我是
+上線那台機器人的判斷，存一份在平台只會變成第二份真相。
+
+**程式**
+
+- 新增插槽定義 `official.slot.upline` 1.0.0：`core: false`、`place: "rack"`、
+  `cubeType: marketplace-cube`、要求 `marketplace.registry ^1.0`、`sortOrder: 5`。
+- 新增官方 Cube `official.upline.http` 1.0.0（`cubes/official/upline-http/`）：上線只要是一個
+  **靜態目錄**——`GET <baseUrl>/index.json`（欄位與貨架 `index.json` 相同）＋
+  `GET <baseUrl>/<file>`；`UPLINE_TOKEN` 選填（`Authorization: Bearer`）；`index.json` 給的
+  路徑只收 `<baseUrl>` 底下的相對路徑（`../`、絕對路徑、帶 scheme 一律丟錯）。
+- `services/upline.ts` 改寫：`UplineState { cubeId, version, name }` 來自**插槽綁定**
+  （`resolveSlotDetail()`）；`uplineReady()` ＝有沒有綁（不再看認證時間）；模組快取不變
+  （`layout()` 同步畫選單）。
+- `services/marketplace.ts`：`loadMarketplace()` → `loadSlotCube(deps, "upline")`，把實例包成
+  `MarketplaceCubeContract`（缺 `listCubes()`／`fetchCube()` → `upline.not_marketplace`；回傳不是
+  陣列／不是位元組 → `upline.bad_response`）。`LoadedMarketplace` 多了 `key`（圖示快取）與
+  `close()`（插槽 cube 每次都是新實例，呼叫端 `try/finally` 放掉）。
+- `services/slot-cube.ts`：`SlotCubeHandle` 多帶 `installationId`／`installation`，並把 manifest
+  宣告的金鑰解密進 `ctx.secrets`（以前固定 `{}`——上線要靠它拿憑據）。
+- `/marketplace`：空狀態分「沒綁上線（連到 `/bindings/upline`）」與「綁了但抓不到（原因見上方
+  提示）」；頁首寫出上線是哪一顆、哪一版；上線壞掉不再 500，改成頁內提示。
+- 資源圖示路由（`/assets/marketplace-icons/*`）與下載路由都改成 `finally` 放掉上線 cube；圖示抓
+  不到回 404（卡片退回類型圖）。
+- 插槽圖示：`apps/ai-cubes/public/icons/upline.png` ＋ `SLOT_ICONS.upline`（擴充排 chip、骨架頁、
+  貨架卡片共用同一份對照表）。
+- 貨架種子 **24 → 26 項**（多了 `official.slot.upline` 與 `official.upline.http`）；資源庫
+  `cube_versions` 11 → 12、`slots` 9 → 10。
+
+**驗證**：`bun test` **564 pass／0 fail**、`bunx tsc --noEmit` 乾淨。新測試真的跑一趟 HTTP：把
+貨架目錄用 `Bun.serve` 當上線 → 綁 `upline` 插槽 → `loadMarketplace()` 列出 26 筆、
+`fetchCube()` 回真的 zip（`PK`）；上線關掉 → `listCubes()` 丟「連不上上線」；上線的 `index.json`
+寫 `../../etc/passwd` → `fetchCube()` 丟「不是相對路徑」；沒綁插槽 → `null`。
+
+**還沒做**：對下線的市集端點（由 `marketplace` 插槽 cube 供貨、驗下線 access）——現在
+`official.upline.http` 只能對靜態目錄說話，兩台機器人直連還缺那組端點；`downstream` 插槽與
+`downline` 表仍未開工。
+
+### 變更：市集只剩上線，本機貨源改讀貨架（規格 v0.9）
+
+使用者定案：「就算有 marketplace 也不需要開啊！那是對下線的。應該是**有上線且認證過了**才需要
+有 marketplace；`/marketplace` 頁是顯示**上線的市集**內容。」
+
+v8.12／v8.13 之後那頁其實是**第二個 `/shelf`**：它讀綁定的 `marketplace` 插槽，而那顆 cube
+（2.0.0）讀的就是「我的貨架」；沒綁插槽時還得靠 `?? loadBundledMarketplace()` 撐著。現在兩個
+方向各有各的名字：
+
+- **出向**：`marketplace` 插槽（`official.marketplace.local` 2.0.0）＋我的貨架 —— 我拿什麼貨給
+  **下線**。我在 `/shelf` 維護，下線透過那顆 Cube 的端點抓。
+- **入向**：`/marketplace` 頁 —— **上線**的市集，我向誰進貨。只有「有上線＋上線認證過我」才需要。
+
+**程式**
+
+- 新增 `apps/ai-cubes/src/services/upline.ts`：`UplineState { url, certifiedAt }` 存系統庫
+  `settings`（`upline.url`／`upline.certified_at`）；`uplineReady()` ＝有網址**且**有認證時間；
+  模組快取給 `layout()` 同步畫選單（跟 `platform-settings.ts` 同一個做法），開機載入、`/marketplace`
+  路由再刷新。
+- `services/marketplace.ts`：`LoadedMarketplace.source` → `upline`／`shelf`；`loadMarketplace()`
+  **只認上線**（沒上線或沒認證 → `null`，不退回任何本地目錄；上線抓取還沒實作，所以已設定上線時
+  回 `null` 並警告，不拿本機的貨冒充）；新增 `loadShelfMarketplace()` 把貨架 `index.json`＋zip
+  包成市集契約（含指定舊版，抓不到會丟錯）。刪掉 `loadBoundMarketplace()`／
+  `loadBundledMarketplace()`／`createCube()`。
+- 本機貨源全部改讀貨架：`/skeleton` 的定義更新（`snapshotShelf()` → `installShelfEntry()`）、
+  `loadOfficialResourceStates()`、`restoreResourceFromMarketplace()`、`adoptLegacyOfficialResources()`。
+- 選單：`市集` 只在 `uplineReady()` 時出現；`views/admin.ts` 的市集頁文案改成「上線的市集」，
+  空狀態分「沒上線／已填但沒認證／抓取還沒實作」三種話；資源列表的「有新版／到貨架更新」連到
+  `/shelf`。
+- `assertMarketplaceCoverage()` 留著，理由換成「出向端點不能刪到沒有 published 版本」。
+
+**驗證**：`bun test` **563 pass／0 fail**（50 檔）、`bunx tsc --noEmit` 乾淨、`graphify update`
+（2084 nodes）。隔離環境全新 volume（7103／7104，`POST /setup`）：選單沒有 `市集`、`/marketplace`
+200 且寫「這台沒有上線…」、貨架 24 項全 `origin: official`、`slots` 9；**沒綁任何市集插槽**時
+`POST /skeleton/slots/update slot=store` → 「目前是 v1.1.0，貨架上沒有更新的版本」；把
+`upline.url`／`upline.certified_at` 寫進系統庫後重載 → 選單出現 `市集`、頁面寫「上線市集的抓取
+還沒實作（規格 §8）」、`POST /marketplace/.../download` 回 400。
+
+**還沒做**：上線抓取本身（載入方式仍是規格 §4〈抓元件〉的未決題：(a) 平台內建 HTTP client／
+(b) `official.marketplace.upline` cube）；寫入 `upline.*` 的 UI 或申請流程（寫完要呼叫
+`loadUplineState()` 刷新快取）；`data/marketplace/` 與 `bun run build:cubes` 的拆除（§8 第 1、5 項，
+程式已經不讀它了）。
+
+
+### 變更：自舉不經過市集，插槽定義與官方 Skill／Assistant 直接從貨架裝（規格 v0.8）
+
+使用者一句話定案：「部署後預設貨架就會有基本的官方 cube／slot／skill／assistant，所以也不用
+去官方下載了吧！setup 時貨架上已經有基本所需的商品了。所以還沒上線的新機就算沒有插槽，貨架
+裡應該有可以裝的」。
+
+以前的自舉是繞一圈的：`seedShelf()` 把官方基本貨寫進 `data/shelf/` → 內建市集 cube
+（`official.marketplace.local`，`shelfDir: data/shelf`）把自己的貨架當成市集列出來 → 平台再
+當成「下載」抓回來安裝。也就是說「從官方下載」其實是從自己的貨架下載。
+
+| 改動 | 位置 |
+| --- | --- |
+| 新增 `installShelfEntries()`（貨架 zip → 資源庫；`kinds` 可篩、冪等）與 `readShelfZip()` | `services/shelf-import.ts` |
+| `ensureOfficialSlots()`／`bootstrapOfficialResources()` 改讀貨架，不再 `loadMarketplace()`／`downloadMarketplaceEntry()` | `services/bootstrap.ts` |
+| setup 順序釘住：`seedOfficialCubes()` → `seedShelf()` → 插槽 → Skill／Assistant → `seedDefaultAssistant()`；失敗的貨併進 `?ok=` 訊息 | `routes/setup.ts` |
+| 開機日誌改 `slot definitions from the shelf: N installed, M updated` | `index.ts` |
+| `seedShelf()` 找不到 `cubes/` 回報失敗（不再「成功但種 0 件」） | `services/shelf.ts` |
+
+- **為什麼要拆那一圈**：多一次動態載入（市集 cube 那一版壞掉就「成功但裝 0 個插槽」，只有真的開機才會發現），而且會把貨架條目的 `origin` 從「官方基本貨」蓋成「市集下載」。
+- **沒插槽的新機**：貨架在部署／setup 時就有 `official.slot.*`，開機的 `onlyIfEmpty` 一次把九個定義裝回來——不必先綁 `marketplace` 插槽，也不必先連上任何市集。
+- **不會蓋掉管理員的修改**：同一版已在資源庫就跳過（`shelfInstallState()`），所以本機改過的 Skill／Assistant 不會被貨架那版覆寫，連警告都不會留。
+- **`AICUBES_ROOT` 的坑**：`seedShelf()` 的 `assetsRoot` 預設是 `paths.root`。如果 `AICUBES_ROOT` 指到資料目錄而不是程式根目錄（`cubes/` 不在那裡），以前會安靜地種 0 件、開機一片空白；現在會回一筆 failed，setup 的訊息與啟動日誌都看得到。
+- **不動的**：`seedOfficialCubes()`（十顆器官 cube 從 `cubes/official/` 安裝，本來就不經 registry）、`adoptLegacyOfficialResources()`（舊資料補來源版本，只對 `source IS NULL` 的列跑，仍是唯一還會碰市集的開機路徑）。
+- 驗證：`bun test` **557 pass / 50 檔**、`tsc --noEmit` 乾淨；隔離環境全新 volume（`AICUBES_ROOT` ＋ `cubes` 符號連結）→ `POST /setup` → 貨架 24 項全 `origin: official`、`slots` 9／`cube_versions` 11／`skills` 2／`assistants` 2（`source` 是貨架條目）、`/shelf` 24/24 已安裝；清空 `slots` 再重啟 → `9 installed, 0 updated`（那個 root 沒有 `data/marketplace`、也沒綁 `marketplace`）。
+- 規格依據：`docs/規格草案-單節點架構.md` v0.8（§8〈已做（v0.8）〉）；這也是拆 `bundled`（§8 第 3 項）的前置條件，已解除。
+
+### 變更：我的貨架變成一頁、四類 zip 匯入、綁定只列貨架（規格 v0.7）
+
+使用者三句話：① 左邊選單要多一個「我的貨架」；② 官網或第三方下載的 cube／slot／skill／
+assistant zip 要在我的貨架裝上去；③ 綁定只能選貨架裡的東西。
+
+| 改動 | 位置 |
+| --- | --- |
+| 新頁 `/shelf`（清單、匯入卡、逐項安裝／下架、統計 chips）＋ 左側選單多一項 | `views/shelf.ts`、`views/layout.ts`、`routes/admin.ts` |
+| `POST /shelf/import`：四類 zip 一律收（`cube.json` 或 `entry.json` 分辨種類），先安裝後上架 | `services/shelf-import.ts`、`routes/admin.ts` |
+| `POST /shelf/:id/install`（貨架→資源庫補裝）、`POST /shelf/:id/remove`（下架） | 同上 |
+| `/cubes/upload` 與市集下載都走同一條「上架」路 | `routes/admin.ts`、`services/marketplace.ts` |
+| 綁定頁只列貨架上的版本（＋「N 個已安裝版本不在貨架上」），POST 再擋一次 | `routes/admin.ts`、`views/admin.ts` |
+| 授權規則更正：**可上架、不出貨**；`entitlement` 進 manifest 與 slot 信封；`addToShelf()` 驗 id／版本字元集 | `services/shelf.ts`、`packages/shared/src/schemas.ts` |
+
+- **為什麼授權規則要改**：v0.6 的「含授權的商品不上架」是錯的讀法。使用者原句是「我的貨架裡，如果是有含授權的商品，就不用展示給下線了」——**東西在貨架上、只是不出貨**。而且綁定只列貨架上的商品（③），擋在上架等於「買來的付費 cube 綁不了」。現在：`entitlement` 照記，出貨口（`official.marketplace.local` 2.0.0）只認 `redistributable === true`。
+- **`.strict()` 的坑**：`cubeManifestSchema` 與 `slotResourceSchema` 都是 strict，帶 `entitlement` 的 zip 會整份被退。兩個 schema 都補上選填欄位，否則「付費商品 zip」連裝都裝不進來。
+- **路徑安全**：商品的 `id`／版本會變成檔名（`<id>@<version>.zip`、`icons/<id>.png`），而匯入的 zip 是外部輸入。`addToShelf()` 現在驗字元集（`assertShelfRef()`），`../` 這種 id 會 400，不是寫到貨架外面。
+- **不要重寫已在貨架上的同一版**：開機／setup 的官方資源會從我自己的市集「下載」回來（那個市集讀的就是貨架），重寫會把 `origin: official` 蓋成「市集下載」——全新機器一開機，24 項官方基本貨全部變成市集下載來的。
+- **setup 的順序修好了**：官方 Skill／Assistant 先從貨架裝進來、再補 `seedDefaultAssistant()`。反過來的話會在本機建一份同 slug 的副本（`source` 永遠是 `null`），助手頁永遠標「本機」、貨架上的 `assistant.basic-chat` 永遠顯示「未安裝」——一個永遠按不下去的安裝鈕。
+- **這台 live 節點**：重啟後才會種出 `data/shelf/`（24 項）。**在重啟之前**綁定頁會把所有版本都濾掉（只剩目前綁定的那一版）——這是刻意的硬脾氣，不是 bug。
+- 驗證：`bun test` **551 pass / 50 檔**、`tsc --noEmit` 乾淨；隔離環境（全新 volume）→ 種子 24 項全 `origin: official`、匯入 assistant zip 與付費 cube、`/cubes/upload` 發布即上架、下架後 `/bindings/ai` 過濾與 POST 拒絕、`/marketplace` 不含付費商品、圖示路由回 PNG。
+- 規格依據：`docs/規格草案-單節點架構.md` v0.7（§4〈下線的貨〉〈綁定只列我的貨架〉、§8〈已做〉）。
+
+### 變更：內建官方市集 → 我的貨架，`official.marketplace.local` 2.0.0
+
+「內建的官方市集」不是市集，是 `bun run build:cubes` 產生的 build artifact ＋一顆讀它的 cube。
+這一版把資料來源換成 `data/shelf/`（**我的貨架**：要賣給下線的貨），cube 從「假市集」變成
+「我的貨架端點」。契約四方法、`id`、`capability` 都不變，只有設定鍵與顯示名換了。
+
+| 改動 | 位置 |
+| --- | --- |
+| `registryDir: "data/marketplace"` → `shelfDir: "data/shelf"`、顯示名「本機目錄市集」→「我的貨架」、版號 1.4.0 → **2.0.0** | `cubes/official/marketplace-local/cube.json`、`config.schema.json` |
+| 端點再擋一次「含授權的貨不端出去」（`entitlement.redistributable !== true` 就不列、不給檔、不給圖示） | `cubes/official/marketplace-local/dist/index.js` |
+| 相對 `shelfDir` 對 `paths.root` 解析（綁定／內建兩條路都做）；舊安裝留下的 `registryDir` 不再蓋掉它 | `services/marketplace.ts` |
+| e2e 不再複製 `data/marketplace`，改成跟正式開機一樣 `seedShelf()` 種貨架 | `gateway/execute.test.ts` |
+
+- **為什麼端點要再擋一次**：`services/shelf.ts` 的 `addToShelf()` 當時還不讓含授權的商品進 `index.json`（政策；**v0.7 已改**：可以上架、但不出貨，見上一則），但 `index.json` 是可以手改的檔案。出貨口自己擋，才是「平台沒有轉賣付費商品這條路」的最後一道。
+- **舊節點不會自己換**：綁定指向哪個 installation 就讀哪一版，要在 `/marketplace` 按「更新」把 `marketplace` 換到 2.0.0；換過去之後 `shelfDir` 贏過殘留的 `registryDir`，不必手動清設定。
+- **`data/marketplace/` 暫時還留著**：1.4.0 的安裝還在讀它，而且 `assertMarketplaceCoverage()` 還靠它保護「最後一版不能刪」。等插槽自舉不經過市集、registry 正式拆除（規格 §8 第 1、3、5 項）再一起收。
+- 規格依據：`docs/規格草案-單節點架構.md` v0.6（§4〈下線的貨〉、§8〈已做〉）。
+- 驗證：`bun test` **543 pass / 49 檔**、`tsc --noEmit` 乾淨；全新 volume 開機 → 貨架 24 項、`slots` 9 列全部從貨架裝進來、`/marketplace` 200、重啟 0 added。
+
+### 變更：`marketplace` 退出核心插槽，八大 → 七大（平台 v8.11）
+
+`marketplace` 從「八大核心」退成**選配晶片** —— 它服務的是下線（我拿什麼市集給別人），不是
+這台機器人能不能執行。所以它不該佔一個「沒綁定平台就不算就緒」的位子。
+
+| 改動 | 位置 |
+| --- | --- |
+| slot 定義 1.2.0 → 1.3.0：`core: false`、`place: "bagLeft"` → `"rack"`、`inheritable: true` → `false`、`hint` 改成出向說法 | `cubes/resources/official/slot.marketplace.json` |
+| 官方市集 registry 重建（`official.slot.marketplace@1.3.0`） | `data/marketplace/`（`bun run build:cubes`） |
+| 「八個核心」→「七個核心」的文案與註解 | `views/robot.ts`、`views/developer.ts`、`views/admin.ts`、`services/bootstrap.ts`、`services/marketplace.ts`、`packages/shared/src/{types,schemas}.ts`、`packages/kernel/src/slots.ts` |
+| 測試替身與斷言跟著改 | `robot.test.ts`、`skeleton.test.ts`、`developer-bindings.test.ts`、`bindings-routes.test.ts`、`gateway/execute.test.ts` |
+
+- **核心邏輯一行都沒改**：`workspaceReadiness()`／`isPlatformReady()` 讀的是 `core: true`，自己就變成 7 個；機器人圖依 `slots.place` 畫，`bagLeft` 沒人指就不畫（幾何留著，舊定義還可能帶這個值）；眼睛只收 `place !== "rack"`，市集進擴充排之後自動退出眼睛。
+- **`developer_access` 預設值跟著變**：`marketplace` 的 `inheritable` 改 `false`，系統綁定時預設政策由 `fallback` 變 `off`。`setBinding()` 讀的是插槽定義、沒有寫死名單，所以不需要改程式。
+- **已安裝的節點要自己套用**：跑 `bun scripts/apply-slot-definitions.ts`，或到 `/skeleton` 按「定義更新」。開機的 `ensureOfficialSlots()` 帶 `onlyIfEmpty: true`，不會自己換掉已有定義。
+- 規格依據：`docs/規格草案-單節點架構.md` v0.3（§4〈版本〉、§8）。
+- 驗證：`bun test` 532 pass、`tsc --noEmit` 乾淨。
+
 ### 變更：綁定併進總覽，登入後首頁一律 `/overview`（應用層 v1.47）
 
 平台以前有兩頁各講一半：`/overview`（全平台統計）與 `/bindings`（插槽狀態，依角色分流）。現在只剩一頁 **總覽**（規格：`docs/規格草案-工作區資料庫.md` §6）：
@@ -19,7 +445,7 @@
 - **選單**：系統管理員 `平台管理`（總覽 → 系統設定）＋ `預設機器人`（Cube 資源庫 → 市集）；開發者 `我的工作區`（總覽 → API Keys → Cube 目錄 → Playground → 用量 → 稽核）。「綁定」不見了。
 - **助手**：`workspace_status` 改說「插槽與綁定狀態在總覽：/overview」；總覽頁的 `pageModel` 由新檔 `views/overview.ts` 統一產生（數字、資料庫、每個插槽的狀態與來源）。
 - **新檔**：`apps/ai-cubes/src/views/overview.ts`、`apps/ai-cubes/src/services/overview-data.ts`；刪掉 `adminDashboard`（平台統計頁）與 `developerDashboard`（開發者總覽）。
-- **`developer_access` 預設值改成 `fallback`**（可繼承的插槽：`agent`／`ai`／`marketplace`／`policy`）：系統管理員綁好插槽後，開發者開箱就能繼承，自己綁就蓋掉；不可繼承的 `db`／`store`／`auth`／`schedule` 由 `setBinding()` 退回 `off`，不會意外外借。`bindings` 的 DDL 預設、`setBinding()`、插槽頁的政策選項三處一起改，並加了回歸測試（`packages/kernel/src/inherit.test.ts`「預設政策」）。
+- **`developer_access` 預設值改成 `fallback`**（可繼承的插槽：`agent`／`ai`／`policy`；`marketplace` 於後續條目改為選配）：系統管理員綁好插槽後，開發者開箱就能繼承，自己綁就蓋掉；不可繼承的 `db`／`store`／`auth`／`schedule` 由 `setBinding()` 退回 `off`，不會意外外借。`bindings` 的 DDL 預設、`setBinding()`、插槽頁的政策選項三處一起改，並加了回歸測試（`packages/kernel/src/inherit.test.ts`「預設政策」）。
 - 驗證：`bun test` 528 pass、`tsc` 乾淨、graphify update 跑過、真的服務重啟後 `/overview` 兩種角色都 200。
 
 ### 變更：平台拆成「系統庫／工作區庫」兩個資料庫角色（平台 v8.10／應用層 v1.46）
