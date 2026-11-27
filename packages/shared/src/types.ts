@@ -362,6 +362,18 @@ export interface MarketplaceVersion {
   checksum?: string;
 }
 
+/**
+ * 市集**庫存**的一筆：只有 id 與目前版本。
+ *
+ * 這是「有沒有新商品／有沒有更新的商品」需要的最小資料量。畫卡片、比 checksum、
+ * 挑舊版都還要 `MarketplaceCubeEntry`（見 `MarketplaceCubeContract.describeCube()`），
+ * 所以別把這個型別當成「條目」傳給畫面。
+ */
+export interface MarketplaceInventoryItem {
+  id: string;
+  version: string;
+}
+
 export interface MarketplaceCubeEntry {
   id: string;
   /** 中文主名（給人看的主標題）。 */
@@ -393,7 +405,39 @@ export interface MarketplaceCubeEntry {
 }
 
 export interface MarketplaceCubeContract {
+  /**
+   * 整份目錄。**這是唯一必要的方法**：回傳的每一筆都要能直接拿去畫卡片與安裝
+   * （名稱、版本、檔案位置）。
+   *
+   * 走 HTTP 的來源（`official.upline.http` 1.2.0）在線路上拆成「清單＋detail」
+   * 兩階段，但這裡仍然是**一次拿到完整的目錄** —— 平台不該為了「哪幾筆」而改變
+   * 自己的形狀。只要一筆的時候用下面的 `describeCube()`。
+   */
   listCubes(): Promise<MarketplaceCubeEntry[]>;
+  /**
+   * 選填：**只有 id 與版本**的庫存清單（比 `listCubes()` 便宜得多）。
+   *
+   * 為什麼要分兩個方法：這兩件事的頻率差很多。「上線有沒有新貨／有沒有新版」是
+   * 隨時在問的（開頁面就問），而且只需要比版本；「這一筆叫什麼、有哪些舊版、
+   * checksum 是多少」只有真的要逛、要裝的時候才需要。
+   *
+   * 走 HTTP 的上線（`official.upline.http` 1.2.0）把這兩件事拆成兩條路徑：
+   * `list.json`（全商品，只有 id 與版本，一份 JSON、不分頁）與
+   * `detail/<id>.json`（一筆）。**一個幾千筆的市集，庫存清單還是幾十 KB**。
+   *
+   * 沒實作＝這個來源只能整份列，平台退回 `listCubes()`（本機貨架、舊上線）。
+   */
+  listInventory?(): Promise<MarketplaceInventoryItem[]>;
+  /**
+   * 選填：只問**一個**條目的資訊，找不到回 `null`。
+   *
+   * 為什麼要有：有些路徑只缺一筆（圖示路由要知道某個 id 在不在、以及它的圖示
+   * 路徑）。對走 HTTP 的來源，`listCubes()` 的代價是「清單 ＋ 每一筆的 detail」，
+   * 為了一張圖把整份目錄拉下來不值得。
+   *
+   * 沒實作＝這個來源只能整份列，平台退回 `listCubes()` 自己找。
+   */
+  describeCube?(id: string): Promise<MarketplaceCubeEntry | null>;
   /** 抓目前版本（`entry.version`）；舊市集唯一實作的方法。 */
   fetchCube(id: string): Promise<Uint8Array>;
   /**

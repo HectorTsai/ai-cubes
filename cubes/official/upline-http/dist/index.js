@@ -17,19 +17,42 @@
  *
  * 然後：
  *
- *   GET  <baseUrl>/api/marketplace/index.json   （`marketplace.endpoint` 說的）
- *   GET  <baseUrl>/api/marketplace/<file>       條目的套件
- *   GET  <baseUrl>/api/marketplace/<icon>       條目的圖示
- *   POST <baseUrl>/api/downline/apply           申請（帶自己的 RSA 公鑰）
- *   GET  <baseUrl>/api/downline/status?id=…     查申請狀態
+ *   GET  <baseUrl>/api/marketplace/list.json       （v1.2：庫存清單）
+ *   GET  <baseUrl>/api/marketplace/detail/<id>.json（v1.2：一筆的明細）
+ *   GET  <baseUrl>/api/marketplace/files/<file>   條目的套件
+ *   GET  <baseUrl>/api/marketplace/icons/<id>.png 條目的圖示
+ *   GET  <baseUrl>/api/marketplace/index.json     （v1.1 以前的整份目錄）
+ *   POST <baseUrl>/api/downline/apply             申請（帶自己的 RSA 公鑰）
+ *   GET  <baseUrl>/api/downline/status?id=…       查申請狀態
  *
  * 自我介紹問不到（404／不是 JSON／沒有那些欄位）時**退回 v1.0 的行為**：
  * 把 `baseUrl` 當成「放 index.json 的那個目錄」。所以一台純靜態目錄（nginx、
  * GitHub Pages、USB）照樣可以當上線 —— 只是不能申請，憑據要請對方管理員直接發。
  *
+ * ## 為什麼拆三階段（v1.2）
+ *
+ * 三件事的頻率差很多：
+ *
+ * | 階段 | 路徑 | 回什麼 | 什麼時候用 |
+ * | --- | --- | --- | --- |
+ * | 清單 | `list.json` | 全商品，**只有 id 與版本** | 「有沒有新商品／有沒有更新的商品」 |
+ * | 明細 | `detail/<id>.json` | 那一筆的完整資訊 | 真的要逛／要裝某一筆 |
+ * | 檔案 | `files/…zip` | 那個版本的 zip | 按下安裝 |
+ *
+ * 一個幾千筆的市集，清單還是幾十 KB，而**不必**把說明、歷史版本、checksum 全部
+ * 搬過來。所以這顆 Cube 對外提供三個層級：
+ *
+ * - `listInventory()` → 只有 `[{ id, version }]`（最便宜，平台靠它比差集）
+ * - `describeCube(id)` → 一筆的完整條目（`listCubes()` 的單筆版）
+ * - `listCubes()` → 完整目錄（清單 ＋ 每一筆的明細；平台若是「只缺一筆」就會走
+ *   `describeCube()`，不會走這裡）
+ *
+ * 舊上線沒有 `list.json`／`detail` 這兩條路：那時 `listCubes()` 就是讀
+ * `index.json`（本來就是完整清單），`listInventory()` 由它推導。
+ *
  * ## 它跟誰說話（上線那一端只要會做的事）
  *
- * 一個靜態目錄就夠了，不需要任何伺服器程式：
+ * 一個靜態目錄就夠了，不需要任何伺服器程式（v1.1 格式，仍然支援）：
  *
  *   GET <baseUrl>/index.json
  *     → 市集清單，陣列。欄位與「我的貨架」的 index.json 完全相同（同一套契約）：
@@ -37,9 +60,6 @@
  *          entitlement?, file, versions?: [{ version, file, sizeBytes?, checksum? }] }]
  *       `file` 是相對路徑（可以指向子目錄，例如 archive/official.x@0.9.0.zip）；
  *       `version`／`file` 指目前版本，`versions` 是含目前的歷史版本（新→舊）。
- *   GET <baseUrl>/<file>       → 條目的套件（cube 是 zip；skill／assistant／slot 是
- *                                裡面只有 entry.json 的 zip，或舊市集的純 JSON）
- *   GET <baseUrl>/<entry.icon> → 條目自己的圖示（PNG），選填
  *
  * 認證是可選的：`UPLINE_TOKEN` 有值（且 `sendToken` 沒關）就帶
  * `Authorization: Bearer <token>`。上線是被信任的另一台機器人，這顆 Cube
@@ -48,14 +68,39 @@
  *
  * ## 為什麼要擋路徑
  *
- * `index.json` 是**上線給的資料**，不是本地設定：`file: "../../etc/passwd"` 或
- * `http://evil/x.zip` 都是它隨口可以寫的。這顆 Cube 只認 `<baseUrl>` 底下的相對
- * 路徑，其餘一律丟錯（連同 `..`、絕對路徑、帶 scheme 的字串）。
+ * `index.json`／`list.json`／`detail` 都是**上線給的資料**，不是本地設定：
+ * `file: "../../etc/passwd"` 或 `http://evil/x.zip` 都是它隨口可以寫的。這顆 Cube
+ * 只認 `<baseUrl>` 底下的相對路徑，其餘一律丟錯（連同 `..`、絕對路徑、帶 scheme
+ * 的字串）。
  */
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 /** 與平台一致：128×128 的 PNG 約 10–20KB，64KB 已經很寬。 */
 const MAX_ICON_BYTES = 64 * 1024;
+/** 一次抓幾個明細。與 manifest 宣告的 `maxConcurrency` 一致。 */
+const MAX_DETAIL_CONCURRENCY = 4;
+
+/**
+ * 一個有上限的 map：同時最多 `limit` 個在飛。
+ *
+ * `listCubes()` 在 v1.2 是「一份清單 ＋ 每一筆一個明細請求」，一次全部併發會把
+ * 上線與自己都打爆（一個幾百筆的市集就是幾百條連線）。
+ */
+async function mapWithLimit(items, limit, run) {
+  const out = new Array(items.length);
+  let cursor = 0;
+  const worker = async () => {
+    for (;;) {
+      const index = cursor++;
+      if (index >= items.length) return;
+      out[index] = await run(items[index], index);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(limit, Math.max(1, items.length)) }, worker),
+  );
+  return out;
+}
 
 export default {
   async create(ctx) {
@@ -86,7 +131,8 @@ export default {
       return `${base}/${raw}`;
     }
 
-    async function request(url, accept, init = {}) {
+    /** 一次請求。`notFoundOk` 時 404 回 `null` —— 那是「這台沒有這條路」，不是錯誤。 */
+    async function request(url, accept, init = {}, notFoundOk = false) {
       const headers = { accept, ...(init.headers ?? {}) };
       if (sendToken) headers.authorization = `Bearer ${token}`;
       let res;
@@ -95,6 +141,7 @@ export default {
       } catch (error) {
         throw new Error(`連不上上線 ${root}（${error.message}）`);
       }
+      if (notFoundOk && res.status === 404) return null;
       if (!res.ok) {
         const hint =
           res.status === 401 || res.status === 403
@@ -105,6 +152,14 @@ export default {
         throw new Error(`上線回 HTTP ${res.status}${hint}：${url}`);
       }
       return res;
+    }
+
+    async function readJson(res, what) {
+      try {
+        return JSON.parse(await res.text());
+      } catch (error) {
+        throw new Error(`上線的${what}不是合法 JSON：${error.message}`);
+      }
     }
 
     /**
@@ -153,18 +208,58 @@ export default {
       return found ? found.marketBase : rawBase;
     }
 
-    /** 清單只抓一次：同一個實例內，list→fetch 不會把 index.json 拉兩趟。 */
+    // ── 第一階段：清單（v1.2） ────────────────────────────────────────────
+
+    /**
+     * `list.json`：全商品，只有 `{ id, version }`。
+     *
+     * 舊上線沒有這條路（404）→ 回 `null`，呼叫端改走 `index.json`。
+     * 失敗不要黏住（`promise.catch`）：上線重開機後不該永遠是壞的。
+     */
+    let listingPromise = null;
+    function readListing() {
+      listingPromise ??= (async () => {
+        const base = await marketBase();
+        const res = await request(`${base}/list.json`, "application/json", {}, true);
+        if (!res) return null;
+        const parsed = await readJson(res, "list.json");
+        if (!Array.isArray(parsed)) {
+          throw new Error("上線的 list.json 必須是陣列（[{ id, version }]）");
+        }
+        const items = parsed
+          .filter(
+            (item) =>
+              item &&
+              typeof item === "object" &&
+              typeof item.id === "string" &&
+              typeof item.version === "string",
+          )
+          .map((item) => ({ id: item.id, version: item.version }));
+        if (items.length !== parsed.length) {
+          ctx.log(`上線清單有 ${parsed.length - items.length} 筆缺 id 或 version，已略過`);
+        }
+        return items;
+      })();
+      listingPromise.catch(() => {
+        listingPromise = null;
+      });
+      return listingPromise;
+    }
+
+    // ── 舊格式：整份 index.json（v1.0／v1.1 的上線） ───────────────────────
+
     let indexPromise = null;
-    function readIndex() {
+    function readLegacyIndex() {
       indexPromise ??= (async () => {
         const base = await marketBase();
-        const res = await request(resolveRelative(base, "index.json", "清單路徑"), "application/json");
-        let parsed;
-        try {
-          parsed = JSON.parse(await res.text());
-        } catch (error) {
-          throw new Error(`上線的 index.json 不是合法 JSON：${error.message}`);
-        }
+        const res = await request(
+          resolveRelative(base, "index.json", "清單路徑"),
+          "application/json",
+          {},
+          true,
+        );
+        if (!res) return [];
+        const parsed = await readJson(res, "index.json");
         if (!Array.isArray(parsed)) throw new Error("上線的 index.json 必須是陣列（市集條目清單）");
         const entries = parsed.filter(
           (entry) => entry && typeof entry === "object" && typeof entry.id === "string",
@@ -181,8 +276,80 @@ export default {
       return indexPromise;
     }
 
-    async function entries() {
-      return readIndex();
+    // ── 第二階段：明細（v1.2） ────────────────────────────────────────────
+
+    /** 已經拿到的明細（同一實例內共用：`describeCube` 之後 `fetchCube` 不必再問）。 */
+    const detailCache = new Map();
+
+    /**
+     * 一筆的完整條目，沒有這一筆回 `null`。
+     *
+     * 先試 `detail/<id>.json`（v1.2：一個請求就夠）。404 時兩種可能：舊上線
+     * 沒有這條路，或這台真的沒有這個 id —— 兩種都退回整份目錄自己找，
+     * 找得到就是前者，找不到就是後者。
+     */
+    async function describe(id) {
+      const key = String(id);
+      if (detailCache.has(key)) return detailCache.get(key);
+      const base = await marketBase();
+      const res = await request(
+        `${base}/detail/${encodeURIComponent(key)}.json`,
+        "application/json",
+        {},
+        true,
+      );
+      if (res) {
+        const parsed = await readJson(res, `detail/${key}.json`);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error(`上線的 detail/${key}.json 不是物件（單一條目）`);
+        }
+        detailCache.set(key, parsed);
+        return parsed;
+      }
+      // 沒有 detail 這條路（舊上線）：清單本身就是完整條目。
+      const entries = await readLegacyIndex();
+      const found = entries.find((entry) => entry.id === key) ?? null;
+      if (found) detailCache.set(key, found);
+      return found;
+    }
+
+    // ── 給平台的兩個層級 ────────────────────────────────────────────────
+
+    /**
+     * 完整目錄。**呼叫端如果不是真的需要每一筆的細節，請走 `listInventory()`。**
+     *
+     * v1.2 的上線：一份清單 ＋ 每一筆一個明細（併發 4）。舊上線：`index.json`
+     * 本來就是完整清單。兩條路都回同一種形狀，平台的其餘程式不必知道線路上
+     * 拆成了幾段。
+     */
+    let entriesPromise = null;
+    function readEntries() {
+      entriesPromise ??= (async () => {
+        const listing = await readListing();
+        if (!listing) return readLegacyIndex();
+        return mapWithLimit(listing, MAX_DETAIL_CONCURRENCY, async (item) => {
+          const detail = await describe(item.id).catch((error) => {
+            ctx.log(`${item.id} 的明細讀不到（${error.message}），清單上只有 v${item.version}`);
+            return null;
+          });
+          if (detail) {
+            return { ...detail, version: typeof detail.version === "string" ? detail.version : item.version };
+          }
+          // 明細拿不到時**不編一個名字**：留 id 與版本，平台會退回類型圖與 id 標題。
+          return {
+            id: item.id,
+            name: item.id,
+            version: item.version,
+            type: "cube",
+            kind: "cube",
+            versions: [{ version: item.version }],
+          };
+        });
+      })();
+      entriesPromise.catch(() => {
+        entriesPromise = null;
+      });
+      return entriesPromise;
     }
 
     function fileOf(entry, version) {
@@ -199,7 +366,7 @@ export default {
       const file = fileOf(entry, version);
       if (!file) {
         throw new Error(
-          `上線沒有 ${entry.id} v${version ?? entry.version} 的檔案（index.json 的 versions 沒列到這一版）`,
+          `上線沒有 ${entry.id} v${version ?? entry.version} 的檔案（清單的 versions 沒列到這一版）`,
         );
       }
       const base = await marketBase();
@@ -211,24 +378,42 @@ export default {
     }
 
     return {
+      /**
+       * **庫存**：`[{ id, version }]`。平台靠它比「有沒有新商品／有沒有更新的商品」。
+       *
+       * v1.2 的上線就是一份 `list.json`；舊上線由 `index.json` 推導。
+       */
+      async listInventory() {
+        const listing = await readListing();
+        if (listing) return listing;
+        return (await readLegacyIndex()).map((entry) => ({
+          id: entry.id,
+          version: String(entry.version ?? ""),
+        }));
+      },
+
       async listCubes() {
-        return entries();
+        return readEntries();
+      },
+
+      async describeCube(id) {
+        return describe(id);
       },
 
       async fetchCube(id) {
-        const entry = (await entries()).find((candidate) => candidate.id === id);
+        const entry = await describe(id);
         if (!entry) throw new Error(`上線沒有這個項目：${id}`);
         return download(entry, entry.version);
       },
 
       async fetchCubeVersion(id, version) {
-        const entry = (await entries()).find((candidate) => candidate.id === id);
+        const entry = await describe(id);
         if (!entry) throw new Error(`上線沒有這個項目：${id}`);
         return download(entry, version);
       },
 
       async fetchIcon(id) {
-        const entry = (await entries()).find((candidate) => candidate.id === id);
+        const entry = await describe(id);
         if (!entry || !entry.icon) return null;
         const base = await marketBase();
         const res = await request(resolveRelative(base, entry.icon, "圖示路徑"), "image/png");

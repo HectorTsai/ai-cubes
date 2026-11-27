@@ -31,6 +31,7 @@ import type { ProbeDetail, ProbeFollowUp } from "../services/cube-settings";
 import type {
   InstalledCubeState,
   InstalledOfficialResource,
+  MarketplaceListingState,
   OfficialResourceStates,
 } from "../services/marketplace";
 import { entryVersions, resourceUpdateState } from "../services/marketplace";
@@ -246,6 +247,13 @@ const MARKETPLACE_TYPE_ORDER = [
 /** 一頁幾張卡（三欄版面的三列）。 */
 const MARKETPLACE_PER_PAGE = 9;
 
+/** 「進貨狀態」那一排 chip 的中文（與 `MarketplaceListingState` 一一對應）。 */
+const SHOW_STATE_LABEL: Record<MarketplaceListingState, string> = {
+  new: "新商品",
+  update: "可更新",
+  same: "已最新",
+};
+
 /**
  * 市集卡片右上角的分類標籤。
  *
@@ -323,6 +331,15 @@ export function adminMarketplacePage(input: {
   cubeStates?: Record<string, InstalledCubeState>;
   /** 目前的分類（`entry.type`）；`null` 或未給 = 全部。 */
   filterType?: string | null;
+  /**
+   * 每一筆貨對本機來說是什麼狀態（`services/marketplace.ts:enrichMarketplaceListing`）。
+   *
+   * 有了它，這一頁才切得出「新商品／可更新」——而那正是**只**需要向上線要明細的
+   * 那幾筆。沒給（貨架、舊呼叫端、測試）就不顯示這一排 chip，其餘照舊。
+   */
+  listingStates?: Record<string, MarketplaceListingState>;
+  /** 目前的狀態篩選：`new`／`update`／`same`；`null` 或未給 = 全部。 */
+  showState?: string | null;
   /** 目前頁碼（1 起算）。 */
   page?: number;
   /**
@@ -359,7 +376,31 @@ export function adminMarketplacePage(input: {
   const ordered = [...entries].sort(
     (a, b) => rank(a.type) - rank(b.type) || a.name.localeCompare(b.name, "zh-Hant"),
   );
-  const filtered = filterType ? ordered.filter((entry) => entry.type === filterType) : ordered;
+
+  /*
+   * 進貨狀態（新商品／可更新／已最新）。這一排是「有事要做嗎」的維度，與上面
+   * 的分類是**兩個獨立維度**，所以兩邊都保留、可以疊。
+   *
+   * 為什麼要有它：向上線要貨拆成三階段之後，「這一頁要畫哪幾張卡」決定「要向
+   * 上線要幾個明細」。切到「新商品＋可更新」＝只為真的新東西付那筆傳輸。
+   */
+  const listingStates = input.listingStates;
+  const stateCounts = new Map<MarketplaceListingState, number>();
+  if (listingStates) {
+    for (const entry of entries) {
+      const state = listingStates[entry.id];
+      if (state) stateCounts.set(state, (stateCounts.get(state) ?? 0) + 1);
+    }
+  }
+  const requestedState = input.showState;
+  const showState: MarketplaceListingState | null =
+    listingStates && (requestedState === "new" || requestedState === "update" || requestedState === "same")
+      ? requestedState
+      : null;
+  const stateFiltered = showState
+    ? ordered.filter((entry) => listingStates?.[entry.id] === showState)
+    : ordered;
+  const filtered = filterType ? stateFiltered.filter((entry) => entry.type === filterType) : stateFiltered;
   const pageCount = Math.ceil(filtered.length / MARKETPLACE_PER_PAGE);
   const page = Math.min(Math.max(1, input.page ?? 1), Math.max(1, pageCount));
   const visible = filtered.slice((page - 1) * MARKETPLACE_PER_PAGE, page * MARKETPLACE_PER_PAGE);
@@ -591,26 +632,63 @@ export function adminMarketplacePage(input: {
     </article>`;
   };
 
-  const chip = (type: string | null, label: string, count: number): string => {
-    const active = filterType === type;
-    const href = type
-      ? `/marketplace?type=${encodeURIComponent(type)}`
-      : "/marketplace";
-    return `<a href="${href}" class="badge ${active ? "badge-primary" : "badge-ghost"} py-1"${
-      active ? ' aria-current="page"' : ""
-    }>${esc(label)}<span class="ml-1.5 opacity-60">${esc(count)}</span></a>`;
+  /**
+   * 這一頁的網址。兩個篩選維度（進貨狀態、分類）**互相保留**，換一個不會把另一個
+   * 清掉；換篩選一律回第 1 頁（第 3 頁的第 1 筆在新條件下沒有意義）。
+   */
+  const marketUrl = (options: {
+    type?: string | null;
+    state?: MarketplaceListingState | null;
+  } = {}): string => {
+    const type = options.type === undefined ? filterType : options.type;
+    const state = options.state === undefined ? showState : options.state;
+    const params = new URLSearchParams();
+    if (state) params.set("state", state);
+    if (type) params.set("type", type);
+    const query = params.toString();
+    return query ? `/marketplace?${query}` : "/marketplace";
   };
 
-  const chips = `<div class="mb-4 flex flex-wrap items-center gap-2" aria-label="資源分類">
+  const chipLink = (href: string, active: boolean, label: string, count: number): string =>
+    `<a href="${href}" class="badge ${active ? "badge-primary" : "badge-ghost"} py-1"${
+      active ? ' aria-current="page"' : ""
+    }>${esc(label)}<span class="ml-1.5 opacity-60">${esc(count)}</span></a>`;
+
+  const chip = (type: string | null, label: string, count: number): string =>
+    chipLink(marketUrl({ type }), filterType === type, label, count);
+
+  /** 進貨狀態的 chip。只有上線給了狀態時才畫（貨架沒有「新不新」這回事）。 */
+  const stateChip = (state: MarketplaceListingState | null, label: string, count: number): string =>
+    chipLink(marketUrl({ state }), showState === state, label, count);
+
+  const stateChips = listingStates
+    ? `<div class="mb-2 flex flex-wrap items-center gap-2" aria-label="進貨狀態">
+    ${stateChip(null, "全部", entries.length)}
+    ${stateChip("new", "新商品", stateCounts.get("new") ?? 0)}
+    ${stateChip("update", "可更新", stateCounts.get("update") ?? 0)}
+    ${stateChip("same", "已最新", stateCounts.get("same") ?? 0)}
+  </div>`
+    : "";
+
+  const chips = `${stateChips}<div class="mb-4 flex flex-wrap items-center gap-2" aria-label="資源分類">
     ${chip(null, "All", entries.length)}
     ${types.map((type) => chip(type, marketplaceTypeName(type), counts.get(type) ?? 0)).join("")}
   </div>`;
+
+  const emptyText =
+    showState === "new"
+      ? "沒有新商品：上線有的貨你的貨架上都已經有了。"
+      : showState === "update"
+        ? "沒有可更新的商品：貨架上的版本都是最新的。"
+        : showState === "same"
+          ? "沒有「已是最新」的條目。"
+          : "市集目前沒有可下載的資源。";
 
   const list =
     visible.length > 0
       ? `<div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">${visible.map(card).join("")}</div>`
       : `<div class="rounded-xl border border-dashed border-base-300 bg-base-100 p-8 text-center text-sm text-base-content/60">
-          市集目前沒有可下載的資源。
+          ${esc(emptyText)}
         </div>`;
 
   /*
@@ -673,7 +751,7 @@ export function adminMarketplacePage(input: {
       : "",
     // 使用者常常是「篩選過的畫面」在問（截圖就是 ?type=db-cube），不講清楚他會覺得
     // 助手在講別的東西（「我只看到 MariaDB 跟 SQLite」）。
-    `畫面目前${filterType ? `只顯示 ${marketplaceTypeName(filterType)} 類` : "顯示全部類別"}的第 ${page} / ${pageCount} 頁（一頁 ${MARKETPLACE_PER_PAGE} 張卡）；其他條目要換頁或點分類 chip。`,
+    `畫面目前${showState ? `只顯示「${SHOW_STATE_LABEL[showState]}」的` : ""}${filterType ? `只顯示 ${marketplaceTypeName(filterType)} 類` : "顯示全部類別"}的第 ${page} / ${pageCount} 頁（一頁 ${MARKETPLACE_PER_PAGE} 張卡）；其他條目要換頁或點分類 chip。`,
     "資料庫支援由 db 插槽決定：綁哪一顆 Cube 就支援哪個資料庫。插槽只要求 db.provider（能被當資料庫用），要當平台資料庫（帳號、綁定、稽核都存在那裡）還要 db.platform（多語句 DDL 與交易），不合格的版本在綁定頁就會被擋下。",
     ...databaseEntries.map(
       (entry) =>
@@ -693,13 +771,16 @@ export function adminMarketplacePage(input: {
     "插槽定義要先在這一頁安裝，平台才有那個插槽的綁定頁，七大核心插槽必須先安裝才能把平台綁到就緒。",
     "Skill／Assistant 本機改過內容＝分叉：市集不再覆寫（卡片標「本機分支」、不給更新），要回官方版請到它自己的頁面按「還原官方版」，還原到分叉當時那一版。",
     "分類 chip 的順序固定（插槽 → 各類 Cube → Skill → Assistant），點 chip 會在網址加上 ?type=，可以直接分享或上一頁；一頁 9 張卡。",
+    listingStates
+      ? `最上面那一排是「進貨狀態」：新商品 ${stateCounts.get("new") ?? 0} 筆、可更新 ${stateCounts.get("update") ?? 0} 筆、已最新 ${stateCounts.get("same") ?? 0} 筆。上線的貨拆成三階段傳（清單只有 id 與版本 → 明細 → 檔案），所以「新商品」與「可更新」這兩個檢視就是真正需要向上線要明細的那幾筆。`
+      : "",
   ].filter((fact) => fact.length > 0);
 
   const uplineLabel = upline.cubeId
     ? `${upline.name ?? upline.cubeId}${upline.version ? ` v${upline.version}` : ""}`
     : null;
   const pageModel: PageModel = {
-    path: filterType ? `/marketplace?type=${filterType}` : "/marketplace",
+    path: marketUrl(),
     title: "市集",
     summary: uplineLabel
       ? `上線（${uplineLabel}）的市集：分類卡片列表，從上線下載 Cube、插槽定義、Skill 與 Assistant。自己有的貨在「我的貨架」。`
@@ -753,7 +834,10 @@ export function adminMarketplacePage(input: {
         filtered.length > MARKETPLACE_PER_PAGE
           ? pager({
               basePath: "/marketplace",
-              params: filterType ? { type: filterType } : {},
+              params: {
+                ...(showState ? { state: showState } : {}),
+                ...(filterType ? { type: filterType } : {}),
+              },
               page,
               pageCount,
               total: filtered.length,

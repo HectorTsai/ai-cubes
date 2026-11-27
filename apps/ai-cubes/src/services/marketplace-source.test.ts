@@ -176,7 +176,7 @@ describe("市集只認上線（上線＝插槽裡的一顆 Cube）", () => {
       await bindHttpUpline(`http://127.0.0.1:${server.port}`);
       const upline = await loadUplineState(deps);
       expect(upline.cubeId).toBe("official.upline.http");
-      expect(upline.version).toBe("1.1.0");
+      expect(upline.version).toBe("1.2.0");
       expect(upline.name).toBe("HTTP 上線");
 
       const loaded = await loadMarketplace(deps);
@@ -211,7 +211,7 @@ describe("市集只認上線（上線＝插槽裡的一顆 Cube）", () => {
       expect(first.entries.some((entry) => entry.id === "official.slot.agent")).toBe(true);
 
       // 落地位置就是規格說的那一個，檔名帶上線的識別（換一顆就不共用）。
-      const file = join(paths.uplineCacheDir, "official.upline.http@1.1.0.json");
+      const file = join(paths.uplineCacheDir, "official.upline.http@1.2.0.json");
       expect(existsSync(file)).toBe(true);
 
       // 五分鐘內不重抓：連上線已經關掉也還回得來（TTL 分支根本不去連）。

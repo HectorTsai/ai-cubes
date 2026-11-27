@@ -88,12 +88,14 @@ import {
   slotStatuses,
 } from "../services/bootstrap";
 import { overviewStats } from "../services/overview-data";
-import { listUplineEntries } from "../services/upline-cache";
+import { listUplineEntries, rememberUplineEntries } from "../services/upline-cache";
 import {
   cubeInstallStates,
   definitionUpdateState,
   downloadMarketplaceEntry,
+  enrichMarketplaceListing,
   entryVersions,
+  findMarketplaceEntry,
   loadMarketplace,
   loadOfficialResourceStates,
   loadShelfMarketplace,
@@ -101,7 +103,11 @@ import {
   officialResourceStatesFrom,
   restoreResourceFromMarketplace,
 } from "../services/marketplace";
-import type { DefinitionUpdateState, LoadedMarketplace } from "../services/marketplace";
+import type {
+  DefinitionUpdateState,
+  LoadedMarketplace,
+  MarketplaceListingState,
+} from "../services/marketplace";
 import { loadUplineState, UPLINE_SLOT } from "../services/upline";
 import {
   applyForUpline,
@@ -1875,17 +1881,32 @@ export function adminRoutes(deps: Deps) {
     const refresh = c.req.query("refresh") === "1";
     let loaded: LoadedMarketplace | null = null;
     let entries: MarketplaceCubeEntry[] = [];
+    let listingStates: Record<string, MarketplaceListingState> | undefined;
     let cacheNote: string | null = null;
     try {
       loaded = await loadMarketplace(deps);
       if (loaded) {
         // 清單走暫存（`services/upline-cache.ts`）：五分鐘內不重抓，上線斷線時退回
         // 上次看到的清單並把原因帶回畫面。
+        //
+        // 清單本身可能**只有 id 與版本**（上線 v1.2 的庫存）：那是「有沒有新商品／
+        // 有沒有更新的商品」需要的全部。要畫卡片的名稱、說明、歷史版本才去問明細，
+        // 而且只有「新商品」與「可更新」那幾筆才問。
         const listing = await listUplineEntries(deps, loaded, {
           fresh: selfReferential || refresh,
         });
-        entries = listing.entries;
         cacheNote = listing.warning ?? null;
+        const enriched = await enrichMarketplaceListing(deps, loaded, listing.entries);
+        entries = enriched.rows.map((row) => row.entry);
+        listingStates = Object.fromEntries(
+          enriched.rows.map((row) => [row.entry.id, row.state]),
+        ) as Record<string, MarketplaceListingState>;
+        if (enriched.failedDetails > 0) {
+          const note = `有 ${enriched.failedDetails} 筆的明細讀不到（上線的 detail 回應不正常），那幾張卡只有 id 與版本`;
+          cacheNote = cacheNote ? `${cacheNote}；${note}` : note;
+        }
+        // 把問到的明細併回暫存：同一個五分鐘視窗裡再開一次這頁，連明細都不必重問。
+        rememberUplineEntries(deps, loaded, entries);
       }
     } catch (cause) {
       // 上線壞掉（連不上、回的格式不對、綁錯一顆不是市集的 Cube）不該讓整頁 500：
@@ -1929,6 +1950,8 @@ export function adminRoutes(deps: Deps) {
         resourceStates,
         cubeStates,
         filterType: c.req.query("type") ?? null,
+        listingStates,
+        showState: c.req.query("state") ?? null,
         page: Number.parseInt(c.req.query("page") ?? "1", 10) || 1,
         ok: c.req.query("ok") ?? null,
         error,
@@ -1952,8 +1975,9 @@ export function adminRoutes(deps: Deps) {
     try {
       // 下載前一定重抓：暫存清單說某一版還在，不代表上線還有那一版 ——
       // 拿舊清單去抓，錯的會是「版本不存在」這種看不出原因的錯。
-      const { entries } = await listUplineEntries(deps, loaded, { fresh: true });
-      const entry = entries.find((candidate) => candidate.id === cubeId);
+      // 走 `findMarketplaceEntry()`：有 `describeCube()` 就只問那一筆（一次請求，
+      // 而且拿到的就是**完整**條目 —— 清單現在只有 id 與版本，比不出舊版）。
+      const entry = await findMarketplaceEntry(loaded, cubeId);
       if (!entry) throw Errors.notFound("市集沒有此項目");
       const kind = entry.kind ?? "cube";
       const target = requested ?? entry.version;
@@ -2076,19 +2100,19 @@ export function adminRoutes(deps: Deps) {
   ): Promise<string | null> {
     const kind = entry.kind ?? "cube";
     if (kind === "cube") {
-      // 「已綁定」限定系統工作區那條（＝平台自己綁的）。v1.42 把平台綁定從
-      // `scope_key='platform'` 搬到系統工作區的 `workspace:<id>` 之後，這裡原本
-      // 直接比對 'platform' 就永遠查不到，會退回下面「裝過的最高版本」——
-      // 於是改過插槽定義卻還在用舊版時，市集頁顯示的版本是錯的。
-      // 判定方式沿用 `getBinding()`：綁定列 → 工作區 → 擁有者是 system_admin。
+      // 「已綁定」就是 `bindings` 這一列（單節點：一個 store 就是一個工作區，
+      // 綁定表只認得自己那一列，沒有 `workspace_id`、也沒有 `workspaces`/`users`
+      // 可以 join）。
+      //
+      // 舊版這裡 join 了 `workspaces` 與 `users`（多工作區時代的寫法），P1–P6
+      // 拿掉那兩張表之後這句就變成「no such table: workspaces」——**每一次從
+      // 市集下載 Cube 都會失敗**。2026-11-28 補市集頁測試時踩到。
       const bound = await deps.store.get<{ version: string }>(
         `SELECT v.version
            FROM bindings b
            JOIN cube_installations i ON i.id = b.installation_id
            JOIN cube_versions v ON v.id = i.cube_version_id
-           JOIN workspaces w ON w.id = b.workspace_id
-           JOIN users u ON u.id = w.owner_id
-          WHERE u.role = 'system_admin' AND b.binding_mode = 'bound' AND v.cube_id = ?
+          WHERE b.binding_mode = 'bound' AND v.cube_id = ?
           ORDER BY v.created_at DESC LIMIT 1`,
         entry.id,
       );

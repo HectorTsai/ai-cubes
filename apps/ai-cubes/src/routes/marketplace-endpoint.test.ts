@@ -426,3 +426,154 @@ describe("下線與上線真的接起來（一台的出口＝另一台的來源�
     }
   });
 });
+
+/**
+ * 三階段取貨（api 1.2）：**清單 → 明細 → 檔案**。
+ *
+ * 這幾條釘住的是「傳輸量」本身：清單**只准**有 id 與版本，名稱／說明／歷史版本／
+ * checksum 都在明細裡。哪天有人「順手」把 name 加回清單，這裡會紅 —— 那一欄
+ * 乘以幾千筆就是下線每次開頁面都要搬的位元組。
+ */
+describe("三階段取貨：清單只給 id 與版本，明細才給完整資訊", () => {
+  test("list.json：一份 JSON 全給，但每一筆只有 id 與 version", async () => {
+    const res = await app.request("/api/marketplace/list.json", { headers: auth(token) });
+    expect(res.status).toBe(200);
+    const items = (await res.json()) as Array<Record<string, unknown>>;
+    expect(items.length).toBeGreaterThanOrEqual(20);
+    // 欄位就是這兩個，不多不少（名稱、說明、versions、checksum、file 一個都沒有）。
+    const keys = [...new Set(items.flatMap((item) => Object.keys(item)))].sort();
+    expect(keys).toEqual(["id", "version"]);
+    // 每一筆都指得出目前版本。
+    for (const item of items) expect(typeof item.version).toBe("string");
+    // 含授權、不出貨的貨不在清單上（出貨的門只有一道，在那一顆 Cube 裡）。
+    expect(items.some((item) => item.id === "official.paid.skill")).toBe(false);
+  });
+
+  test("detail/<id>.json：一筆的完整資訊（名稱、類型、歷史版本、檔案路徑、圖示）", async () => {
+    const res = await app.request("/api/marketplace/detail/official.slot.agent.json", {
+      headers: auth(token),
+    });
+    expect(res.status).toBe(200);
+    const entry = (await res.json()) as Record<string, unknown> & {
+      id: string;
+      version: string;
+      file: string;
+      icon?: string;
+      versions: Array<{ version: string; file: string }>;
+    };
+    expect(entry.id).toBe("official.slot.agent");
+    expect(entry.kind).toBe("slot");
+    expect(typeof entry.name).toBe("string");
+    // 檔名是**端點**決定的（Cube 沒有「檔名」這種東西）。
+    expect(entry.file).toBe(`files/${entry.id}@${entry.version}.zip`);
+    expect(entry.versions[0]?.file).toBe(entry.file);
+    expect(entry.icon).toBe(`icons/${entry.id}.png`);
+  });
+
+  test("detail 與 index.json 對同一筆給的是同一份資料（升級中不會有兩種真相）", async () => {
+    const index = (await (
+      await app.request("/api/marketplace/index.json", { headers: auth(token) })
+    ).json()) as Array<Record<string, unknown>>;
+    const detail = await (
+      await app.request("/api/marketplace/detail/official.db.sqlite.json", { headers: auth(token) })
+    ).json();
+    expect(detail).toEqual(index.find((entry) => entry.id === "official.db.sqlite"));
+  });
+
+  test("沒有這筆就是 404：不存在的 id 與含授權不出貨的貨，外面看起來一樣", async () => {
+    const missing = await app.request("/api/marketplace/detail/official.nope.json", {
+      headers: auth(token),
+    });
+    expect(missing.status).toBe(404);
+    const paid = await app.request("/api/marketplace/detail/official.paid.skill.json", {
+      headers: auth(token),
+    });
+    expect(paid.status).toBe(404);
+  });
+
+  test("清單與明細都要憑據：沒有 Bearer 一律 401", async () => {
+    expect((await app.request("/api/marketplace/list.json")).status).toBe(401);
+    expect(
+      (await app.request("/api/marketplace/detail/official.slot.agent.json")).status,
+    ).toBe(401);
+  });
+
+  test("自我介紹廣告三階段的位址，舊的 index.json 也還在（還沒升級的下線讀它）", async () => {
+    const body = (await (await app.request("/.well-known/aicubes")).json()) as {
+      api: string;
+      marketplace: Record<string, unknown>;
+    };
+    expect(body.api).toBe("1.2");
+    expect(body.marketplace.listUrl).toBe("/api/marketplace/list.json");
+    expect(body.marketplace.detailUrl).toBe("/api/marketplace/detail/{id}.json");
+    expect(body.marketplace.fileUrl).toBe("/api/marketplace/files/{id}@{version}.zip");
+    expect(body.marketplace.indexUrl).toBe("/api/marketplace/index.json");
+  });
+});
+
+/**
+ * 三階段在**線上**真的是三條路，不是「一份大目錄」。
+ *
+ * 這條測試數的是路徑：拿清單只准出現 `list.json`，問一筆只准出現**一個** detail，
+ * 抓檔案不准再問一次明細。使用者 2026-11-28 的要求就是這個 ——
+ * 「這樣一個簡單的 json，下線就可以知道有沒有新商品／有沒有更新的商品」。
+ */
+describe("三階段取貨（線上）：清單不順便拉明細，明細一次一筆，檔案沿用", () => {
+  test("listInventory → 只要 list.json；describeCube → 一個 detail；fetchCube → 不再問", async () => {
+    const seen: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        seen.push(new URL(req.url).pathname);
+        return app.fetch(req);
+      },
+    });
+    try {
+      const uplineCube = await installOfficialCube("upline-http");
+      const uplineInstall = await testInstallation(store, uplineCube.id, {
+        baseUrl: `http://127.0.0.1:${server.port}/api/marketplace`,
+      });
+      await upsertInstallationSecret(
+        store,
+        uplineInstall.id,
+        "UPLINE_TOKEN",
+        encryptSecret(token, masterKey),
+      );
+      await bindSlot(store, { slot: "upline", installationId: uplineInstall.id });
+
+      const loaded = await loadMarketplace(deps);
+      expect(loaded?.source).toBe("upline");
+      try {
+        const inventory = await loaded!.cube.listInventory!();
+        expect(inventory.length).toBeGreaterThanOrEqual(20);
+        expect(inventory.every((item) => typeof item.id === "string")).toBe(true);
+        expect(seen.filter((path) => path === "/api/marketplace/list.json")).toHaveLength(1);
+        // 關鍵：拿清單**不會**順便把明細全拉下來。
+        expect(seen.some((path) => path.startsWith("/api/marketplace/detail/"))).toBe(false);
+
+        const entry = await loaded!.cube.describeCube!("official.slot.agent");
+        expect(entry?.name).toBeTruthy();
+        expect(seen.filter((path) => path.startsWith("/api/marketplace/detail/"))).toEqual([
+          "/api/marketplace/detail/official.slot.agent.json",
+        ]);
+
+        // 同一個實例：明細已經在手上，抓檔案不會再問第二次。
+        const bytes = await loaded!.cube.fetchCube("official.slot.agent");
+        expect(bytes[0]).toBe(0x50);
+        expect(seen.filter((path) => path.startsWith("/api/marketplace/detail/"))).toHaveLength(1);
+
+        // 舊路仍然成立：`listCubes()` 給的是完整目錄（外部程式與舊平台靠它）。
+        const all = await loaded!.cube.listCubes();
+        expect(all.length).toBeGreaterThanOrEqual(20);
+        expect(
+          all.find((candidate) => candidate.id === "official.slot.agent")?.versions?.length,
+        ).toBeGreaterThanOrEqual(1);
+      } finally {
+        await loaded?.close?.();
+      }
+    } finally {
+      server.stop(true);
+    }
+  });
+});

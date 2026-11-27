@@ -30,15 +30,24 @@
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { MarketplaceCubeEntry } from "@aicubes/shared";
+import type { MarketplaceCubeContract, MarketplaceCubeEntry } from "@aicubes/shared";
 import type { Deps } from "../config";
 import type { LoadedMarketplace } from "./marketplace";
 
 /** 五分鐘內不重抓。改這個值等於改「上線發布到我看見」的最長延遲。 */
 export const UPLINE_CACHE_TTL_MS = 5 * 60_000;
 
+/**
+ * 清單上的一筆：**可能是完整的條目，也可能只有 id 與版本**。
+ *
+ * 走 HTTP 的上線（`official.upline.http` 1.2.0）只給庫存（`listInventory()`）：
+ * 「有沒有新商品／有沒有更新的商品」只需要版本。要畫卡片之前先過
+ * `enrichMarketplaceListing()` 把缺的欄位補起來。
+ */
+export type UplineListingEntry = Partial<MarketplaceCubeEntry> & { id: string; version: string };
+
 export interface UplineListing {
-  entries: MarketplaceCubeEntry[];
+  entries: UplineListingEntry[];
   /** 這份清單是什麼時候從上線抓到的（epoch ms）。 */
   fetchedAt: number;
   /** `upline`＝這次真的連了上線；`cache`＝用暫存。 */
@@ -50,18 +59,18 @@ export interface UplineListing {
 interface CacheFile {
   key: string;
   savedAt: number;
-  entries: MarketplaceCubeEntry[];
+  entries: UplineListingEntry[];
 }
 
 /** 條目至少要像個條目；壞掉的清單寧可當作沒有暫存，也不要拿半份去畫頁面。 */
-function usableEntries(value: unknown): MarketplaceCubeEntry[] | null {
+function usableEntries(value: unknown): UplineListingEntry[] | null {
   if (!Array.isArray(value)) return null;
   const entries = value.filter(
-    (item): item is MarketplaceCubeEntry =>
+    (item): item is UplineListingEntry =>
       Boolean(item) &&
       typeof item === "object" &&
-      typeof (item as MarketplaceCubeEntry).id === "string" &&
-      typeof (item as MarketplaceCubeEntry).version === "string",
+      typeof (item as UplineListingEntry).id === "string" &&
+      typeof (item as UplineListingEntry).version === "string",
   );
   return entries.length === value.length ? entries : null;
 }
@@ -89,7 +98,7 @@ function readCache(deps: Deps, key: string): CacheFile | null {
  * 寫入暫存。**失敗不影響這次請求**：暫存是加速與離線備援，不是資料。
  * 先寫 `.tmp` 再 rename：中途斷電不會留下半份 JSON 被下次讀成「壞檔」。
  */
-function writeCache(deps: Deps, key: string, entries: MarketplaceCubeEntry[]): void {
+function writeCache(deps: Deps, key: string, entries: UplineListingEntry[]): void {
   const path = cachePath(deps, key);
   try {
     mkdirSync(deps.config.paths.uplineCacheDir, { recursive: true });
@@ -111,6 +120,35 @@ function agoText(ms: number): string {
 }
 
 /**
+ * 清單要抓哪一種：新上線（有 `listInventory()`）只抓**庫存**（id ＋ 版本）——
+ * 「有沒有新商品／有沒有更新的商品」要的就是這個，不必把整份目錄搬過來；
+ * 舊上線與貨架只能整份列（`listCubes()`）。
+ */
+async function fetchListing(cube: MarketplaceCubeContract): Promise<UplineListingEntry[]> {
+  if (typeof cube.listInventory === "function") return cube.listInventory();
+  return cube.listCubes();
+}
+
+/**
+ * 把「問到的明細」併回暫存清單。
+ *
+ * 為什麼要：上線的貨拆成三階段之後，暫存裡一開始只有 id 與版本。卡片要的名稱、
+ * 說明是**問過 detail 才知道**的；如果就這樣丟掉，下一次開同一頁要再問一輪
+ * （同一個五分鐘視窗裡重複付同一筆傳輸）。存回檔案＝這份暫存會自己長大。
+ *
+ * 只在 `upline` 來源寫：貨架與出向讀的是本機檔案，沒有「暫存」這回事。
+ * 寫失敗不影響這次請求（暫存只是加速）。
+ */
+export function rememberUplineEntries(
+  deps: Deps,
+  loaded: LoadedMarketplace,
+  entries: UplineListingEntry[],
+): void {
+  if (loaded.source !== "upline") return;
+  writeCache(deps, loaded.key, entries);
+}
+
+/**
  * 列出上線的市集清單（必要時走暫存）。
  *
  * 只給 `source: "upline"` 的來源用：貨架與出向的 `marketplace` 讀的是**本機檔案**，
@@ -124,7 +162,7 @@ export async function listUplineEntries(
   const key = loaded.key;
   // 不是上線（貨架／出向）：沒有「連線」這回事，直接問它。
   if (loaded.source !== "upline") {
-    const entries = await loaded.cube.listCubes();
+    const entries = await fetchListing(loaded.cube);
     return { entries, fetchedAt: Date.now(), source: "upline" };
   }
 
@@ -134,7 +172,7 @@ export async function listUplineEntries(
   }
 
   try {
-    const entries = await loaded.cube.listCubes();
+    const entries = await fetchListing(loaded.cube);
     writeCache(deps, key, entries);
     return { entries, fetchedAt: Date.now(), source: "upline" };
   } catch (cause) {

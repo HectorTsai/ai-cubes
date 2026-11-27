@@ -16,7 +16,12 @@ import { publicApiRoutes } from "./routes/public-api";
 import { setupRoutes } from "./routes/setup";
 import { errorPage, websiteRoutes } from "./routes/website";
 import { unoCssFor } from "./services/uno";
-import { loadInstalledCubeIcon, loadMarketplace, loadMarketplaceIcon } from "./services/marketplace";
+import {
+  findMarketplaceEntry,
+  loadInstalledCubeIcon,
+  loadMarketplace,
+  loadMarketplaceIcon,
+} from "./services/marketplace";
 import type { LoadedMarketplace } from "./services/marketplace";
 import {
   fallbackIconForEntry,
@@ -97,8 +102,9 @@ export function createApp(deps: Deps) {
     try {
       loaded = await loadMarketplace(deps);
       if (!loaded) return c.notFound();
-      const entries = await loaded.cube.listCubes();
-      const entry = entries.find((candidate) => candidate.id === id);
+      // 只問這一筆：走 HTTP 的上線若走 `listCubes()`，一張圖就是「整份目錄 ＋
+      // 每一筆各一次 detail 請求」。
+      const entry = await findMarketplaceEntry(loaded, id);
       if (!entry) {
         // 條目不在市集裡（換版、刪除）：給類型圖也不對，直接 404。
         return c.notFound();

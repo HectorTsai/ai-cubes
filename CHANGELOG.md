@@ -8,6 +8,34 @@
 
 ## [Unreleased]
 
+### 對下線的取貨拆三階段：清單（只有 id 與版本）→ 明細 → 檔案（平台 v8.29／應用層 v1.66／單節點 v0.21）
+
+使用者：「市集 連線抓取資訊不用分頁但可以改3階段，第一種list傳回所有商品的id+版本，一個json搞定，第二種 detail 要給id傳回該id的資訊，第三種file，傳回該商品的zip檔」「這樣一個簡單的json下線就可以知道有沒有新商品/有沒有更新的商品」「當下線的市集，分頁切到新商品/更新的商品，再利用detail取得詳細資訊，需要下載再用file取得，這樣應該可以減少大量的資訊傳送」。
+
+**為什麼是「不分頁、改三階段」**。原本對下線只有一份 `index.json`：整份目錄連同名稱、說明、歷史版本、checksum 一次搬完。清單的本意只是回答「你有什麼、哪一版」，那只需要 id 與版本——**一個幾千筆的市集，這份 JSON 還是幾十 KB**。分頁不是解法（「有沒有新貨」會變成 N 次往返），把資料切成三層才是。
+
+**線路**：
+
+| 階段 | 路徑 | 回什麼 | 什麼時候用 |
+| --- | --- | --- | --- |
+| 清單 | `GET /api/marketplace/list.json` | `[{ id, version }]`，全部商品、一份 JSON、**不分頁** | 判斷「有沒有新商品／有沒有更新的商品」 |
+| 明細 | `GET /api/marketplace/detail/<id>.json` | 那一筆的完整條目 | 真的要逛、要裝那一筆 |
+| 檔案 | `GET /api/marketplace/files/<id>@<版本>.zip` | 那個版本的 zip | 按下安裝 |
+
+`index.json` **留著**（＝list ＋ detail 合起來的舊格式），給還沒升級的下線；自我介紹的 `api` 升到 **1.2** 並廣告 `listUrl`／`detailUrl`／`fileUrl`。
+
+**契約多兩個選填方法**（`MarketplaceCubeContract`）：`listInventory?()`（`[{ id, version }]`）與 `describeCube?(id)`。沒實作的來源（本機貨架、舊上線）照舊走 `listCubes()`，所以換一顆不走 HTTP 的市集 Cube 不必跟進。
+
+**`official.upline.http` 1.2.0**：`listInventory()` 只打 `list.json`（**不順便拉明細**）；`describeCube()` 打 `detail`（一筆，實例內快取，之後抓檔案沿用同一份）；`listCubes()` 才是「清單 ＋ 每筆明細」（併發 4，對應 manifest 的 `maxConcurrency`）。`list.json` 或 `detail` 回 404 就退回 `index.json`——**一台純靜態目錄（nginx、USB）照樣能當上線**。
+
+**下線的市集頁多了「進貨狀態」**：`全部／新商品／可更新／已最新`（`?state=`），與分類 chip 兩個維度互相保留。`enrichMarketplaceListing()` 把庫存分成三種，**只有 `new`／`update` 才問 detail**；已經最新的用本機貨架的名稱與類型、**一個請求都不發**。問過的明細用 `rememberUplineEntries()` 併回上線清單暫存，同一個五分鐘視窗再開同一頁連明細都不必重問（實測：第二趟只有 `/.well-known/aicubes` 一個請求）。
+
+**順手修掉一個真 bug**：`installedVersionOf()`（`routes/admin.ts`）還在 `JOIN workspaces w`／`JOIN users u`，那兩張表在 P1–P6 單節點重構時已刪除——所以**每一次從市集下載 Cube 都會失敗**（`no such table: workspaces`，被 `catch` 接成「下載失敗」的紅字）。改成單節點寫法（`bindings → cube_installations → cube_versions`）。這個 bug 是這輪補 `POST /marketplace/:id/download` 的整合測試時踩出來的。
+
+**測試**：`marketplace-endpoint.test.ts` 多 7 條（`list.json` 的欄位**只有** id 與 version、`detail` 是完整條目、`detail` 與 `index.json` 對同一筆完全相同、不存在與含授權不出貨的貨都是 404、無憑據 401、自我介紹 1.2、**線上請求計數**：拿清單不拉明細／明細一次一筆／抓檔案沿用）；新檔 `services/marketplace-listing.test.ts` 6 條（`same` 一個 detail 都不發、三筆只問兩筆、明細壞掉要計數、完整條目直接放行）；`views/marketplace-upgrade.test.ts` 多 5 條（chip 數字、`?state=` 篩選、沒有狀態時不畫那一排、篩到空的文案）；新檔 `routes/marketplace-page.test.ts` 1 條兩台機器人的整合（A 出貨 → B 的 `?state=new` 畫出 A 才有的貨且只問一個 detail → `?state=same` **零上線流量** → 按下安裝只抓那一份 zip 並上架）。
+
+**驗證**：`bun test` **631 pass / 0 fail**（56 檔，2940 expect）、`bunx tsc --noEmit` 無輸出、`graphify update` 跟上。
+
 ### 下線申請的兩道上限換位置：名冊是防呆值、申請表才是垃圾桶（平台 v8.28／應用層 v1.65／系統資料庫 v0.7／單節點 v0.20）
 
 使用者：「自動審核下線的500限制會不會太少了，不是持續連線而只是類似http，發api拿資料而已」。**數字先更正**：是 200 不是 500（`MAX_AUTO_DOWNLINES`），程式裡出現 500 的兩處是 `note`／`source` 的截斷長度。**然後承認他的直覺對**——那條上限不是容量上限，拿貨也不過是 HTTP 拉取。

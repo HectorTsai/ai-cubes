@@ -44,6 +44,7 @@ import { UPLINE_SLOT } from "./upline";
 import type {
   MarketplaceCubeContract,
   MarketplaceCubeEntry,
+  MarketplaceInventoryItem,
   MarketplaceResourceKind,
   MarketplaceVersion,
 } from "@aicubes/shared";
@@ -312,6 +313,28 @@ function asMarketplaceContract(
     contract.fetchCubeVersion = async (id: string, version: string) =>
       bytes(await (fetchVersion as (id: string, v: string) => Promise<unknown>).call(instance, id, version));
   }
+  const inventory = instance.listInventory;
+  if (typeof inventory === "function") {
+    contract.listInventory = async () => {
+      const items = await (inventory as () => Promise<unknown>).call(instance);
+      if (!Array.isArray(items)) {
+        throw bad(`${side}的 ${handle.cubeId} 回的庫存清單不是陣列`);
+      }
+      return items as MarketplaceInventoryItem[];
+    };
+  }
+  const describe = instance.describeCube;
+  if (typeof describe === "function") {
+    contract.describeCube = async (id: string) => {
+      const value = await (describe as (id: string) => Promise<unknown>).call(instance, id);
+      // 沒有這一筆回 `null`（契約允許）；回了別的形狀就是那顆 Cube 壞了。
+      if (value === null || value === undefined) return null;
+      if (typeof value !== "object" || typeof (value as MarketplaceCubeEntry).id !== "string") {
+        throw bad(`${side}的 ${handle.cubeId} 回的條目不是物件（${typeof value}）`);
+      }
+      return value as MarketplaceCubeEntry;
+    };
+  }
   const fetchIcon = instance.fetchIcon;
   if (typeof fetchIcon === "function") {
     contract.fetchIcon = async (id: string) => {
@@ -531,8 +554,150 @@ const ICON_CACHE_TTL_MS = 5 * 60 * 1000;
 const iconCache = new Map<string, CachedIcon>();
 
 /**
- * 條目自己的圖示（PNG 位元組），沒有就回 `null`。
+ * 一筆市集上的貨，對**本機**來說是什麼狀態。
  *
+ * - `new`：我的貨架上沒有這個 id（新商品）。
+ * - `update`：我有一份，但市集那一版比我的新。
+ * - `same`：我已經有同樣（或更新）的版本，沒有事要做。
+ */
+export type MarketplaceListingState = "new" | "update" | "same";
+
+export interface MarketplaceListingRow {
+  /** 市集上的那一筆（`new`／`update` 一定有完整欄位）。 */
+  entry: MarketplaceCubeEntry;
+  state: MarketplaceListingState;
+  /** 我的貨架上的版本；沒有這筆貨就是 `null`。 */
+  localVersion: string | null;
+}
+
+export interface MarketplaceListing {
+  rows: MarketplaceListingRow[];
+  /** 有幾筆拿不到明細（上線的 `detail` 壞了）：畫面要講，不能假裝沒有這一筆。 */
+  failedDetails: number;
+}
+
+/** 一次抓幾個明細。與 `official.upline.http` 宣告的 `maxConcurrency` 一致。 */
+const DETAIL_CONCURRENCY = 4;
+
+/**
+ * 把市集的**庫存清單**（可能只有 id 與版本）補成畫得出來的卡片。
+ *
+ * ## 為什麼要這一層
+ *
+ * 對上線拿貨拆成三階段：清單（全商品，只有 id 與版本）→ 明細（一筆）→ 檔案。
+ * 清單便宜到可以每次開頁面都拿一次，所以「有沒有新商品／有沒有更新的商品」
+ * 用清單比就夠了 —— **不必把整份目錄的說明、歷史版本、checksum 都搬過來**。
+ *
+ * 只有真的要畫卡片的那幾筆才去問明細，而且：
+ * - 我的貨架上**已經有同樣版本**的那幾筆（`same`）連問都不用問：名稱與類型
+ *   本機就有，版本用市集那一版。
+ * - `new`／`update` 才問 `detail`。這正是「分頁切到新商品／更新的商品」那個
+ *   檢視省下來的地方。
+ *
+ * 明細拿不到時**不編名字**：留 id 當標題並計數（`failedDetails`），畫面說得出來
+ * 「有幾筆沒載入」，而不是安靜地少一筆。
+ */
+export async function enrichMarketplaceListing(
+  deps: Deps,
+  loaded: LoadedMarketplace,
+  items: Array<Partial<MarketplaceCubeEntry> & { id: string; version: string }>,
+): Promise<MarketplaceListing> {
+  // 本機貨架：有貨就知道名稱／類型，也看得出「有沒有新版」。讀不到就當成空的
+  // （貨架壞掉不該讓整頁掛掉，只是每筆都會變成「新商品」）。
+  let shelfById = new Map<string, MarketplaceCubeEntry>();
+  try {
+    for (const entry of readShelfIndex(deps)) {
+      shelfById.set(entry.id, entry as unknown as MarketplaceCubeEntry);
+    }
+  } catch {
+    shelfById = new Map();
+  }
+
+  let failedDetails = 0;
+  const rows: MarketplaceListingRow[] = new Array(items.length);
+  let cursor = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const index = cursor++;
+      if (index >= items.length) return;
+      const item = items[index]!;
+      const local = shelfById.get(item.id) ?? null;
+      const localVersion = local?.version ?? null;
+      const cmp = localVersion ? compareVersions(item.version, localVersion) : null;
+      const state: MarketplaceListingState = !localVersion
+        ? "new"
+        : cmp !== null && cmp > 0
+          ? "update"
+          : "same";
+
+      // 已經完整（本機貨架、舊上線、拿自己的貨架當上線）就不必再問。
+      if (typeof item.name === "string" && typeof item.type === "string") {
+        rows[index] = { entry: item as MarketplaceCubeEntry, state, localVersion };
+        continue;
+      }
+      // 已經有同樣版本：卡片要的名稱／類型本機就有，不必為它發一個請求。
+      // 版本一律用**市集的**那一版 —— 卡片講的是「市集上有什麼」。
+      if (state === "same" && local) {
+        rows[index] = {
+          entry: {
+            ...local,
+            version: item.version,
+            versions: [{ version: item.version }],
+            sizeBytes: undefined,
+            checksum: undefined,
+          },
+          state,
+          localVersion,
+        };
+        continue;
+      }
+      const detail = await findMarketplaceEntry(loaded, item.id).catch(() => null);
+      if (detail) {
+        rows[index] = { entry: detail, state, localVersion };
+        continue;
+      }
+      failedDetails += 1;
+      rows[index] = {
+        entry: {
+          id: item.id,
+          name: item.id,
+          version: item.version,
+          type: (local?.type ?? "cube") as MarketplaceCubeEntry["type"],
+          ...(local?.kind ? { kind: local.kind } : {}),
+          versions: [{ version: item.version }],
+        },
+        state,
+        localVersion,
+      };
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(DETAIL_CONCURRENCY, Math.max(1, items.length)) }, worker),
+  );
+  return { rows, failedDetails };
+}
+
+/**
+ * 找**一個**條目：來源有 `describeCube()` 就只問那一筆，否則退回整份清單自己找。
+ *
+ * 這不是提早最佳化。走 HTTP 的上線把目錄拆成「清單＋每一筆的 detail」兩階段
+ * （`official.upline.http` 1.2.0），所以「只缺一筆」的呼叫端（圖示路由）若走
+ * `listCubes()`，代價是**整份目錄 ＋ 每一筆各一次請求** —— 一個頁面九張卡，
+ * 就是一張圖拉一次全目錄。契約的 `describeCube()` 就是為這件事存在的。
+ */
+export async function findMarketplaceEntry(
+  loaded: LoadedMarketplace,
+  entryId: string,
+): Promise<MarketplaceCubeEntry | null> {
+  if (typeof loaded.cube.describeCube === "function") {
+    return loaded.cube.describeCube(entryId);
+  }
+  const entries = await loaded.cube.listCubes();
+  return entries.find((entry) => entry.id === entryId) ?? null;
+}
+
+/**
+ * 條目自己的圖示（PNG 位元組），沒有就回 `null`。
  * 圖示是二進位，`listCubes()` 不該扛它：一個頁面九張卡，卻要為每張卡重讀一次
  * 清單太浪費，所以在這裡按 `條目 id` 快取。快取 key 帶來源與條目 id，換來源時
  * 不會拿到上一個市集的圖。

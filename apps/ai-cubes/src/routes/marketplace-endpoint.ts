@@ -13,12 +13,29 @@
  *
  * 所以「換一顆走 S3 的市集 Cube」不必改這裡；「下線不是機器人、是 curl」也照樣能用。
  *
+ * ## 三階段：清單 → 明細 → 檔案
+ *
+ * 對下線的取貨協定刻意拆三步（v8.29／api 1.2），因為三件事的**頻率差很多**：
+ *
+ * | 階段 | 路徑 | 回什麼 | 誰在什麼時候用 |
+ * | --- | --- | --- | --- |
+ * | 清單 | `GET /api/marketplace/list.json` | **只有** `[{id, version}]`，一個 JSON 全給 | 判斷「有沒有新商品／有沒有更新的商品」 |
+ * | 明細 | `GET /api/marketplace/detail/<id>.json` | 那一筆的完整資訊（名稱、說明、歷史版本、checksum、檔名） | 真的要逛／要裝某一筆時 |
+ * | 檔案 | `GET /api/marketplace/files/<id>@<版本>.zip` | 那個版本的 zip | 按下安裝 |
+ *
+ * 這樣一來「上線有沒有新貨」是**一份很小的 JSON**，不必把整份目錄連同說明、
+ * 歷史版本、checksum 一起搬。**不分頁**：清單本來就只是 id 與版本，幾千筆也還是
+ * 一份幾十 KB 的檔案，分成一頁一頁只會讓「有沒有更新」變成 N 次往返。
+ *
+ * 舊的 `index.json`（整份目錄含全部欄位）**留著**，給還沒升級的下線：它與
+ * `list.json` ＋ `detail` 給的是同一份資料，只是擠在一起。
+ *
  * ## 檔案名稱由平台決定，不是 Cube
  *
  * `MarketplaceCubeEntry` 沒有「檔名」這個欄位（契約只管 id／版本），而 HTTP 需要
- * 一個路徑。所以**端點自己**規定 `<id>@<version>.zip` 並寫進 `index.json` 的
- * `file`／`versions[].file`；Cube 只負責給位元組。這也是為什麼「換一顆 Cube 不用
- * 管檔名」——檔名是這條路由的實作細節。
+ * 一個路徑。所以**端點自己**規定 `<id>@<version>.zip` 並寫進 `detail`（以及
+ * `index.json`）的 `file`／`versions[].file`；Cube 只負責給位元組。這也是為什麼
+ * 「換一顆 Cube 不用管檔名」——檔名是這條路由的實作細節。
  *
  * 副檔名一律 `.zip`：四類資源（cube／slot／skill／assistant）在貨架上都是 zip
  * （`services/shelf.ts`），`official.upline.http` 也照這個假設抓檔。
@@ -104,12 +121,14 @@ import type { MarketplaceCubeEntry } from "@aicubes/shared";
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { entryVersions, loadOutboundMarketplace, MARKETPLACE_SLOT } from "../services/marketplace";
+import type { LoadedMarketplace } from "../services/marketplace";
 import {
   currentDownlineReview,
   currentDownstream,
   downstreamReady,
   loadDownstreamState,
 } from "../services/downstream";
+import type { OpenedDownstream } from "../services/downstream";
 import { currentPlatformSettings } from "../services/platform-settings";
 import { SlidingWindow } from "../services/rate-limit";
 import { openDownstream } from "../services/downstream";
@@ -126,9 +145,21 @@ export const DOWNLINE_STATUS_ENDPOINT = "/api/downline/status";
 const FILE_PATTERN = /^([A-Za-z0-9][A-Za-z0-9._-]*)@([0-9A-Za-z][0-9A-Za-z.+-]*)\.zip$/;
 /** `icons/<id>.png`。 */
 const ICON_PATTERN = /^([A-Za-z0-9][A-Za-z0-9._-]*)\.png$/;
+/** `detail/<id>.json`。id 本來就允許 `.`（`official.slot.agent`），所以尾巴才算副檔名。 */
+const DETAIL_PATTERN = /^([A-Za-z0-9][A-Za-z0-9._-]*)\.json$/;
 
 function fileName(id: string, version: string): string {
   return `files/${id}@${version}.zip`;
+}
+
+/**
+ * 清單階段的那一筆：**只有 id 與版本**。
+ *
+ * 刻意不帶名稱與說明 —— 這是「有沒有新貨／有沒有新版」用的，不是給人逛的。
+ * 幾千筆也還是幾十 KB，所以不分頁。
+ */
+function wireInventory(entry: MarketplaceCubeEntry): { id: string; version: string } {
+  return { id: entry.id, version: entry.version };
 }
 
 /**
@@ -261,7 +292,7 @@ async function providedSlots(deps: Deps): Promise<string[]> {
     return c.json(
       {
         service: "ai-cubes",
-        api: "1.1",
+        api: "1.2",
         // 四種組合的兩個開關，各自獨立（規格 §4：「有門沒貨」「有貨沒門」都合法）。
         downstream: {
           open: downstreamReady(downstream),
@@ -284,6 +315,11 @@ async function providedSlots(deps: Deps): Promise<string[]> {
           open: Boolean(outbound?.installation_id),
           endpoint: MARKETPLACE_ENDPOINT,
           auth: "bearer",
+          // 三階段（api 1.2）：清單只給 id 與版本，明細才給完整資訊，檔案另外抓。
+          // 舊的 `indexUrl` 留著：它與「list ＋ detail」是同一份資料的兩種取法。
+          listUrl: `${MARKETPLACE_ENDPOINT}/list.json`,
+          detailUrl: `${MARKETPLACE_ENDPOINT}/detail/{id}.json`,
+          fileUrl: `${MARKETPLACE_ENDPOINT}/files/{id}@{version}.zip`,
           indexUrl: `${MARKETPLACE_ENDPOINT}/index.json`,
         },
       },
@@ -456,10 +492,18 @@ async function providedSlots(deps: Deps): Promise<string[]> {
     );
   });
 
-  /** 清單。這一步只驗門與憑據，不讀任何內容。 */
-  router.get(`${MARKETPLACE_ENDPOINT}/index.json`, async (c) => {
+  /**
+   * 出貨前的共同前置：驗憑據 → 有沒有取貨權 → 有沒有貨 → 用完一定放掉。
+   *
+   * 四條取貨路由（清單／明細／檔案／圖示）只差在「拿到市集之後做什麼」，前面幾步
+   * 一步都不能省，所以只寫一次。`close()` 在 `finally`：插槽 Cube 每次都是新實例。
+   */
+  async function withOutbound<T>(
+    c: Context<AppEnv>,
+    run: (loaded: LoadedMarketplace, opened: OpenedDownstream) => Promise<T>,
+  ): Promise<T> {
     const opened = await openDownstream(deps, c.req.header("authorization"));
-    let loaded: Awaited<ReturnType<typeof loadOutboundMarketplace>> = null;
+    let loaded: LoadedMarketplace | null = null;
     try {
       if (!opened.grant.scopes.includes(DOWNSTREAM_MARKET_READ_SCOPE)) {
         throw Errors.forbidden(
@@ -472,19 +516,87 @@ async function providedSlots(deps: Deps): Promise<string[]> {
           "這台有開放收下線，但 `marketplace` 插槽還沒綁定：沒有貨可以分享（管理員可在「市集插槽」綁一顆）",
         );
       }
+      return await run(loaded, opened);
+    } finally {
+      await loaded?.close?.();
+      await opened.close();
+    }
+  }
+
+  /**
+   * 某個 id 的完整條目，沒有回 `null`。
+   *
+   * 有 `describeCube()` 就只問那一筆。**不在清單上就是沒有**（含「含授權、不出貨」
+   * 的貨：那顆 Cube 根本不列它，這裡就找不到）—— 出貨的門只有一道，不必在平台
+   * 再過濾一次。
+   */
+  async function entryOrNull(
+    loaded: LoadedMarketplace,
+    id: string,
+  ): Promise<MarketplaceCubeEntry | null> {
+    if (typeof loaded.cube.describeCube === "function") {
+      return loaded.cube.describeCube(id);
+    }
+    const entries = await loaded.cube.listCubes();
+    return entries.find((candidate) => candidate.id === id) ?? null;
+  }
+
+  /**
+   * 第一階段：**清單**。一份 JSON、全部商品、只有 `id` 與 `version`。
+   *
+   * 下線拿它跟自己的貨比一下就知道「有沒有新商品／有沒有更新的商品」，不必把整份
+   * 目錄（名稱、說明、歷史版本、checksum）搬過去。**不分頁**：這份檔案本來就小，
+   * 分頁只會讓「有沒有更新」變成 N 次往返。
+   */
+  router.get(`${MARKETPLACE_ENDPOINT}/list.json`, async (c) =>
+    withOutbound(c, async (loaded) => {
+      // 那顆 Cube 有「庫存」這個便宜的方法就用它：對走 HTTP 的來源，`listCubes()`
+      // 是「清單 ＋ 每一筆的明細」——一份清單不該為此多發 N 個請求。
+      const items =
+        typeof loaded.cube.listInventory === "function"
+          ? await loaded.cube.listInventory()
+          : (await loaded.cube.listCubes()).map(wireInventory);
+      return c.json(items, 200, { "cache-control": "no-store" });
+    }),
+  );
+
+  /**
+   * 第二階段：**明細**。一筆一個請求，只給真的要逛、要裝的那一筆。
+   *
+   * 內容與 `index.json` 裡的某一筆完全相同（`wireEntry()`）—— 所以對下線來說
+   * 「`index.json`」與「`detail/<id>.json`」是同一份資料的兩種取法。
+   */
+  router.get(`${MARKETPLACE_ENDPOINT}/detail/:file`, async (c) => {
+    const match = DETAIL_PATTERN.exec(c.req.param("file"));
+    if (!match) return c.notFound();
+    const id = match[1];
+    return withOutbound(c, async (loaded) => {
+      const entry = await entryOrNull(loaded, id);
+      if (!entry) throw Errors.notFound(`這台上線沒有提供 ${id}`);
+      const withIcons = typeof loaded.cube.fetchIcon === "function";
+      return c.json(wireEntry(entry, withIcons), 200, { "cache-control": "no-store" });
+    });
+  });
+
+  /**
+   * 舊版的整份目錄（`index.json`）。
+   *
+   * **留著**：還沒升級的下線（`official.upline.http` 1.1.x 以前）與外面自己寫的
+   * 抓取程式讀的是這一份。它與「`list.json` ＋ `detail`」給的是同一份資料，只是
+   * 擠在一起。新程式請走前三階段。
+   */
+  router.get(`${MARKETPLACE_ENDPOINT}/index.json`, async (c) =>
+    withOutbound(c, async (loaded) => {
       const entries = await loaded.cube.listCubes();
       const withIcons = typeof loaded.cube.fetchIcon === "function";
       return c.json(entries.map((entry) => wireEntry(entry, withIcons)), 200, {
         "cache-control": "no-store",
       });
-    } finally {
-      await loaded?.close?.();
-      await opened.close();
-    }
-  });
+    }),
+  );
 
   /**
-   * 一個版本抓一份檔案。
+   * 第三階段：**一個版本一份檔案**。
    *
    * 非目前版本一定要那顆 Cube 實作 `fetchCubeVersion`；沒實作就是「這個來源不保留
    * 舊版」—— 不可以偷偷給目前版本（那會讓下線以為裝到的是舊版）。
@@ -494,24 +606,8 @@ async function providedSlots(deps: Deps): Promise<string[]> {
     if (!match) return c.notFound();
     const [, id, version] = match;
 
-    const opened = await openDownstream(deps, c.req.header("authorization"));
-    let loaded: Awaited<ReturnType<typeof loadOutboundMarketplace>> = null;
-    try {
-      if (!opened.grant.scopes.includes(DOWNSTREAM_MARKET_READ_SCOPE)) {
-        throw Errors.forbidden(
-          `這台下線（${opened.peer.label}）的憑據沒有取貨權（${DOWNSTREAM_MARKET_READ_SCOPE}）`,
-        );
-      }
-      loaded = await loadOutboundMarketplace(deps);
-      if (!loaded) {
-        throw Errors.downstreamNoMarketplace(
-          "這台有開放收下線，但 `marketplace` 插槽還沒綁定：沒有貨可以分享（管理員可在「市集插槽」綁一顆）",
-        );
-      }
-      const entries = await loaded.cube.listCubes();
-      const entry = entries.find((candidate) => candidate.id === id);
-      // 不在清單上就是沒有（含「含授權、不出貨」的貨：那顆 Cube 根本不列它，
-      // 這裡就找不到 —— 出貨的門只有一道，不必在平台再過濾一次）。
+    return withOutbound(c, async (loaded, opened) => {
+      const entry = await entryOrNull(loaded, id);
       if (!entry) throw Errors.notFound(`這台上線沒有提供 ${id}`);
       if (!entryVersions(entry).some((item) => item.version === version)) {
         throw Errors.marketplaceVersionUnavailable(id, version);
@@ -549,10 +645,7 @@ async function providedSlots(deps: Deps): Promise<string[]> {
         "content-length": String(bytes.byteLength),
         "cache-control": "no-store",
       });
-    } finally {
-      await loaded?.close?.();
-      await opened.close();
-    }
+    });
   });
 
   /** 條目自己的圖示。沒有（或那顆 Cube 不提供）就是 404：下線會退回類型圖。 */
@@ -561,29 +654,19 @@ async function providedSlots(deps: Deps): Promise<string[]> {
     if (!match) return c.notFound();
     const id = match[1];
 
-    const opened = await openDownstream(deps, c.req.header("authorization"));
-    let loaded: Awaited<ReturnType<typeof loadOutboundMarketplace>> = null;
-    try {
-      if (!opened.grant.scopes.includes(DOWNSTREAM_MARKET_READ_SCOPE)) {
-        throw Errors.forbidden(
-          `這台下線（${opened.peer.label}）的憑據沒有取貨權（${DOWNSTREAM_MARKET_READ_SCOPE}）`,
-        );
-      }
-      loaded = await loadOutboundMarketplace(deps);
-      if (!loaded || typeof loaded.cube.fetchIcon !== "function") return c.notFound();
-      const entries = await loaded.cube.listCubes();
-      if (!entries.some((candidate) => candidate.id === id)) return c.notFound();
+    return withOutbound(c, async (loaded) => {
+      if (typeof loaded.cube.fetchIcon !== "function") return c.notFound();
+      const entry = await entryOrNull(loaded, id);
+      if (!entry) return c.notFound();
       const icon = await loaded.cube.fetchIcon(id);
       if (!icon) return c.notFound();
       return c.body(Buffer.from(icon), 200, {
         "content-type": "image/png",
         "cache-control": "no-store",
       });
-    } finally {
-      await loaded?.close?.();
-      await opened.close();
-    }
+    });
   });
+
 
   return router;
 }

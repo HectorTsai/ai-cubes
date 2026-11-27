@@ -536,3 +536,98 @@ describe("市集頁：清單來自暫存時要說清楚", () => {
     expect(facts).toContain("這份清單來自暫存");
   });
 });
+
+/**
+ * 「進貨狀態」那一排（新商品／可更新／已最新）。
+ *
+ * 使用者 2026-11-28：「當下線的市集，分頁切到新商品/更新的商品，再利用 detail 取得
+ * 詳細資訊」。這一排就是那個「分頁」——它決定畫面上剩幾張卡，也就決定要向上線要
+ * 幾個明細。狀態本身由 `enrichMarketplaceListing()` 算，這裡只管畫面怎麼呈現。
+ */
+describe("進貨狀態的 chip 與篩選", () => {
+  const fresh: MarketplaceCubeEntry = {
+    id: "official.brand.new",
+    name: "全新商品",
+    version: "1.0.0",
+    type: "slot",
+    kind: "slot",
+  };
+  const stale: MarketplaceCubeEntry = {
+    id: "official.slot.agent",
+    name: "代理插槽",
+    version: "9.0.0",
+    type: "slot",
+    kind: "slot",
+  };
+  const listingStates = {
+    "official.brand.new": "new",
+    "official.slot.agent": "update",
+  } as const;
+
+  test("有狀態就畫那一排，數字對得上（全部／新商品／可更新／已最新）", () => {
+    const html = visibleHtml(
+      adminMarketplacePage({
+        user: USER,
+        available: true,
+        entries: [fresh, stale],
+        listingStates,
+      }),
+    );
+    expect(html).toContain("進貨狀態");
+    expect(html).toContain("新商品");
+    expect(html).toContain("可更新");
+    expect(html).toContain("已最新");
+    // 兩筆各佔一種狀態，第三種是 0。
+    expect(html).toMatch(/已最新<span class="ml-1\.5 opacity-60">0</);
+  });
+
+  test("?state=new 只留新商品那一張卡（可更新的那張不畫＝也不用向它要明細）", () => {
+    const html = visibleHtml(
+      adminMarketplacePage({
+        user: USER,
+        available: true,
+        entries: [fresh, stale],
+        listingStates,
+        showState: "new",
+      }),
+    );
+    expect(html).toContain("全新商品");
+    expect(html).not.toContain("代理插槽");
+    // chip 自己會保留篩選條件（換分類不會把狀態清掉）。
+    expect(html).toContain("/marketplace?state=new&type=slot");
+  });
+
+  test("?state=update 只剩可更新的", () => {
+    const html = visibleHtml(
+      adminMarketplacePage({
+        user: USER,
+        available: true,
+        entries: [fresh, stale],
+        listingStates,
+        showState: "update",
+      }),
+    );
+    expect(html).toContain("代理插槽");
+    expect(html).not.toContain("全新商品");
+  });
+
+  test("沒有狀態就不畫那一排（貨架、舊呼叫端、測試都照舊）", () => {
+    const html = visibleHtml(
+      adminMarketplacePage({ user: USER, available: true, entries: [fresh, stale] }),
+    );
+    expect(html).not.toContain("進貨狀態");
+  });
+
+  test("篩到空的時候要說「沒有新商品」，不是「市集沒有資源」", () => {
+    const html = visibleHtml(
+      adminMarketplacePage({
+        user: USER,
+        available: true,
+        entries: [stale],
+        listingStates: { "official.slot.agent": "same" },
+        showState: "new",
+      }),
+    );
+    expect(html).toContain("沒有新商品");
+  });
+});
