@@ -3,7 +3,13 @@ import { newId } from "@aicubes/shared";
 import { activeAuditSink } from "./audit-sink";
 
 export interface AuditInput {
-  actorType: "system" | "user" | "api_key" | "agent" | "guest";
+  /**
+   * `downstream`＝**另一台機器人**拿著下線憑據來要求代執行（`/api/upline/run`）。
+   *
+   * 與 `api_key` 分開的理由跟 scope 分開一樣：`api_key` 是「人 → 我的 App」，
+   * `downstream` 是「部署 → 部署」。稽核要一眼看得出哪一筆是別台跑掉的。
+   */
+  actorType: "system" | "user" | "api_key" | "agent" | "guest" | "downstream";
   actorId?: string | null;
   workspaceId?: string | null;
   action: string;
@@ -53,6 +59,15 @@ const ALLOWED_DETAIL_KEYS = new Set([
   "freedBytes",
   "deletedCount",
   "retentionDays",
+  // 代執行（`/api/upline/run`）：誰要求、上線是哪一顆、它提供了哪幾顆插槽。
+  "proxied",
+  "upline",
+  "providedSlots",
+  "label",
+  "page",
+  "stream",
+  // 設定解鎖（`x-immutable`）：解的是哪一個欄位。
+  "key",
 ]);
 
 function sanitizeDetail(detail: Record<string, unknown>): Record<string, string | number | boolean> {

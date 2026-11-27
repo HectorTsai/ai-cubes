@@ -12,6 +12,10 @@ import {
   decideDownlineApplication,
   createSkill,
   decryptSecret,
+  findImmutableConflicts,
+  recordImmutableSettings,
+  unlockImmutableSetting,
+  listImmutableSettings,
   deleteAssistant,
   encryptSecret,
   getActiveJwtKey,
@@ -159,6 +163,7 @@ import {
   adminAssistantsPage,
   adminAuditPage,
   adminCubesPage,
+  adminMarketplaceDetailPage,
   adminMarketplacePage,
   adminOverviewPage,
   adminSettingsPage,
@@ -939,7 +944,8 @@ export function adminRoutes(deps: Deps) {
       doc,
       schemaError,
       presentSecrets: installation ? await _listSecretNames(deps.store, installation.id) : [],
-      locks: undefined,
+      // `x-immutable` 鎖住的欄位：畫成唯讀，並在表單上方列一張「已鎖定的設定」。
+      locks: installation ? await listImmutableSettings(deps.store, installation.id) : undefined,
       configErrors: extra.configErrors,
       canTest: extra.canTest,
       status: (await slotStatuses(deps.store)).find((item) => item.slot === slot) ?? null,
@@ -1457,6 +1463,46 @@ export function adminRoutes(deps: Deps) {
     return c.redirect(`/bindings/${UPLINE_SLOT}?tab=config&ok=${encodeURIComponent(text)}`);
   });
 
+  /**
+   * 解除 `x-immutable` 的鎖（管理員明確說「我知道舊資料會對不上」）。
+   *
+   * 為什麼要一個獨立的 POST：解鎖會改資料，設定表單已經是一個 `<form>`，巢狀表單
+   * 在 HTML 裡不合法；用 `formaction` 硬塞進去更糟（那個按鈕會變成表單的預設送出鈕，
+   * 在任何輸入框按 Enter 都會解鎖）。
+   *
+   * 解鎖**不清資料、不改 config**：只是拿掉那把鎖，下一次存檔才會寫新值並重新鎖。
+   */
+  router.post("/bindings/:slot/config/unlock", async (c) => {
+    const user = requireOwner(c);
+    const slot = c.req.param("slot");
+    const body = await c.req.parseBody();
+    const key = String(body.key ?? "").trim();
+    if (!(await slotDef(deps.store, slot))) {
+      throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先到「我的貨架」安裝插槽定義）`);
+    }
+    if (!key) throw Errors.badRequest("要指定要解鎖的欄位（key）");
+    const binding = await getBinding(deps.store, slot);
+    const installation = binding?.installation_id
+      ? await getInstallation(deps.store, binding.installation_id)
+      : null;
+    if (!installation) throw Errors.badRequest("這個插槽還沒綁定 Cube");
+    const removed = await unlockImmutableSetting(deps.store, installation.id, key);
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "binding.settings.unlock",
+      resource: slot,
+      result: removed ? "ok" : "error",
+      detail: { slot, key, installationId: installation.id },
+    });
+    const message = removed
+      ? `${key} 已解除鎖定：下一次存檔會寫入新值，並重新鎖成那個值`
+      : `${key} 本來就沒有鎖（可能已經被別人解掉了）`;
+    return c.redirect(
+      `/bindings/${slot}?tab=config&${removed ? "ok" : "error"}=${encodeURIComponent(message)}`,
+    );
+  });
+
   // 設定：AI 插槽是有名字的欄位，其餘插槽用 cube 自帶的 schema 畫表單。
   router.post("/bindings/:slot/settings", async (c) => {
     // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
@@ -1484,6 +1530,13 @@ export function adminRoutes(deps: Deps) {
     let secretValue: string | null = null;
     let configErrors: string[] = [];
     let formValues: Record<string, unknown> = installation.config;
+    /**
+     * 這顆 Cube 的設定 schema（只有走 schema 表單的插槽才有）。
+     *
+     * 拉到外層是為了 `x-immutable`：要從**同一份** schema 知道哪些欄位存過一次
+     * 就鎖住。AI 插槽是平台自己的表單，沒有這個東西。
+     */
+    let configDoc: ConfigSchemaDoc | null = null;
 
     if (slot === "ai") {
       const baseUrl = String(body.baseUrl ?? "").trim();
@@ -1529,6 +1582,7 @@ export function adminRoutes(deps: Deps) {
         );
       }
       const { doc } = schemaResult;
+      configDoc = doc;
       const parseResult = parseConfigValues(doc, {
         raw: body,
         existing: installation.config,
@@ -1556,10 +1610,52 @@ export function adminRoutes(deps: Deps) {
       );
     }
 
+    /**
+     * `x-immutable`：存過一次就鎖住的值（向量嵌入的模型與端點就是這種 ——
+     * 模型換了，維度就變，舊向量全部不可比，而**不會有任何錯誤**）。
+     *
+     * 比對在寫入之前、整份不寫：跟欄位驗證失敗走同一條路。寫了一半再回錯誤，
+     * 資料庫就從一個沒人確認過的狀態出發。
+     */
+    const immutableKeys = (configDoc?.fields ?? [])
+      .filter((field) => field.immutable)
+      .map((field) => field.key);
+    const conflicts = await findImmutableConflicts(
+      deps.store,
+      installation.id,
+      immutableKeys,
+      config,
+    );
+    if (conflicts.length > 0) {
+      return c.html(
+        await slotPageHtml(user, slot, {
+          tab: "config",
+          values: formValues,
+          configErrors: conflicts.map(
+            (item) =>
+              `${item.key} 已鎖定為「${String(item.value ?? "")}」（${new Date(
+                item.lockedAt,
+              ).toISOString().slice(0, 10)}）：這次輸入的是「${String(
+                item.nextValue ?? "",
+              )}」。這個值一改，用舊值產生的資料就對不上了 —— 真要換請先按「解除鎖定」。`,
+          ),
+          canTest: await canTest(slot),
+        }),
+        409,
+      );
+    }
+
     await deps.store.run(
       "UPDATE cube_installations SET config_json = ? WHERE id = ?",
       JSON.stringify(config),
       installation.id,
+    );
+    // 存進去之後才記鎖：第一次看到這個欄位時寫下這次的值（之後任何入口都拿它比）。
+    const newlyLocked = await recordImmutableSettings(
+      deps.store,
+      installation.id,
+      immutableKeys,
+      config,
     );
     // 改了上線網址＝換了一台上線：舊申請（連同那把金鑰對）已經沒有意義。
     // 只比 `baseUrl`，其他參數（逾時、要不要帶金鑰）改了不該讓申請作廢。
@@ -1622,9 +1718,11 @@ export function adminRoutes(deps: Deps) {
         );
       }
     }
-    return c.redirect(
-      `/bindings/${slot}?tab=config&ok=${encodeURIComponent("設定已儲存")}`,
-    );
+    const saved =
+      newlyLocked.length > 0
+        ? `設定已儲存；${newlyLocked.join("、")} 從此鎖住（${newlyLocked.length} 個欄位，存過一次就不能再改，要換得先解除鎖定）`
+        : "設定已儲存";
+    return c.redirect(`/bindings/${slot}?tab=config&ok=${encodeURIComponent(saved)}`);
   });
 
   // 測試設定：用表單上的值真的打一次請求（不儲存），結果直接畫回同一頁。
@@ -1965,6 +2063,72 @@ export function adminRoutes(deps: Deps) {
     );
   });
 
+  /**
+   * 單一商品的詳細頁（列表卡片的名稱點進來）。
+   *
+   * 只問**一筆**明細：走 `findMarketplaceEntry()`（有 `describeCube()` 就一個
+   * 請求）。從列表點進來時那一筆通常已經在暫存裡，所以這一頁幾乎不產生上線流量。
+   *
+   * 找不到時回 **404**（不是 200 配一句話）：這一頁的網址本身就是「這一筆」，
+   * 上線沒有它就真的沒有 —— 書籤、分享出去的連結要能誠實地說它不在了。
+   */
+  router.get("/marketplace/:id", async (c) => {
+    const user = requireOwner(c);
+    const id = c.req.param("id");
+    const upline = await loadUplineState(deps);
+    let loaded: LoadedMarketplace | null = null;
+    let entry: MarketplaceCubeEntry | null = null;
+    let error: string | null = null;
+    try {
+      loaded = await loadMarketplace(deps);
+      if (loaded) entry = await findMarketplaceEntry(loaded, id);
+    } catch (cause) {
+      error = `讀取上線的資料失敗：${(cause as Error).message}`;
+    } finally {
+      await loaded?.close?.();
+    }
+
+    // 已安裝狀態與列表頁共用同一套判定（`marketplaceActionKit()` 在 view 那一側）。
+    const [slots, cubeVersions, skills, assistants] = await Promise.all([
+      listSlots(deps.store),
+      listCubeVersions(deps.store),
+      listSkills(deps.store),
+      listAssistants(deps.store),
+    ]);
+    const installedSlotVersions = Object.fromEntries(
+      slots.map((slot) => [slot.resourceId, slot.version]),
+    );
+    const resourceStates = officialResourceStatesFrom(skills, assistants, entry ? [entry] : []);
+    const cubeStates = await cubeInstallStates(deps.store);
+    // 貨架上已經有這一筆嗎：下載過不等於裝過（下載只進資源庫／貨架），
+    // 兩件事分開講才不會讓人以為按過下載就已經生效。
+    let localVersion: string | null = null;
+    try {
+      localVersion = readShelfIndex(deps).find((item) => item.id === id)?.version ?? null;
+    } catch {
+      localVersion = null;
+    }
+
+    const html = adminMarketplaceDetailPage({
+      user,
+      available: Boolean(loaded),
+      upline,
+      entry,
+      missingId: id,
+      localVersion,
+      installedRefs: [
+        ...cubeVersions.map((version) => `${version.cubeId}@${version.version}`),
+        ...skills.map((skill) => `skill.${skill.slug}`),
+        ...assistants.map((assistant) => `assistant.${assistant.slug}`),
+      ],
+      installedSlotVersions,
+      resourceStates,
+      cubeStates,
+      error,
+    });
+    return c.html(html, entry ? 200 : 404);
+  });
+
   router.post("/marketplace/:id/download", async (c) => {
     const user = requireOwner(c);
     const loaded = await loadMarketplace(deps);
@@ -2257,9 +2421,15 @@ export function adminRoutes(deps: Deps) {
     const label = String(form.get("label") ?? "").trim();
     let created;
     try {
+      // 範圍留空＝只給拿貨（`DEFAULT_DOWNLINE_SCOPES`）；要讓對方能要求代執行，
+      // 這裡加上 `run:execute`（門的設定還會再收窄一次）。
+      const scopes = String(form.get("scopes") ?? "")
+        .split(",")
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0);
       created = await createDownline(
         deps.store,
-        { label, note: String(form.get("note") ?? "") },
+        { label, note: String(form.get("note") ?? ""), ...(scopes.length > 0 ? { scopes } : {}) },
         deps.config.apiKeyPepper,
       );
     } catch (error) {
@@ -2328,9 +2498,18 @@ export function adminRoutes(deps: Deps) {
       return c.redirect(`/downline?error=${encodeURIComponent("找不到這筆申請")}`);
     }
     // 封存用的公鑰是**申請時收到的**那一把：私鑰在對方身上，這台解不開。
+    //
+    // 核准的範圍在按「同意」那一刻決定（表單上那一格）：預設只有拿貨，要讓對方
+    // 能要求代執行就在那裡加上 `run:execute`。門的設定還會再收窄一次。
+    const body = await c.req.parseBody();
+    const scopes = String(body.scopes ?? "")
+      .split(",")
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
     let sealed = "";
     const decided = await decideDownlineApplication(deps.store, id, "approved", user.id, {
       pepper: deps.config.apiKeyPepper,
+      ...(scopes.length > 0 ? { scopes } : {}),
       seal: (plain) => {
         sealed = sealToPublicKey(row.public_key, plain);
         return sealed;

@@ -237,6 +237,35 @@ describe("下線的市集頁走三階段", () => {
       expect(seen).not.toContain("/api/marketplace/index.json");
       // 落地：B 的貨架多一筆（下載完就上架，這是「進貨三條路都落在貨架」的規則）。
       expect(readShelfIndex(b.deps).some((item) => item.id === "official.brand.new")).toBe(true);
+
+      // ── 詳細頁：點名稱進去看那一筆（不是第二個 /marketplace） ────────
+      //
+      // 三階段裡「明細」本來就備好了，詳細頁只是把它畫完整：一筆一個請求，
+      // 不會因為「要看完整說明」就把整份目錄拉下來。
+      seen.length = 0;
+      const detail = await b.app.request("/marketplace/official.brand.new", {
+        headers: { cookie },
+      });
+      expect(detail.status).toBe(200);
+      const detailHtml = visibleHtml(await detail.text());
+      expect(detailHtml).toContain("全新技能");
+      expect(detailHtml).toContain("只有上線才有的說明");
+      expect(detailHtml).toContain("official.brand.new");
+      expect(seen.filter((path) => path.startsWith("/api/marketplace/detail/"))).toEqual([
+        "/api/marketplace/detail/official.brand.new.json",
+      ]);
+      expect(seen).not.toContain("/api/marketplace/index.json");
+      // 上一段按過下載：貨在貨架上（不等於裝起來），詳細頁要把這兩件事分開講。
+      expect(detailHtml).toContain("貨架上有 v2.0.0");
+      expect(detailHtml).toContain("未安裝");
+
+      // 上線沒有這一筆：404 而不是 200 配一句話（書籤要能誠實地說它不在了）。
+      seen.length = 0;
+      const missing = await b.app.request("/marketplace/official.brand.missing", {
+        headers: { cookie },
+      });
+      expect(missing.status).toBe(404);
+      expect(visibleHtml(await missing.text())).toContain("下架");
     } finally {
       server.stop(true);
     }

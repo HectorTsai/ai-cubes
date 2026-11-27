@@ -433,6 +433,13 @@ export interface DecideApplicationOptions {
   /** HMAC pepper：憑據只存 HMAC（跟 `createDownline` 同一套）。 */
   pepper: Buffer;
   /**
+   * 核准時給的範圍。留空＝`DEFAULT_DOWNLINE_SCOPES`（只有拿貨）。
+   *
+   * 為什麼在「同意」那一刻才決定：申請人只能說「我想進來」，不能自己決定拿多少；
+   * 範圍是上線的資源與風險，該由按同意的人選。
+   */
+  scopes?: string[];
+  /**
    * 把明文憑據封存成「只有對方解得開」的字串（用對方的 RSA 公鑰加密）。
    *
    * 傳進來而不是在這裡做：金鑰操作在 `crypto.ts`，而這個模組只管名冊與申請。
@@ -477,7 +484,10 @@ export async function decideDownlineApplication(
         row.note,
         `${DOWNLINE_TOKEN_PREFIX}${downlineId}`,
         hmacApiKey(plain, options.pepper),
-        DEFAULT_DOWNLINE_SCOPES.join(","),
+        (options.scopes && options.scopes.length > 0
+          ? options.scopes
+          : DEFAULT_DOWNLINE_SCOPES
+        ).join(","),
         now,
       );
       await tx.run(

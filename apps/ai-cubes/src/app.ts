@@ -12,6 +12,7 @@ import { consoleRoutes } from "./routes/console";
 import { internalApiRoutes } from "./routes/internal-api";
 import { marketplaceEndpointRoutes } from "./routes/marketplace-endpoint";
 import { uplineApplicationRoutes } from "./routes/upline-application";
+import { uplineExecutionRoutes } from "./routes/upline-execution";
 import { publicApiRoutes } from "./routes/public-api";
 import { setupRoutes } from "./routes/setup";
 import { errorPage, websiteRoutes } from "./routes/website";
@@ -168,6 +169,9 @@ export function createApp(deps: Deps) {
   app.route("/", marketplaceEndpointRoutes(deps));
   // 上線推申請結論進來的收件端點（只在上線 Cube 支援申請時存在，見檔頭）。
   app.route("/", uplineApplicationRoutes(deps));
+  // 下線要求**代執行**（`POST /api/upline/run`）：拿的也是下線憑據，但要求
+  // `run:execute`（跟拿貨分開，見 `routes/upline-execution.ts`）。
+  app.route("/", uplineExecutionRoutes(deps));
   app.route("/", publicApiRoutes(deps));
 
   app.notFound((c) => {

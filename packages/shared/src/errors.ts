@@ -139,6 +139,15 @@ export const Errors = {
       502,
       `下線插槽綁的 ${ref} 沒有提供「檢查下線憑據」（authorize），不能當門；請到「下線插槽」改綁一顆下線 Cube`,
     ),
+  /**
+   * 上線不提供代執行（`upline.execution`）。
+   *
+   * 這台沒有 `ai`／`agent`，整場執行要交給上線跑；而上線綁的那顆 Cube 沒有
+   * `relayRun()`，或那台上線根本沒有 `/api/upline/run`。訊息要講清楚「短缺的是
+   * 哪一邊」——是本機沒綁，還是上線那一版太舊。
+   */
+  uplineNoExecution: (message = "這台上線沒有提供代執行（upline.execution）") =>
+    new AppError("upline.no_execution", 502, message),
   /** 下線的 Cube 回應的形狀不符契約（不是授權結果）。 */
   downstreamBadResponse: (message = "下線插槽的回應格式不對") =>
     new AppError("downstream.bad_response", 502, message),

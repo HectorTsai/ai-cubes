@@ -18,7 +18,7 @@
  */
 
 import type { PageModel, SessionUser } from "@aicubes/shared";
-import { MAX_AUTO_DOWNLINES, publicKeyFingerprint } from "@aicubes/kernel";
+import { DEFAULT_DOWNLINE_SCOPES, MAX_AUTO_DOWNLINES, publicKeyFingerprint } from "@aicubes/kernel";
 import type {
   DownlineApplicationState,
   DownlineApplicationView,
@@ -197,6 +197,8 @@ export function downlinePage(input: {
           actionable
             ? `<div class="flex flex-wrap gap-1">
                  <form method="post" action="/downline/applications/${encodeURIComponent(row.id)}/approve" class="inline">
+                   <input class="input input-bordered w-36 font-mono text-[10px]" name="scopes"
+                     value="${esc(DEFAULT_DOWNLINE_SCOPES.join(","))}" title="核准的範圍（逗號分隔）：marketplace:read＝拿貨、run:execute＝代執行" aria-label="核准的範圍" />
                    <button class="btn btn-primary btn-xs" type="submit">同意</button>
                  </form>
                  <form method="post" action="/downline/applications/${encodeURIComponent(row.id)}/reject" class="inline"
@@ -394,6 +396,15 @@ export function downlinePage(input: {
             <label class="form-control">
               <span class="label-text">備註（選填）</span>
               <input class="input input-bordered input-sm" name="note" maxlength="200" placeholder="例如：只給它 skill 與 assistant" />
+            </label>
+            <label class="form-control md:col-span-2">
+              <span class="label-text">範圍（逗號分隔，留空＝只給拿貨）</span>
+              <input class="input input-bordered input-sm font-mono text-xs" name="scopes" maxlength="200"
+                placeholder="marketplace:read" />
+              <span class="mt-1 text-[11px] text-base-content/50">
+                <span class="font-mono">marketplace:read</span>＝拿貨；<span class="font-mono">run:execute</span>＝請這台**代執行**（本機沒有 ai／agent 時把整場 run 交給它跑，會用掉這台的模型額度）。
+                門的設定還會再收窄一次，兩邊都有才給。
+              </span>
             </label>
           </div>
           <div class="flex items-center justify-end">

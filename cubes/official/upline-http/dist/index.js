@@ -66,6 +66,24 @@
  * **不做**任何簽章驗證 —— 驗證是上線那一端的事；平台這邊照樣走 `installCubeFromZip`
  * 的 manifest 驗證與資源 schema。
  *
+ * ## 同一份清單不重傳（ETag／`If-None-Match`）
+ *
+ * 上線的 `list.json` 帶 ETag（內容雜湊）。這顆 Cube 把「上次那份清單＋它的 ETag」
+ * 記在 `data/cache/upline-http/`，下一次比對：
+ *
+ * ```
+ * GET <baseUrl>/api/marketplace/list.json
+ *   If-None-Match: "a1b2…"
+ *   → 304 Not Modified（沒有 body）→ 用記住的那份
+ * ```
+ *
+ * 這樣「有沒有新貨」可以常常問：沒變就是一個來回、一個位元組的內容都不傳；
+ * 變了就是一次正常的 200，順手把新的 ETag 記下來。**記在檔案而不是記憶體**：
+ * 平台每天重開、每次開頁面都問一次，只記在記憶體裡等於每次重開都要重傳一份。
+ * 暫存壞掉或目錄不能寫都只是「這次沒有 304」，不影響正確性（伺服器會回 200）。
+ *
+ * 舊上線沒有 ETag 也照樣能用：沒有 `etag` 標頭就不送 `If-None-Match`。
+ *
  * ## 為什麼要擋路徑
  *
  * `index.json`／`list.json`／`detail` 都是**上線給的資料**，不是本地設定：
@@ -74,8 +92,11 @@
  * 的字串）。
  */
 
-const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-/** 與平台一致：128×128 的 PNG 約 10–20KB，64KB 已經很寬。 */
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];/** 與平台一致：128×128 的 PNG 約 10–20KB，64KB 已經很寬。 */
 const MAX_ICON_BYTES = 64 * 1024;
 /** 一次抓幾個明細。與 manifest 宣告的 `maxConcurrency` 一致。 */
 const MAX_DETAIL_CONCURRENCY = 4;
@@ -131,8 +152,8 @@ export default {
       return `${base}/${raw}`;
     }
 
-    /** 一次請求。`notFoundOk` 時 404 回 `null` —— 那是「這台沒有這條路」，不是錯誤。 */
-    async function request(url, accept, init = {}, notFoundOk = false) {
+    /** 一次請求。`notFoundOk` 時 404 回 `null`；`allow304` 時 304 原樣回傳（條件式抓取用）。 */
+    async function request(url, accept, init = {}, options = {}) {
       const headers = { accept, ...(init.headers ?? {}) };
       if (sendToken) headers.authorization = `Bearer ${token}`;
       let res;
@@ -141,7 +162,8 @@ export default {
       } catch (error) {
         throw new Error(`連不上上線 ${root}（${error.message}）`);
       }
-      if (notFoundOk && res.status === 404) return null;
+      if (options.notFoundOk && res.status === 404) return null;
+      if (options.allow304 && res.status === 304) return res;
       if (!res.ok) {
         const hint =
           res.status === 401 || res.status === 403
@@ -191,6 +213,11 @@ export default {
             // 申請的對方要拿它驗上線推過來的結論（JWT）。公開資料。
             signingKey: typeof doc.signingKey?.pem === "string" ? doc.signingKey : null,
             upline: doc.upline ?? null,
+            // 代執行（`upline.execution`）：上線自己跑得動才會廣告這一塊。
+            execution:
+              doc.upline && typeof doc.upline.execution?.run === "string"
+                ? { run: doc.upline.execution.run, scope: doc.upline.execution.scope ?? null }
+                : null,
           };
         } catch {
           return null;
@@ -211,17 +238,74 @@ export default {
     // ── 第一階段：清單（v1.2） ────────────────────────────────────────────
 
     /**
+     * 上一次拿到的清單與它的 ETag（`data/cache/upline-http/<root 雜湊>.json`）。
+     *
+     * 檔名用**根網址的雜湊**：同一個安裝換了上線（改 `baseUrl`）就是另一個來源，
+     * 舊的 ETag 不能拿來比對（比對了也只會拿到 200，但那份暫存的內容是別台的貨）。
+     * 暫存只是加速，讀寫失敗一律當成「沒有暫存」。
+     */
+    const cacheFile = ctx.paths?.dataDir
+      ? join(
+          ctx.paths.dataDir,
+          "cache",
+          "upline-http",
+          `${createHash("sha256").update(root).digest("hex").slice(0, 16)}.json`,
+        )
+      : null;
+
+    /** `{ etag, items }`；沒有、壞掉、或目錄不能寫都回 `null`。 */
+    function readListingCache() {
+      if (!cacheFile) return null;
+      try {
+        const parsed = JSON.parse(readFileSync(cacheFile, "utf8"));
+        if (!parsed || typeof parsed.etag !== "string" || !Array.isArray(parsed.items)) return null;
+        const items = parsed.items.filter(
+          (item) => item && typeof item.id === "string" && typeof item.version === "string",
+        );
+        if (items.length !== parsed.items.length) return null;
+        return { etag: parsed.etag, items };
+      } catch {
+        return null;
+      }
+    }
+
+    function writeListingCache(etag, items) {
+      if (!cacheFile) return;
+      try {
+        mkdirSync(dirname(cacheFile), { recursive: true });
+        // 先寫 `.tmp` 再 rename：中途斷電不會留下半份 JSON 被下次讀成「壞檔」。
+        writeFileSync(`${cacheFile}.tmp`, JSON.stringify({ etag, items }));
+        renameSync(`${cacheFile}.tmp`, cacheFile);
+      } catch (error) {
+        ctx.log(`清單暫存寫入失敗（${error.message}）；下次還是會重傳一份`);
+      }
+    }
+
+    /**
      * `list.json`：全商品，只有 `{ id, version }`。
      *
-     * 舊上線沒有這條路（404）→ 回 `null`，呼叫端改走 `index.json`。
+     * 帶上上次的 ETag：沒變就是 304（沒有 body），直接用記住的那一份。舊上線沒有
+     * 這條路（404）→ 回 `null`，呼叫端改走 `index.json`。
      * 失敗不要黏住（`promise.catch`）：上線重開機後不該永遠是壞的。
      */
     let listingPromise = null;
     function readListing() {
       listingPromise ??= (async () => {
         const base = await marketBase();
-        const res = await request(`${base}/list.json`, "application/json", {}, true);
+        const cached = readListingCache();
+        const res = await request(
+          `${base}/list.json`,
+          "application/json",
+          cached ? { headers: { "if-none-match": cached.etag } } : {},
+          { notFoundOk: true, allow304: true },
+        );
         if (!res) return null;
+        if (res.status === 304) {
+          // 我們送得出 `If-None-Match` 就代表有那份內容；真的沒有（暫存剛被刪）
+          // 就是一個不該發生的狀態，別讓它安靜地變成「上線沒有貨」。
+          if (!cached) throw new Error("上線回 304，但本機沒有可以比對的清單（暫存被刪？）");
+          return cached.items;
+        }
         const parsed = await readJson(res, "list.json");
         if (!Array.isArray(parsed)) {
           throw new Error("上線的 list.json 必須是陣列（[{ id, version }]）");
@@ -238,6 +322,10 @@ export default {
         if (items.length !== parsed.length) {
           ctx.log(`上線清單有 ${parsed.length - items.length} 筆缺 id 或 version，已略過`);
         }
+        // 上線沒給 ETag（舊版、或中間的快取把它拿掉）就不記：沒有 ETag 的暫存
+        // 只會讓下一次白白多送一份 `If-None-Match`。
+        const etag = res.headers.get("etag");
+        if (etag) writeListingCache(etag, items);
         return items;
       })();
       listingPromise.catch(() => {
@@ -256,7 +344,7 @@ export default {
           resolveRelative(base, "index.json", "清單路徑"),
           "application/json",
           {},
-          true,
+          { notFoundOk: true },
         );
         if (!res) return [];
         const parsed = await readJson(res, "index.json");
@@ -296,7 +384,7 @@ export default {
         `${base}/detail/${encodeURIComponent(key)}.json`,
         "application/json",
         {},
-        true,
+        { notFoundOk: true },
       );
       if (res) {
         const parsed = await readJson(res, `detail/${key}.json`);
@@ -430,6 +518,62 @@ export default {
       },
 
       /**
+       * **代執行**（`upline.execution` v1.0）：把一次 run 交給上線跑。
+       *
+       * 平台在本機沒有 `ai`／`agent`（解析到上線）時走這條；回傳的是上線那一份
+       * 原始 `Response`（SSE 或 JSON），平台只加上自己的記帳與稽核。
+       *
+       * 兩個地方跟其他請求不一樣：
+       *
+       * - **串流不設逾時**：`AbortSignal.timeout()` 會在長時間生成中途把連線切斷，
+       *   那正是「代執行跑到一半被自己人殺掉」。要停由平台那一側中止（取消串流）。
+       * - **非 2xx 直接丟帶訊息的錯**：上線的錯誤碼（`platform.not_ready`、
+       *   `policy.denied`、`downstream.denied`……）比「HTTP 500」有用得多。
+       */
+      async relayRun(request, options = {}) {
+        const found = await discover();
+        const execution = found?.execution ?? null;
+        if (!execution) {
+          throw new Error(
+            `這台上線（${root}）沒有代執行（upline.execution）：它可能不是 Ai-Cubes 節點、版本太舊（1.3 以前），或它自己的 ai／agent 沒綁好`,
+          );
+        }
+        const streaming = !(options && options.stream === false);
+        const headers = {
+          accept: "text/event-stream, application/json",
+          "content-type": "application/json",
+        };
+        if (sendToken) headers.authorization = `Bearer ${token}`;
+        let res;
+        try {
+          res = await http(`${root}${execution.run}`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ request }),
+            // 串流交給平台中止（見上面）；非串流仍然套用設定的逾時。
+            ...(streaming ? {} : { signal: AbortSignal.timeout(timeoutMs) }),
+          });
+        } catch (error) {
+          throw new Error(`連不上上線 ${root} 的代執行端點（${error.message}）`);
+        }
+        if (!res.ok) {
+          let message = `上線的代執行端點回 HTTP ${res.status}`;
+          let code = "";
+          try {
+            const body = await res.json();
+            if (body?.error?.message) message = String(body.error.message);
+            if (body?.error?.code) code = String(body.error.code);
+          } catch {
+            // 不是 JSON（或串流已經開始）就用上面的預設句子。
+          }
+          const error = new Error(message);
+          error.code = code || "upline.run_failed";
+          throw error;
+        }
+        return res;
+      },
+
+      /**
        * 這台上線開放了什麼（給平台的「申請」面板用，不必先按申請）。
        *
        * 問不到（純靜態目錄）就回 `{ apply: false }`：那不是錯誤，是「這台上線
@@ -444,8 +588,11 @@ export default {
           status: Boolean(found && found.statusUrl),
           upline: found?.upline ?? null,
           signingKey: found?.signingKey ?? null,
+          // 代執行有沒有（平台可以拿它提前在畫面上說「這台上線不能代跑」）。
+          execution: found?.execution ?? null,
         };
       },
+
 
       /**
        * 送出申請（規格 §4〈申請制〉）。

@@ -25,7 +25,7 @@ import { listFacts } from "./page-facts";
 import { auditFilterBar } from "./audit-bar";
 import { extensionRack, robotSVG, slotState } from "./robot";
 import { bindingViewTabs } from "./skeleton";
-import { OPTION_PICKER_BOOT, configFormFields } from "./cube-settings";
+import { OPTION_PICKER_BOOT, configFormFields, immutableLocksCard } from "./cube-settings";
 import type { ConfigSchemaDoc } from "@aicubes/cube-loader";
 import type { ProbeDetail, ProbeFollowUp } from "../services/cube-settings";
 import type {
@@ -281,6 +281,233 @@ function marketplaceIconUrl(entry: MarketplaceCubeEntry): string {
  * 篩選與分頁都走網址（`?type=db-cube&page=2`），不靠前端的 JS 狀態：換頁、
  * 上一頁、分享連結都直接可用，也不需要在 Alpine 裡再維護一份清單。
  */
+/** 市集卡片與詳細頁共用的判定：同一個條目在兩個地方不可以講不一樣的話。 */
+interface MarketplaceActionInput {
+  /** 舊呼叫端傳來的「已安裝識別碼」（`id@version`／`skill.slug`）。 */
+  installedRefs?: string[];
+  installedSlotVersions?: Record<string, string>;
+  resourceStates?: OfficialResourceStates;
+  cubeStates?: Record<string, InstalledCubeState>;
+}
+
+/**
+ * 「這一筆現在該按什麼」：下載／更新／降級／已安裝，加上「其他版本」清單。
+ *
+ * 抽出來的理由很實際：列表頁的卡片與單一商品的詳細頁都要講同一件事（有沒有裝、
+ * 裝的是哪一版、按下去會發生什麼）。兩邊各寫一份三元式，第一次改版就會出現
+ * 「卡片說可更新、詳細頁說已最新」——那比少一個按鈕糟得多。
+ *
+ * `dense` 只影響按鈕大小：列表頁的卡片用 `btn-xs`，詳細頁有空間用 `btn-sm`。
+ */
+function marketplaceActionKit(input: MarketplaceActionInput) {
+  const kindOf = (entry: MarketplaceCubeEntry): string => entry.kind ?? "cube";
+
+  /** 下載表單；指定版本／降級確認都由這裡帶（不帶 `version` 就是目前版本）。 */
+  const downloadForm = (
+    entry: MarketplaceCubeEntry,
+    options: {
+      label?: string;
+      version?: string;
+      /** 降級：帶 `confirm` 並在送出前跳一次確認。 */
+      downgrade?: boolean;
+      confirm?: string;
+      /** `false`＝詳細頁的大按鈕（`btn-sm`）；預設是卡片裡的 `btn-xs`。 */
+      dense?: boolean;
+    } = {},
+  ): string => {
+    const label = options.label ?? "下載並安裝";
+    const version = options.version ?? entry.version;
+    const size = options.dense === false ? "btn-sm" : "btn-xs";
+    return `<form method="post" action="/marketplace/${encodeURIComponent(entry.id)}/download" class="inline"${
+      options.confirm ? ` onsubmit="return confirm('${esc(options.confirm)}')"` : ""
+    }>
+                 <input type="hidden" name="version" value="${esc(version)}" />
+                 ${options.downgrade ? `<input type="hidden" name="confirm" value="1" />` : ""}
+                 <button class="btn btn-primary ${size}" type="submit">${label}</button>
+               </form>`;
+  };
+
+  /** 這個條目目前裝的是哪一版（Cube 以平台綁定優先；沒綁就取最高已安裝版）。 */
+  const installedVersionOfEntry = (entry: MarketplaceCubeEntry): string | null => {
+    const kind = kindOf(entry);
+    if (kind === "slot") return input.installedSlotVersions?.[entry.id] ?? null;
+    if (kind === "skill" || kind === "assistant") {
+      return input.resourceStates?.installed[entry.id]?.version ?? null;
+    }
+    const cube = input.cubeStates?.[entry.id];
+    return cube ? (cube.boundVersion ?? cube.versions[0] ?? null) : null;
+  };
+
+  /**
+   * 「其他版本」清單：市集保留舊版是為了出事時能裝回去，不是回滾功能。
+   * 選比目前舊的版本會變成降級，要再確認一次。
+   */
+  const versionPicker = (
+    entry: MarketplaceCubeEntry,
+    options: { dense?: boolean } = {},
+  ): string => {
+    const list = entryVersions(entry);
+    if (list.length <= 1) return "";
+    const installed = installedVersionOfEntry(entry);
+    const rows = list
+      .map((item) => {
+        const cmp = installed ? compareVersions(item.version, installed) : null;
+        const downgrade = cmp !== null && cmp < 0;
+        const current = installed === item.version;
+        return `<div class="flex items-center justify-between gap-2 border-t border-base-200 py-1 first:border-t-0">
+          <span class="font-mono text-[11px]">v${esc(item.version)}${current ? "（目前）" : ""}</span>
+          ${
+            current
+              ? ""
+              : downloadForm(entry, {
+                  label: downgrade ? "降級安裝" : "安裝此版本",
+                  version: item.version,
+                  downgrade,
+                  dense: options.dense,
+                  confirm: downgrade
+                    ? `v${item.version} 比目前安裝的版本舊，確定要降級嗎？`
+                    : undefined,
+                })
+          }
+        </div>`;
+      })
+      .join("");
+    return `<details class="mt-1 w-full text-[11px] text-base-content/60">
+      <summary class="cursor-pointer select-none">其他版本（${list.length}）</summary>
+      <div class="mt-1">${rows}</div>
+    </details>`;
+  };
+
+  /** 未綁定的安裝（工作區）提醒：管理員按更新不會代為更新別人的工作區。 */
+  const workspaceNote = (state: InstalledCubeState): string =>
+    state.workspaceInstalls > 0
+      ? `<span class="text-[10px] text-base-content/40">另有 ${state.workspaceInstalls} 個未綁定的安裝</span>`
+      : "";
+
+  const actionFor = (
+    entry: MarketplaceCubeEntry,
+    options: { dense?: boolean } = {},
+  ): string => {
+    const kind = kindOf(entry);
+    const picker = versionPicker(entry, options);
+    /** 同一個條目、同一個大小；只剩「標籤與確認」不同。 */
+    const install = (
+      extra: { label?: string; downgrade?: boolean; confirm?: string } = {},
+    ): string => downloadForm(entry, { dense: options.dense, ...extra });
+
+    if (kind === "cube") {
+      const states = input.cubeStates;
+      const state = states?.[entry.id];
+      if (!state || state.versions.length === 0) {
+        /*
+         * 有帶 `cubeStates` 卻沒有這一筆＝**只是資源庫裡有版本，從來沒下載過**。
+         * 平台的資源庫（`cube_versions`）在建置時就有官方 Cube 的檔案，那不等於
+         * 安裝過；舊版之前落到下面的 `installedRefs` 判定，於是 MariaDB 明明沒裝也
+         * 顯示綠色「已安裝」（實測截圖）。沒裝就老實給「下載並安裝」。
+         */
+        if (states) {
+          return `<div class="flex flex-wrap items-center justify-end gap-2">${install()}</div>${picker}`;
+        }
+        // 舊呼叫端沒帶 cubeStates：退回「這個版本在不在已安裝清單」的舊判定。
+        return input.installedRefs?.includes(`${entry.id}@${entry.version}`)
+          ? `<div class="flex flex-wrap items-center justify-end gap-2">${badge("已安裝", "success")}</div>`
+          : `<div class="flex flex-wrap items-center justify-end gap-2">${install()}</div>${picker}`;
+      }
+      if (state.boundVersion) {
+        const bound = state.boundVersion;
+        const cmp = compareVersions(entry.version, bound);
+        const versionBadge = badge(`綁定中 v${esc(bound)}`, "success");
+        if (cmp === 0) {
+          return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${workspaceNote(
+            state,
+          )}</div>${picker}`;
+        }
+        if (cmp !== null && cmp < 0) {
+          return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${badge(
+            "市集較舊",
+            "neutral",
+          )}${workspaceNote(state)}</div>${picker}`;
+        }
+        return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${install({
+          label: "更新",
+        })}${workspaceNote(state)}</div>${picker}`;
+      }
+      // 已下載、但平台還沒綁定：分清楚「已下載」與「綁定中」。
+      const newest = state.versions[0];
+      const hasLatest = state.versions.includes(entry.version);
+      const newestCmp = compareVersions(entry.version, newest);
+      const older = newestCmp !== null && newestCmp < 0;
+      const action = hasLatest ? "" : older ? badge("市集較舊", "neutral") : install({ label: "更新" });
+      return `<div class="flex flex-wrap items-center justify-end gap-2">${badge(
+        `已下載 v${esc(newest)}（未綁定）`,
+        "neutral",
+      )}${action}<a class="link text-primary text-[11px]" href="/overview">去綁定</a></div>${picker}`;
+    }
+
+    if (kind === "slot") {
+      const slotVersion = input.installedSlotVersions?.[entry.id];
+      if (slotVersion === undefined) {
+        return `<div class="flex flex-wrap items-center justify-end gap-2">${install()}</div>${picker}`;
+      }
+      const cmp = compareVersions(entry.version, slotVersion);
+      const versionBadge = badge(`已安裝 v${esc(slotVersion)}`, "neutral");
+      if (cmp === 0) {
+        return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}</div>${picker}`;
+      }
+      if (cmp !== null && cmp < 0) {
+        return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${badge(
+          "市集較舊",
+          "neutral",
+        )}</div>${picker}`;
+      }
+      return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${install({
+        label: "更新",
+      })}</div>${picker}`;
+    }
+
+    // Skill / Assistant
+    const state = input.resourceStates?.installed[entry.id];
+    if (!state) {
+      // 舊呼叫端沒帶版本狀態，或這筆是「有裝但沒有來源標記」的舊資料。
+      return input.installedRefs?.includes(entry.id)
+        ? `<div class="flex flex-wrap items-center justify-end gap-2">${badge("已安裝", "success")}</div>`
+        : `<div class="flex flex-wrap items-center justify-end gap-2">${install()}</div>`;
+    }
+    const versionBadge = state.version
+      ? badge(`已安裝 v${esc(state.version)}`, "neutral")
+      : badge("已安裝（版本未記錄）", "neutral");
+    if (state.modified) {
+      // 分叉：市集不再提供更新，只能回資源自己的頁面還原。
+      const href = kind === "skill" ? `/skills/${esc(state.id)}` : `/assistants/${esc(state.id)}`;
+      return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${badge(
+        state.version ? `本機分支（分叉自 v${esc(state.version)}）` : "本機分支",
+        "warning",
+      )}<a class="link text-primary text-[11px]" href="${href}">管理</a></div>`;
+    }
+    const updateState = resourceUpdateState(state.version, entry.version);
+    if (updateState === "latest") {
+      // 已經最新：不給 update，但版本清單仍然要在（出事時可以自己裝回舊版）。
+      return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}</div>${picker}`;
+    }
+    if (updateState === "downgrade") {
+      return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${badge(
+        "市集較舊",
+        "neutral",
+      )}</div>${picker}`;
+    }
+    // 版本未記錄＝不知道有沒有被改過：照樣要確認一次（那是舊資料的特例）。
+    const label = state.version === null ? "更新（需確認）" : "更新";
+    const needsConfirm = state.version === null;
+    return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${install({
+      label,
+      downgrade: needsConfirm,
+      confirm: needsConfirm ? "這筆資源的來源版本未記錄，更新會覆蓋目前的內容。要繼續嗎？" : undefined,
+    })}</div>`;
+  };
+
+  return { kindOf, downloadForm, installedVersionOfEntry, versionPicker, actionFor };
+}
+
 export function adminMarketplacePage(input: {
   user: SessionUser;
   /** 有沒有抓到上線的市集清單（沒有＝沒綁上線插槽、或上線現在連不上）。 */
@@ -414,202 +641,8 @@ export function adminMarketplacePage(input: {
   const page = Math.min(Math.max(1, input.page ?? 1), Math.max(1, pageCount));
   const visible = filtered.slice((page - 1) * MARKETPLACE_PER_PAGE, page * MARKETPLACE_PER_PAGE);
 
-  const kindOf = (entry: MarketplaceCubeEntry): string => entry.kind ?? "cube";
-
-  /** 下載表單；指定版本／降級確認都由這裡帶（不帶 `version` 就是目前版本）。 */
-  const downloadForm = (
-    entry: MarketplaceCubeEntry,
-    options: {
-      label?: string;
-      version?: string;
-      /** 降級：帶 `confirm` 並在送出前跳一次確認。 */
-      downgrade?: boolean;
-      confirm?: string;
-    } = {},
-  ): string => {
-    const label = options.label ?? "下載並安裝";
-    const version = options.version ?? entry.version;
-    return `<form method="post" action="/marketplace/${encodeURIComponent(entry.id)}/download" class="inline"${
-      options.confirm ? ` onsubmit="return confirm('${esc(options.confirm)}')"` : ""
-    }>
-                 <input type="hidden" name="version" value="${esc(version)}" />
-                 ${options.downgrade ? `<input type="hidden" name="confirm" value="1" />` : ""}
-                 <button class="btn btn-primary btn-xs" type="submit">${label}</button>
-               </form>`;
-  };
-
-  /** 這個條目目前裝的是哪一版（Cube 以平台綁定優先；沒綁就取最高已安裝版）。 */
-  const installedVersionOfEntry = (entry: MarketplaceCubeEntry): string | null => {
-    const kind = kindOf(entry);
-    if (kind === "slot") return input.installedSlotVersions?.[entry.id] ?? null;
-    if (kind === "skill" || kind === "assistant") {
-      return input.resourceStates?.installed[entry.id]?.version ?? null;
-    }
-    const cube = input.cubeStates?.[entry.id];
-    return cube ? (cube.boundVersion ?? cube.versions[0] ?? null) : null;
-  };
-
-  /**
-   * 「其他版本」清單：市集保留舊版是為了出事時能裝回去，不是回滾功能。
-   * 選比目前舊的版本會變成降級，要再確認一次。
-   */
-  const versionPicker = (entry: MarketplaceCubeEntry): string => {
-    const list = entryVersions(entry);
-    if (list.length <= 1) return "";
-    const installed = installedVersionOfEntry(entry);
-    const rows = list
-      .map((item) => {
-        const cmp = installed ? compareVersions(item.version, installed) : null;
-        const downgrade = cmp !== null && cmp < 0;
-        const current = installed === item.version;
-        return `<div class="flex items-center justify-between gap-2 border-t border-base-200 py-1 first:border-t-0">
-          <span class="font-mono text-[11px]">v${esc(item.version)}${current ? "（目前）" : ""}</span>
-          ${
-            current
-              ? ""
-              : downloadForm(entry, {
-                  label: downgrade ? "降級安裝" : "安裝此版本",
-                  version: item.version,
-                  downgrade,
-                  confirm: downgrade
-                    ? `v${item.version} 比目前安裝的版本舊，確定要降級嗎？`
-                    : undefined,
-                })
-          }
-        </div>`;
-      })
-      .join("");
-    return `<details class="mt-1 w-full text-[11px] text-base-content/60">
-      <summary class="cursor-pointer select-none">其他版本（${list.length}）</summary>
-      <div class="mt-1">${rows}</div>
-    </details>`;
-  };
-
-  /** 工作區安裝的提醒：管理員按更新不會代為更新別人的工作區。 */
-  const workspaceNote = (state: InstalledCubeState): string =>
-    state.workspaceInstalls > 0
-      ? `<span class="text-[10px] text-base-content/40">另有 ${state.workspaceInstalls} 個未綁定的安裝</span>`
-      : "";
-
-  const actionFor = (entry: MarketplaceCubeEntry): string => {
-    const kind = kindOf(entry);
-    const picker = versionPicker(entry);
-
-    if (kind === "cube") {
-      const states = input.cubeStates;
-      const state = states?.[entry.id];
-      if (!state || state.versions.length === 0) {
-        /*
-         * 有帶 `cubeStates` 卻沒有這一筆＝**只是資源庫裡有版本，從來沒下載過**。
-         * 平台的資源庫（`cube_versions`）在建置時就有官方 Cube 的檔案，那不等於
-         * 安裝過；舊版之前落到下面的 `installedRefs` 判定，於是 MariaDB 明明沒裝也
-         * 顯示綠色「已安裝」（實測截圖）。沒裝就老實給「下載並安裝」。
-         */
-        if (states) {
-          return `<div class="flex flex-wrap items-center justify-end gap-2">${downloadForm(entry)}</div>${picker}`;
-        }
-        // 舊呼叫端沒帶 cubeStates：退回「這個版本在不在已安裝清單」的舊判定。
-        return installedRefs?.includes(`${entry.id}@${entry.version}`)
-          ? `<div class="flex flex-wrap items-center justify-end gap-2">${badge("已安裝", "success")}</div>`
-          : `<div class="flex flex-wrap items-center justify-end gap-2">${downloadForm(entry)}</div>${picker}`;
-      }
-      if (state.boundVersion) {
-        const bound = state.boundVersion;
-        const cmp = compareVersions(entry.version, bound);
-        const versionBadge = badge(`綁定中 v${esc(bound)}`, "success");
-        if (cmp === 0) {
-          return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${workspaceNote(
-            state,
-          )}</div>${picker}`;
-        }
-        if (cmp !== null && cmp < 0) {
-          return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${badge(
-            "市集較舊",
-            "neutral",
-          )}${workspaceNote(state)}</div>${picker}`;
-        }
-        return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${downloadForm(
-          entry,
-          { label: "更新" },
-        )}${workspaceNote(state)}</div>${picker}`;
-      }
-      // 已下載、但平台還沒綁定：分清楚「已下載」與「綁定中」。
-      const newest = state.versions[0];
-      const hasLatest = state.versions.includes(entry.version);
-      const newestCmp = compareVersions(entry.version, newest);
-      const older = newestCmp !== null && newestCmp < 0;
-      const action = hasLatest
-        ? ""
-        : older
-          ? badge("市集較舊", "neutral")
-          : downloadForm(entry, { label: "更新" });
-      return `<div class="flex flex-wrap items-center justify-end gap-2">${badge(
-        `已下載 v${esc(newest)}（未綁定）`,
-        "neutral",
-      )}${action}<a class="link text-primary text-[11px]" href="/overview">去綁定</a></div>${picker}`;
-    }
-
-    if (kind === "slot") {
-      const slotVersion = input.installedSlotVersions?.[entry.id];
-      if (slotVersion === undefined) {
-        return `<div class="flex flex-wrap items-center justify-end gap-2">${downloadForm(entry)}</div>${picker}`;
-      }
-      const cmp = compareVersions(entry.version, slotVersion);
-      const versionBadge = badge(`已安裝 v${esc(slotVersion)}`, "neutral");
-      if (cmp === 0) {
-        return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}</div>${picker}`;
-      }
-      if (cmp !== null && cmp < 0) {
-        return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${badge(
-          "市集較舊",
-          "neutral",
-        )}</div>${picker}`;
-      }
-      return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${downloadForm(
-        entry,
-        { label: "更新" },
-      )}</div>${picker}`;
-    }
-
-    // Skill / Assistant
-    const state = input.resourceStates?.installed[entry.id];
-    if (!state) {
-      // 舊呼叫端沒帶版本狀態，或這筆是「有裝但沒有來源標記」的舊資料。
-      return installedRefs?.includes(entry.id)
-        ? `<div class="flex flex-wrap items-center justify-end gap-2">${badge("已安裝", "success")}</div>`
-        : `<div class="flex flex-wrap items-center justify-end gap-2">${downloadForm(entry)}</div>`;
-    }
-    const versionBadge = state.version
-      ? badge(`已安裝 v${esc(state.version)}`, "neutral")
-      : badge("已安裝（版本未記錄）", "neutral");
-    if (state.modified) {
-      // 分叉：市集不再提供更新，只能回資源自己的頁面還原。
-      const href = kind === "skill" ? `/skills/${esc(state.id)}` : `/assistants/${esc(state.id)}`;
-      return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${badge(
-        state.version ? `本機分支（分叉自 v${esc(state.version)}）` : "本機分支",
-        "warning",
-      )}<a class="link text-primary text-[11px]" href="${href}">管理</a></div>`;
-    }
-    const updateState = resourceUpdateState(state.version, entry.version);
-    if (updateState === "latest") {
-      // 已經最新：不給 update，但版本清單仍然要在（出事時可以自己裝回舊版）。
-      return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}</div>${picker}`;
-    }
-    if (updateState === "downgrade") {
-      return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${badge(
-        "市集較舊",
-        "neutral",
-      )}</div>${picker}`;
-    }
-    // 版本未記錄＝不知道有沒有被改過：照樣要確認一次（那是舊資料的特例）。
-    const label = state.version === null ? "更新（需確認）" : "更新";
-    const needsConfirm = state.version === null;
-    return `<div class="flex flex-wrap items-center justify-end gap-2">${versionBadge}${downloadForm(entry, {
-      label,
-      downgrade: needsConfirm,
-      confirm: needsConfirm ? "這筆資源的來源版本未記錄，更新會覆蓋目前的內容。要繼續嗎？" : undefined,
-    })}</div>`;
-  };
+  // 「這一筆現在該按什麼」與卡片、詳細頁共用（同一套判定，不會兩邊講不一樣）。
+  const { downloadForm, versionPicker, actionFor } = marketplaceActionKit(input);
 
   const card = (entry: MarketplaceCubeEntry): string => {
     const description =
@@ -627,7 +660,7 @@ export function adminMarketplacePage(input: {
         />
         <div class="min-w-0 flex-1">
           <div class="flex items-start justify-between gap-2">
-            <h3 class="truncate font-semibold" title="${esc(entry.id)}">${esc(entry.name)}</h3>
+            <h3 class="truncate font-semibold" title="${esc(entry.id)}"><a class="link" href="/marketplace/${encodeURIComponent(entry.id)}">${esc(entry.name)}</a></h3>
             ${badge(marketplaceTypeName(entry.type), "neutral")}
           </div>
           <div class="truncate font-mono text-xs text-base-content/50">${esc(entry.nameEn ?? entry.id)}</div>
@@ -779,7 +812,7 @@ export function adminMarketplacePage(input: {
     "市集保留每個資源的舊版：卡片下方的「其他版本」可以指定安裝舊版（降級要先確認）。Cube 的「更新」會一起把**平台**上這個插槽的綁定換到新版；工作區的安裝不會跟著升。",
     "插槽定義要先在這一頁安裝，平台才有那個插槽的綁定頁，七大核心插槽必須先安裝才能把平台綁到就緒。",
     "Skill／Assistant 本機改過內容＝分叉：市集不再覆寫（卡片標「本機分支」、不給更新），要回官方版請到它自己的頁面按「還原官方版」，還原到分叉當時那一版。",
-    "分類 chip 的順序固定（插槽 → 各類 Cube → Skill → Assistant），點 chip 會在網址加上 ?type=，可以直接分享或上一頁；一頁 9 張卡。",
+    "分類 chip 的順序固定（插槽 → 各類 Cube → Skill → Assistant），點 chip 會在網址加上 ?type=，可以直接分享或上一頁；一頁 9 張卡。點卡片上的名稱會開那一筆的詳細頁（完整說明、每個版本的大小與 checksum）。",
     listingStates
       ? `最上面那一排是「進貨狀態」：新商品 ${stateCounts.get("new") ?? 0} 筆、可更新 ${stateCounts.get("update") ?? 0} 筆、已最新 ${stateCounts.get("same") ?? 0} 筆。上線的貨拆成三階段傳（清單只有 id 與版本 → 明細 → 檔案），所以「新商品」與「可更新」這兩個檢視就是真正需要向上線要明細的那幾筆。`
       : "",
@@ -854,6 +887,232 @@ export function adminMarketplacePage(input: {
             })
           : ""
       }
+    `,
+  });
+}
+
+/**
+ * 單一商品的詳細頁（`/marketplace/<id>`）。
+ *
+ * 為什麼要有這一頁：卡片只有一行說明、一個版本號與一顆按鈕。真正要決定「裝不裝
+ * 這一版」時，人要看的是**完整說明、每一版的 checksum 與大小、跟本機的關係**。
+ * 那個資訊本來就在 `detail`（三階段的第二階段）裡，只是列表頁沒有空間放。
+ *
+ * 這一頁**只問一筆明細**（`findMarketplaceEntry()` → 有 `describeCube()` 就一個
+ * 請求），不拉整份目錄 —— 從列表點進來時，那一筆的明細甚至已經在暫存裡。
+ *
+ * `entry` 為 `null` 有兩種意思，都畫成「找不到」但不一樣的話：
+ * 上線根本沒載入到（沒綁上線／上線連不上）、或上線沒有這一筆（下架了，或它
+ * 含授權、不出貨）。
+ */
+export function adminMarketplaceDetailPage(input: {
+  user: SessionUser;
+  /** 有沒有載入到上線的市集（false ＝ 沒綁上線或現在連不上）。 */
+  available: boolean;
+  upline?: {
+    cubeId: string | null;
+    version: string | null;
+    name: string | null;
+  };
+  /** 上線的那一筆；`null` ＝ 找不到（`missingId` 說明是哪一個）。 */
+  entry: MarketplaceCubeEntry | null;
+  /** 找不到時要顯示的 id。 */
+  missingId?: string | null;
+  /**
+   * 我的**貨架**上有這一筆的哪一版（跟「裝過」不一樣）。
+   *
+   * 下載只把貨放上貨架，真正裝起來（`cube_installations`）是綁定那一步。兩個
+   * 分開講，否則「剛按過下載」的人會以為已經生效，或反過來以為下載沒成功。
+   */
+  localVersion?: string | null;
+  installedRefs?: string[];
+  installedSlotVersions?: Record<string, string>;
+  resourceStates?: OfficialResourceStates;
+  cubeStates?: Record<string, InstalledCubeState>;
+  cacheNote?: string | null;
+  ok?: string | null;
+  error?: string | null;
+}): string {
+  const upline = input.upline ?? { cubeId: null, version: null, name: null };
+  const uplineLabel = upline.cubeId
+    ? `${upline.name ?? upline.cubeId}${upline.version ? ` v${upline.version}` : ""}`
+    : null;
+  const { kindOf, downloadForm, installedVersionOfEntry, versionPicker, actionFor } =
+    marketplaceActionKit(input);
+  const entry = input.entry;
+  const backLink = `<a class="link text-sm" href="/marketplace">← 回市集</a>`;
+
+  const facts = entry
+    ? [
+        `這是市集裡單一商品的詳細頁：${entry.name}（${entry.id}，v${entry.version}，${marketplaceTypeName(entry.type)}）。`,
+        entry.description ? `說明：${entry.description.replace(/\s+/g, " ").trim().slice(0, 400)}` : "這個商品沒有提供說明。",
+        `目前裝的是：${installedVersionOfEntry(entry) ? `v${installedVersionOfEntry(entry)}` : "還沒安裝"}。`,
+        `市集保留了 ${entryVersions(entry).length} 個版本；每一版都有大小與 checksum，可以在下面直接指定要裝哪一版（降級要先確認）。`,
+        "這一頁只向上線要這一筆的明細（不在清單裡的那些欄位）；按「下載並安裝」才會去抓 zip。",
+        "下載完會一併放上「我的貨架」，Cube 的更新會把平台的插槽綁定一起換到新版。",
+        uplineLabel ? `貨的來源是上線「${uplineLabel}」。` : "",
+      ].filter((fact) => fact.length > 0)
+    : [
+        `找不到這個市集商品${input.missingId ? `（${input.missingId}）` : ""}。`,
+        input.available
+          ? "上線目前有回應，但清單裡沒有這一筆：可能已經下架，或它含授權、這一台沒有取貨權。"
+          : "這台現在沒有載入到上線的市集：先確認「上線插槽」綁了哪一顆 Cube，以及它的設定（位址、金鑰）。",
+      ];
+
+  const pageModel: PageModel = {
+    path: entry ? `/marketplace/${entry.id}` : "/marketplace",
+    title: entry ? entry.name : "找不到商品",
+    summary: entry
+      ? `市集商品「${entry.name}」（${entry.id}）的詳細資料：完整說明、每個版本的大小與 checksum、安裝與更新。`
+      : "市集裡找不到這個商品的原因與下一步。",
+    facts,
+  };
+
+  if (!entry) {
+    const message = input.available
+      ? `上線沒有 ${input.missingId ?? "這一筆"}：可能已經下架，或它含授權、這一台沒有取貨權。`
+      : "這台沒有載入到上線的市集（沒綁上線插槽，或上線現在連不上）。";
+    return layout({
+      title: "找不到商品",
+      user: input.user,
+      active: "/marketplace",
+      pageModel,
+      content: `
+        ${flashBlock({ ok: input.ok ?? undefined, error: input.error ?? undefined })}
+        ${pageHeader("找不到商品", message, backLink)}
+        <div class="rounded-xl border border-dashed border-base-300 bg-base-100 p-8 text-sm text-base-content/60">
+          <p>${esc(message)}</p>
+          <p class="mt-3">
+            <a class="link" href="/marketplace?refresh=1">重新抓取上線的清單</a>
+            ${input.available ? "" : `，或到 <a class="link" href="/bindings/upline">上線插槽</a> 確認綁定與設定`}。
+          </p>
+        </div>
+      `,
+    });
+  }
+
+  const versions = entryVersions(entry);
+  const installed = installedVersionOfEntry(entry);
+  const currentVersion = versions.find((item) => item.version === entry.version);
+  const bytes = entry.sizeBytes ?? currentVersion?.sizeBytes;
+  const checksum = entry.checksum ?? currentVersion?.checksum;
+  const entitlement = entry.entitlement;
+  const kind = kindOf(entry);
+
+  const infoRow = (label: string, value: string): string =>
+    `<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-base-200 py-2 first:border-t-0">
+      <dt class="w-24 shrink-0 text-xs text-base-content/50">${esc(label)}</dt>
+      <dd class="min-w-0 flex-1 text-sm break-words">${value}</dd>
+    </div>`;
+
+  const versionRows = versions.map((item) => {
+    const isCurrent = item.version === entry.version;
+    const isInstalled = installed === item.version;
+    return `<tr>
+      <td class="font-mono text-xs">v${esc(item.version)}${isCurrent ? "（最新）" : ""}${
+        isInstalled ? "（已安裝）" : ""
+      }</td>
+      <td class="text-xs">${item.sizeBytes === undefined ? "—" : esc(formatBytes(item.sizeBytes))}</td>
+      <td class="font-mono text-[10px] break-all">${
+        item.checksum ? `<span title="${esc(item.checksum)}">${esc(item.checksum.slice(0, 20))}…</span>` : "—"
+      }</td>
+      <td class="text-right">${
+        isInstalled ? `<span class="text-xs text-base-content/40">目前安裝</span>` : downloadForm(entry, { version: item.version, dense: false })
+      }</td>
+    </tr>`;
+  });
+
+  return layout({
+    title: entry.name,
+    user: input.user,
+    active: "/marketplace",
+    pageModel,
+    content: `
+      ${flashBlock({ ok: input.ok ?? undefined, error: input.error ?? undefined })}
+      ${
+        input.cacheNote
+          ? `<div class="mb-4 alert alert-info text-sm"><span>${esc(input.cacheNote)}。<a class="link" href="/marketplace?refresh=1">重新抓取</a></span></div>`
+          : ""
+      }
+      ${pageHeader(entry.name, entry.description ? "從上線的市集下載與更新這一筆。" : "這個商品沒有提供說明。", `<div class="flex flex-wrap items-center gap-2">${backLink}${actionFor(entry, { dense: false })}</div>`, entry.nameEn)}
+      <div class="grid gap-4 lg:grid-cols-3">
+        <section class="card border border-base-300 bg-base-100 p-5 lg:col-span-2">
+          <div class="flex items-start gap-4">
+            <img
+              src="${esc(marketplaceIconUrl(entry))}"
+              alt=""
+              width="96"
+              height="96"
+              class="h-20 w-20 shrink-0 rounded-xl border border-base-300 bg-base-200 object-cover"
+            />
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                ${badge(marketplaceTypeName(entry.type), "neutral")}
+                ${badge(`v${entry.version}`, "primary")}
+                ${
+                  installed
+                    ? badge(`已安裝 v${installed}`, "success")
+                    : badge("未安裝", "warning")
+                }
+                ${
+                  input.localVersion
+                    ? badge(
+                        input.localVersion === entry.version
+                          ? `貨架上有 v${input.localVersion}`
+                          : `貨架上有 v${input.localVersion}（較新/舊）`,
+                        "neutral",
+                      )
+                    : ""
+                }
+              </div>
+              <h2 class="mt-2 text-lg font-semibold">${esc(entry.name)}</h2>
+              <div class="font-mono text-xs text-base-content/50">${esc(entry.id)}</div>
+              ${
+                entry.description
+                  ? `<p class="mt-3 text-sm leading-relaxed whitespace-pre-line text-base-content/75">${esc(entry.description)}</p>`
+                  : `<p class="mt-3 text-sm text-base-content/50">這個商品沒有提供說明。</p>`
+              }
+            </div>
+          </div>
+        </section>
+        <section class="card border border-base-300 bg-base-100 p-5">
+          <h2 class="text-sm font-semibold">這一筆的資料</h2>
+          <dl class="mt-2">
+            ${infoRow("識別碼", `<span class="font-mono text-xs">${esc(entry.id)}</span>`)}
+            ${infoRow("類型", `${esc(marketplaceTypeName(entry.type))}（<span class="font-mono text-xs">${esc(kind)}</span>）`)}
+            ${infoRow("目前版本", `<span class="font-mono text-xs">v${esc(entry.version)}</span>`)}
+            ${infoRow("大小", bytes === undefined ? "—" : esc(formatBytes(bytes)))}
+            ${infoRow(
+              "校驗碼",
+              checksum
+                ? `<span class="font-mono text-[10px] break-all">${esc(checksum)}</span>`
+                : "上線沒有提供 checksum（內容只靠 TLS 背書）",
+            )}
+            ${infoRow(
+              "授權",
+              entitlement
+                ? entitlement.redistributable
+                  ? "可轉發（會跟著 zip 一起到下一手）"
+                  : "僅自用：這一台下載後不能再轉給下線"
+                : "未宣告（視為可自由轉發）",
+            )}
+            ${infoRow("來源", uplineLabel ? esc(uplineLabel) : "—")}
+          </dl>
+          ${
+            checksum
+              ? ""
+              : `<p class="mt-3 text-xs text-base-content/50">沒有 checksum 不影響安裝，但下載後平台只能驗 manifest 與 schema。</p>`
+          }
+        </section>
+      </div>
+      <section class="mt-4">
+        <div class="mb-2 flex flex-wrap items-end justify-between gap-2">
+          <h2 class="text-sm font-semibold">版本（${versions.length}）</h2>
+          <span class="text-xs text-base-content/50">市集保留舊版是「出事時裝回去」的路，不是平台自己的回滾功能。</span>
+        </div>
+        ${table(["版本", "大小", "校驗碼", ""], versionRows, "上線沒有列出任何版本（這一筆只能用目前版本安裝）。")}
+        ${versionPicker(entry, { dense: false })}
+      </section>
     `,
   });
 }
@@ -1377,7 +1636,11 @@ function schemaConfigCard(input: {
         <span class="text-xs text-base-content/50">測試用表單上的值真的連一次，不會儲存。</span>`
     : `<span class="text-xs text-base-content/50">這顆 Cube 沒有提供連線測試；存檔後會自動做一次契約驗證。</span>`;
 
-  return `<form method="post" action="/bindings/${esc(input.slot)}/settings" class="card max-w-2xl border border-base-300 bg-base-100">
+  return `${immutableLocksCard({
+    doc: input.doc,
+    locks: input.locks ?? new Map(),
+    slot: input.slot,
+  })}<form method="post" action="/bindings/${esc(input.slot)}/settings" class="card max-w-2xl border border-base-300 bg-base-100">
     <div class="card-body gap-5">
       <div>
         <h2 class="font-semibold">${esc(input.doc.title || "Cube 設定")}</h2>

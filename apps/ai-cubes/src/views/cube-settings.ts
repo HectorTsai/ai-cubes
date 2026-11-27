@@ -303,7 +303,7 @@ function groupFields(fields: ConfigField[]): { title: string; fields: ConfigFiel
  */
 export function immutableLocksCard(input: {
   doc: ConfigSchemaDoc;
-  locks: Map<string, { value: unknown; lockedAt: number; lockedBy: string | null }>;
+  locks: Map<string, { value: unknown; lockedAt: number; lockedBy?: string | null }>;
   slot: string;
 }): string {
   const { doc, locks, slot } = input;

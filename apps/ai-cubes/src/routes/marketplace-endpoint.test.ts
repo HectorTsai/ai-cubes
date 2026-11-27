@@ -36,7 +36,13 @@ import type { AppConfig, Deps } from "../config";
 import { createApp } from "../app";
 import { loadMarketplace } from "../services/marketplace";
 import { installShelfEntries } from "../services/shelf-import";
-import { addToShelf, readShelfIndex, seedShelf, shelfDir } from "../services/shelf";
+import {
+  addToShelf,
+  readShelfIndex,
+  removeFromShelf,
+  seedShelf,
+  shelfDir,
+} from "../services/shelf";
 import { bindSlot, testInstallation, testDeps } from "../services/test-support";
 
 const PROJECT_ROOT = join(import.meta.dir, "../../../..");
@@ -512,6 +518,104 @@ describe("三階段取貨：清單只給 id 與版本，明細才給完整資訊
 });
 
 /**
+ * 同一份內容不重傳（`ETag`／`If-None-Match`）。
+ *
+ * 「有沒有新貨」本來就該常常問，所以省下來的不該是「少問幾次」（那會讓它更不新鮮），
+ * 而是「問了沒變就不要傳內容」。這幾條把三件容易被「順手簡化」掉的事釘住：
+ *
+ * 1. 值是**內容的雜湊**（不是版本號、不是 mtime）。
+ * 2. 304 一樣要**先驗憑據**（否則沒憑據的人可以從 304/401 反推有沒有這個 id）。
+ * 3. 304 真的沒有 body。
+ */
+describe("ETag：清單與明細沒變就回 304", () => {
+  test("list.json 帶 ETag；內容沒變回 304（沒有 body），標頭讓用戶端可以存但每次回來問", async () => {
+    const first = await app.request("/api/marketplace/list.json", { headers: auth(token) });
+    expect(first.status).toBe(200);
+    const etag = first.headers.get("etag");
+    expect(etag).toBeTruthy();
+    expect(etag!.startsWith('"')).toBe(true);
+    // `no-store` 會讓用戶端根本不存 → ETag 永遠沒人拿來比對。
+    expect(first.headers.get("cache-control")).toBe("private, no-cache");
+    // 換一組憑據就是另一份貨：快取要認得。
+    expect(first.headers.get("vary")).toBe("authorization");
+
+    const again = await app.request("/api/marketplace/list.json", {
+      headers: { ...auth(token), "if-none-match": etag! },
+    });
+    expect(again.status).toBe(304);
+    expect(again.headers.get("etag")).toBe(etag);
+    expect(await again.text()).toBe("");
+
+    // 弱比較（`W/`）與清單（`"x", "y"`）也要認得。
+    const weak = await app.request("/api/marketplace/list.json", {
+      headers: { ...auth(token), "if-none-match": `W/${etag}` },
+    });
+    expect(weak.status).toBe(304);
+    const listed = await app.request("/api/marketplace/list.json", {
+      headers: { ...auth(token), "if-none-match": `"nope", ${etag}` },
+    });
+    expect(listed.status).toBe(304);
+  });
+
+  test("貨變了就換一個 ETag（雜湊的是內容，不是版本號或檔案的修改時間）", async () => {
+    const before = await app.request("/api/marketplace/list.json", { headers: auth(token) });
+    const etag = before.headers.get("etag")!;
+    // 貨架多一筆 → 清單內容真的變了。
+    addToShelf(deps, {
+      kind: "cube",
+      id: "official.etag.newcomer",
+      name: "ETag 新貨",
+      version: "1.0.0",
+      type: "policy-cube",
+      bytes: new Uint8Array(zipSync({ "cube.json": new TextEncoder().encode("{}") })),
+    });
+    try {
+      const after = await app.request("/api/marketplace/list.json", {
+        headers: { ...auth(token), "if-none-match": etag },
+      });
+      expect(after.status).toBe(200);
+      expect(after.headers.get("etag")).not.toBe(etag);
+      const items = (await after.json()) as Array<{ id: string }>;
+      expect(items.some((item) => item.id === "official.etag.newcomer")).toBe(true);
+    } finally {
+      // 這筆只是為了證明「內容變了」：留著會讓後面的測試數到它。
+      removeFromShelf(deps, "official.etag.newcomer");
+    }
+  });
+
+  test("detail 也帶 ETag；沒有憑據的人拿不到 304（先驗身分，再談有沒有變）", async () => {
+    const first = await app.request("/api/marketplace/detail/official.slot.agent.json", {
+      headers: auth(token),
+    });
+    const etag = first.headers.get("etag");
+    expect(etag).toBeTruthy();
+    const again = await app.request("/api/marketplace/detail/official.slot.agent.json", {
+      headers: { ...auth(token), "if-none-match": etag! },
+    });
+    expect(again.status).toBe(304);
+
+    const anonymous = await app.request("/api/marketplace/detail/official.slot.agent.json", {
+      headers: { "if-none-match": etag! },
+    });
+    expect(anonymous.status).toBe(401);
+    // 不存在的 id 也不能因為「比對得到」而變成 304。
+    const missingEtag = await app.request("/api/marketplace/detail/official.nope.json", {
+      headers: auth(token),
+    });
+    expect(missingEtag.status).toBe(404);
+  });
+
+  test("舊的 index.json 一樣有 ETag（還沒升級的下線也能省）", async () => {
+    const first = await app.request("/api/marketplace/index.json", { headers: auth(token) });
+    const etag = first.headers.get("etag")!;
+    const again = await app.request("/api/marketplace/index.json", {
+      headers: { ...auth(token), "if-none-match": etag },
+    });
+    expect(again.status).toBe(304);
+  });
+});
+
+/**
  * 三階段在**線上**真的是三條路，不是「一份大目錄」。
  *
  * 這條測試數的是路徑：拿清單只准出現 `list.json`，問一筆只准出現**一個** detail，
@@ -521,11 +625,17 @@ describe("三階段取貨：清單只給 id 與版本，明細才給完整資訊
 describe("三階段取貨（線上）：清單不順便拉明細，明細一次一筆，檔案沿用", () => {
   test("listInventory → 只要 list.json；describeCube → 一個 detail；fetchCube → 不再問", async () => {
     const seen: string[] = [];
+    /** 第二次問清單時，對方有沒有帶 `If-None-Match`（＝有沒有吃到 304）。 */
+    const conditional: string[] = [];
     const server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       fetch(req) {
-        seen.push(new URL(req.url).pathname);
+        const path = new URL(req.url).pathname;
+        seen.push(path);
+        if (path === "/api/marketplace/list.json") {
+          conditional.push(req.headers.get("if-none-match") ?? "");
+        }
         return app.fetch(req);
       },
     });
@@ -571,6 +681,22 @@ describe("三階段取貨（線上）：清單不順便拉明細，明細一次�
         ).toBeGreaterThanOrEqual(1);
       } finally {
         await loaded?.close?.();
+      }
+
+      // ── 第二次開頁面：清單沒變就不重傳 ────────────────────────────────
+      //
+      // 這是上一個實例關掉、重新載入一顆**全新的** Cube（平台每次都是新實例）：
+      // ETag 記在 `data/cache/upline-http/`，所以新實例也接得上，回的是 304。
+      const again = await loadMarketplace(deps);
+      try {
+        const inventory = await again!.cube.listInventory!();
+        expect(inventory.length).toBeGreaterThanOrEqual(20);
+        expect(conditional).toHaveLength(2);
+        // 第一次沒有東西可比對，第二次帶上一次的 ETag。
+        expect(conditional[0]).toBe("");
+        expect(conditional[1]).toMatch(/^".+"$/);
+      } finally {
+        await again?.close?.();
       }
     } finally {
       server.stop(true);

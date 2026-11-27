@@ -477,6 +477,18 @@ export const DOWNSTREAM_CAPABILITY = "downstream.access";
 export const DOWNSTREAM_MARKET_READ_SCOPE = "marketplace:read";
 
 /**
+ * 下線可以請上線**代執行**（`ai`／`agent` 解析到上線時，整場 run 交給它跑）。
+ *
+ * 為什麼與拿貨分開：拿貨是「抓一份檔案」，代執行是「燒上線的模型額度、用上線的
+ * agent 跑一段對話」。同一個憑據同時拿到兩件事，等於一台下線只要願意就能把上線
+ * 當免費模型用；分開的話，發憑據的人可以只給其中一種。
+ *
+ * 預設**不給**（`DEFAULT_DOWNLINE_SCOPES` 只有 `marketplace:read`）：代執行要
+ * 管理員明確勾。
+ */
+export const DOWNSTREAM_RUN_SCOPE = "run:execute";
+
+/**
  * 平台已經**驗過憑據**之後，交給門（`downstream` 插槽的 Cube）看的那一台下線。
  *
  * 為什麼憑據在平台驗、不交給 Cube：名冊在系統工作區的庫裡（`downlines`），

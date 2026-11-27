@@ -12,6 +12,7 @@ import type {
 import type { PlatformStore } from "./platform-store";
 import { buildAssistantSystemPrompt } from "./assistants";
 import type { AssistantRecord } from "./assistants";
+import { stableStringify } from "./crypto";
 import { listEnabledSkills } from "./skills";
 import type { SkillRecord } from "./skills";
 
@@ -367,6 +368,124 @@ export async function listInstallationSecrets(
     installationId,
   );
   return rows.map((row) => ({ key: row.key, valueEnc: row.value_enc }));
+}
+
+// ── 不可變的設定（`x-immutable`） ───────────────────────────────────────────
+
+/**
+ * 一個被鎖住的設定值。
+ *
+ * `value` 是**第一次存檔時**的值（不是現在的 config）：拿 config 自己當基準等於
+ * 沒有鎖，因為那正是會被改寫的地方。
+ */
+export interface ImmutableSetting {
+  key: string;
+  value: unknown;
+  lockedAt: number;
+}
+
+/** 讀一個安裝實例上所有鎖住的設定。沒有就是空 Map（多數 Cube 一個都沒有）。 */
+export async function listImmutableSettings(
+  store: PlatformStore,
+  installationId: string,
+): Promise<Map<string, ImmutableSetting>> {
+  const rows = await store.all<{ key: string; value: string; created_at: number }>(
+    "SELECT `key`, `value`, created_at FROM immutable_settings WHERE installation_id = ? ORDER BY `key`",
+    installationId,
+  );
+  const out = new Map<string, ImmutableSetting>();
+  for (const row of rows) {
+    let value: unknown = row.value;
+    try {
+      value = JSON.parse(row.value);
+    } catch {
+      // 手改壞的列就照原樣當字串比對 —— 至少不會因此變成「沒有鎖」。
+    }
+    out.set(row.key, { key: row.key, value, lockedAt: row.created_at });
+  }
+  return out;
+}
+
+/** 兩個值在「存進 JSON 之後」是不是同一個（物件鍵序不影響）。 */
+function sameSettingValue(a: unknown, b: unknown): boolean {
+  return stableStringify(a ?? null) === stableStringify(b ?? null);
+}
+
+/**
+ * 存檔**之前**比對：哪些欄位已經鎖住、而這次要改成別的值。
+ *
+ * 只讀不寫。回傳的 `conflicts` 不是空的就**整份不要寫**（跟欄位驗證失敗同一條路）：
+ * 寫了一半再回錯誤，DB 就從一個沒人確認過的狀態出發。
+ */
+export async function findImmutableConflicts(
+  store: PlatformStore,
+  installationId: string,
+  keys: readonly string[],
+  next: Record<string, unknown>,
+): Promise<Array<ImmutableSetting & { nextValue: unknown }>> {
+  if (keys.length === 0) return [];
+  const locks = await listImmutableSettings(store, installationId);
+  const out: Array<ImmutableSetting & { nextValue: unknown }> = [];
+  for (const key of keys) {
+    const lock = locks.get(key);
+    if (!lock) continue;
+    if (!sameSettingValue(lock.value, next[key])) {
+      out.push({ ...lock, nextValue: next[key] ?? null });
+    }
+  }
+  return out;
+}
+
+/**
+ * 存檔**之後**記下這次的值（第一次看到這個欄位時才寫）。
+ *
+ * `INSERT ... ON CONFLICT DO NOTHING`：兩個管理員同時存檔時，先寫進去的那一個
+ * 就是鎖；後來的被 `findImmutableConflicts()` 擋掉。這裡不覆寫是刻意的 ——
+ * 覆寫等於讓第二個人把鎖換成自己的值。
+ */
+export async function recordImmutableSettings(
+  store: PlatformStore,
+  installationId: string,
+  keys: readonly string[],
+  values: Record<string, unknown>,
+): Promise<string[]> {
+  const existing = await listImmutableSettings(store, installationId);
+  const locked: string[] = [];
+  const now = Date.now();
+  for (const key of keys) {
+    if (!(key in values)) continue;
+    await store.run(
+      `INSERT INTO immutable_settings (installation_id, \`key\`, \`value\`, created_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT (installation_id, \`key\`) DO NOTHING`,
+      installationId,
+      key,
+      stableStringify(values[key] ?? null),
+      now,
+    );
+    if (!existing.has(key)) locked.push(key);
+  }
+  return locked;
+}
+
+/**
+ * 解除一個鎖（管理員明確決定「我知道舊資料會對不上」）。
+ *
+ * 回 `true` ＝真的解掉一筆。解鎖本身**不會**清掉既有資料，也**不會**改 config：
+ * 下一次存檔才會寫入新的值，並重新鎖成那個值。
+ */
+export async function unlockImmutableSetting(
+  store: PlatformStore,
+  installationId: string,
+  key: string,
+): Promise<boolean> {
+  const before = await listImmutableSettings(store, installationId);
+  await store.run(
+    "DELETE FROM immutable_settings WHERE installation_id = ? AND `key` = ?",
+    installationId,
+    key,
+  );
+  return before.has(key);
 }
 
 export async function getInstallationSecret(

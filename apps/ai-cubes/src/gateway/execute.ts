@@ -21,10 +21,18 @@ import { isPlatformReady } from "../services/bootstrap";
 import { listToolSpecs } from "../tools";
 import { findApiKey } from "../services/api-key-auth";
 import { evaluatePolicy } from "./policy";
+import { executeOnUpline, uplineProvidedSlots } from "./upline-run";
 
 export interface ExecuteInput {
   apiKey?: string;
   user?: SessionUser;
+  /**
+   * 這台是**下線**、而且拿著它的憑據來要求代執行（`POST /api/upline/run`）。
+   *
+   * 與 `apiKey`／`user` 三選一：線上只有一個入口有值。稽核的 `actorType` 會是
+   * `downstream`，`actorId` 是名冊上那一列 —— 出問題時答得出是哪一台。
+   */
+  downline?: { id: string; label: string };
   request: RunRequest;
   /**
    * 要不要採用請求裡的 `pageModel`（頁面自己整理的資料）。
@@ -43,11 +51,14 @@ export interface ExecuteResult {
 
 interface Actor {
   apiKeyId: string | null;
-  actorType: "api_key" | "user";
+  actorType: "api_key" | "user" | "downstream";
   actorId: string;
 }
 
 async function resolveActor(deps: Deps, input: ExecuteInput): Promise<Actor> {
+  if (input.downline) {
+    return { apiKeyId: null, actorType: "downstream", actorId: input.downline.id };
+  }
   if (input.apiKey) {
     const found = await findApiKey(deps, input.apiKey);
     if (!found) throw Errors.invalidKey();
@@ -207,6 +218,11 @@ function enforceAssistantInput(
 
 export async function executeRun(deps: Deps, input: ExecuteInput): Promise<ExecuteResult> {
   const actor = await resolveActor(deps, input);
+  // 本機沒有 `ai`／`agent`（由上線提供）→ 整場交給上線跑。見 `gateway/upline-run.ts`：
+  // 代執行只借用上線的 agent，本機的 `runs`／`usage`／稽核照樣記在自己這裡。
+  // 本機兩顆都在＝`uplineProvidedSlots()` 回 `null`，連上線狀態都不必讀。
+  const proxied = await uplineProvidedSlots(deps);
+  if (proxied) return executeOnUpline(deps, input, actor, proxied);
   // 從這裡開始，`deps.store` 就是**這次執行所屬的工作區**的庫。
   return executeInWorkspace(deps, input, actor);
 }

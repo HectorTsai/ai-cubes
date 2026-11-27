@@ -30,6 +30,25 @@
  * 舊的 `index.json`（整份目錄含全部欄位）**留著**，給還沒升級的下線：它與
  * `list.json` ＋ `detail` 給的是同一份資料，只是擠在一起。
  *
+ * ## 同一份清單不重傳（ETag／`If-None-Match`）
+ *
+ * 清單與明細都帶**強 ETag**（內容的雜湊）：
+ *
+ * ```
+ * GET /api/marketplace/list.json
+ *   → 200 { etag: "a1b2…", cache-control: private, no-cache, vary: authorization }
+ * GET /api/marketplace/list.json
+ *   If-None-Match: "a1b2…"
+ *   → 304（沒有 body）
+ * ```
+ *
+ * 「有沒有新貨」本來就該**常常問**，而 ETag 讓「沒變」問一次只花一個來回、不傳
+ * 內容。這比把快取 TTL 拉長好：TTL 是拿「多久才看得到新貨」換流量，ETag 兩者都要。
+ * 內容雜湊而不是版本號／mtime —— 同一個版本重打包要算「變了」，`touch` 要算「沒變」。
+ *
+ * 304 一樣先過認證：沒憑據的人不能從「304 還是 401」反推這台有沒有某個 id。
+ * 回應是 `private` 且 `vary: authorization`：不同下線看到的貨不同，快取不能跨身分重用。
+ *
  * ## 檔案名稱由平台決定，不是 Cube
  *
  * `MarketplaceCubeEntry` 沒有「檔名」這個欄位（契約只管 id／版本），而 HTTP 需要
@@ -111,10 +130,13 @@ import {
   listDownlines,
   resolveSlotDetail,
   sealToPublicKey,
+  sha256Hex,
+  stableStringify,
   writeAudit,
 } from "@aicubes/kernel";
 import {
   DOWNSTREAM_MARKET_READ_SCOPE,
+  DOWNSTREAM_RUN_SCOPE,
   Errors,
 } from "@aicubes/shared";
 import type { MarketplaceCubeEntry } from "@aicubes/shared";
@@ -132,6 +154,7 @@ import type { OpenedDownstream } from "../services/downstream";
 import { currentPlatformSettings } from "../services/platform-settings";
 import { SlidingWindow } from "../services/rate-limit";
 import { openDownstream } from "../services/downstream";
+import { UPLINE_RUN_ENDPOINT } from "./upline-execution";
 
 /** 市集端點的根路徑（`index.json` 與檔案都在它底下）。 */
 export const MARKETPLACE_ENDPOINT = "/api/marketplace";
@@ -194,12 +217,59 @@ function wireEntry(entry: MarketplaceCubeEntry, withIcons: boolean): Record<stri
 }
 
 /**
+ * 內容的 ETag：**強驗證**，值是內容的雜湊。
+ *
+ * 為什麼不拿「檔案修改時間」或「版本號」當 ETag：那兩者都不代表**內容**。
+ * 一個目錄的 mtime 會因為 `touch` 而變（明明沒變也重傳），版本號會因為
+ * 「同一版重打包」而說謊（變了卻回 304）。雜湊是唯一「內容一樣就是一樣」的
+ * 識別，而且跨機器、跨重開機都相同（同一份貨在兩台上線給同一個 ETag）。
+ */
+function etagOf(payload: unknown): string {
+  return `"${sha256Hex(stableStringify(payload))}"`;
+}
+
+/** `If-None-Match` 裡有沒有這一個（支援 `*`、`W/` 弱比較與逗號清單）。 */
+function etagMatches(header: string | undefined, etag: string): boolean {
+  if (!header) return false;
+  return header.split(",").some((part) => {
+    const token = part.trim();
+    return token === "*" || token === etag || token === `W/${etag}`;
+  });
+}
+
+/**
+ * 帶 ETag 的 JSON 回應：內容沒變就回 **304**（沒有 body）。
+ *
+ * 兩個標頭都不能省：
+ *
+ * - `cache-control: private, no-cache` —— `private` 是因為「不同下線看到的貨不同」
+ *   （不能進共享快取）；`no-cache` 是「可以存，但每次都要回來問」。用 `no-store`
+ *   的話用戶端根本不會存，ETag 也就永遠沒人拿來比對。
+ * - `vary: authorization` —— 同一個網址換一組憑據就是另一份內容，快取要認得。
+ *
+ * 304 一樣要**先過認證**（呼叫端都在 `withOutbound()` 裡算這一份）：沒憑據的人
+ * 不能從「304 還是 401」反推這台有沒有這個 id。
+ */
+function respondJson(c: Context<AppEnv>, payload: unknown): Response {
+  const etag = etagOf(payload);
+  const headers = {
+    etag,
+    "cache-control": "private, no-cache",
+    vary: "authorization",
+  };
+  if (etagMatches(c.req.header("if-none-match"), etag)) {
+    // 304 不帶 body（RFC 9110 §15.4.5）：帶了只是讓「省下來的」又傳一次。
+    return c.body(null, 304, headers);
+  }
+  return c.json(payload, 200, headers);
+}
+
+/**
  * 這台有沒有在收申請：**門（`downstream`）＋ 貨（`marketplace`）都綁了**才算。
  *
  * 為什麼要貨：收了申請、同意了、對方卻什麼都拿不到（`downstream.no_marketplace`），
  * 那不是「下線」而是「掛了一個名字」。所以要貨；而沒有門就更明確——沒人進得來。
- */
-async function applicationsOpen(deps: Deps): Promise<boolean> {
+ */async function applicationsOpen(deps: Deps): Promise<boolean> {
   const downstream = await loadDownstreamState(deps);
   if (!downstreamReady(downstream)) return false;
   const market = await getBinding(deps.store, MARKETPLACE_SLOT);
@@ -289,6 +359,8 @@ async function providedSlots(deps: Deps): Promise<string[]> {
     const jwtKey = await getActiveJwtKey(deps.store);
     // 申請端點只在「有門又有貨」時才廣告 —— 對外說的必須等於真的做得到的。
     const applyOpen = await applicationsOpen(deps);
+    // 這台「本機有」哪幾顆可繼承的插槽（`provides` 也是代執行的開關）。
+    const provides = await providedSlots(deps);
     return c.json(
       {
         service: "ai-cubes",
@@ -310,7 +382,14 @@ async function providedSlots(deps: Deps): Promise<string[]> {
           : {}),
         // 這台能提供哪幾顆核心插槽給下線（`ai`／`agent`／`systemone`）。
         // 下線靠它把「本機沒綁」的插槽解析成 `source: "upline"`（單節點規格 §3.3）。
-        upline: { provides: await providedSlots(deps) },
+        upline: {
+          provides,
+          // 代執行：只有真的跑得動（ai ＋ agent 都在本機）才廣告 —— 廣告了卻跑不動，
+          // 下線會等到一個「眼睛綠但一送出就 500」的狀態。
+          ...(provides.includes("ai") && provides.includes("agent")
+            ? { execution: { run: UPLINE_RUN_ENDPOINT, scope: DOWNSTREAM_RUN_SCOPE } }
+            : {}),
+        },
         marketplace: {
           open: Boolean(outbound?.installation_id),
           endpoint: MARKETPLACE_ENDPOINT,
@@ -321,6 +400,8 @@ async function providedSlots(deps: Deps): Promise<string[]> {
           detailUrl: `${MARKETPLACE_ENDPOINT}/detail/{id}.json`,
           fileUrl: `${MARKETPLACE_ENDPOINT}/files/{id}@{version}.zip`,
           indexUrl: `${MARKETPLACE_ENDPOINT}/index.json`,
+          // 清單與明細都帶強 ETag：送 `If-None-Match`，沒變就回 304。
+          conditional: "etag",
         },
       },
       200,
@@ -556,7 +637,9 @@ async function providedSlots(deps: Deps): Promise<string[]> {
         typeof loaded.cube.listInventory === "function"
           ? await loaded.cube.listInventory()
           : (await loaded.cube.listCubes()).map(wireInventory);
-      return c.json(items, 200, { "cache-control": "no-store" });
+      // 帶 ETag：同一份清單重抓就是一個 304（沒有 body）。這是「一直回來問
+      // 有沒有新貨」真正便宜下來的關鍵，不是把 TTL 拉長（拉長只會更不新鮮）。
+      return respondJson(c, items);
     }),
   );
 
@@ -574,7 +657,7 @@ async function providedSlots(deps: Deps): Promise<string[]> {
       const entry = await entryOrNull(loaded, id);
       if (!entry) throw Errors.notFound(`這台上線沒有提供 ${id}`);
       const withIcons = typeof loaded.cube.fetchIcon === "function";
-      return c.json(wireEntry(entry, withIcons), 200, { "cache-control": "no-store" });
+      return respondJson(c, wireEntry(entry, withIcons));
     });
   });
 
@@ -589,9 +672,7 @@ async function providedSlots(deps: Deps): Promise<string[]> {
     withOutbound(c, async (loaded) => {
       const entries = await loaded.cube.listCubes();
       const withIcons = typeof loaded.cube.fetchIcon === "function";
-      return c.json(entries.map((entry) => wireEntry(entry, withIcons)), 200, {
-        "cache-control": "no-store",
-      });
+      return respondJson(c, entries.map((entry) => wireEntry(entry, withIcons)));
     }),
   );
 
