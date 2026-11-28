@@ -3,7 +3,7 @@
   "id": "official.ai.openai-compatible",
   "name": "OpenAI 相容模型",
   "nameEn": "openai-compatible-ai-cube",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "type": "ai-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
@@ -28,7 +28,7 @@
   },
   "owner": "Ai-Cubes",
   "license": "internal",
-  "description": "支援任何 OpenAI Chat Completions 相容端點（OpenAI、Azure OpenAI、vLLM、Ollama 等）。插槽 API：POST /api/ai-slot/chat 與 /api/ai-slot/stream。設定（端點、模型、金鑰）全部由這顆 Cube 的 config.schema.json 宣告，平台不認識任何一個欄位。",
+  "description": "支援任何 OpenAI Chat Completions 相容端點（OpenAI、Azure OpenAI、vLLM、Ollama 等）。插槽 API：POST /api/ai-slot/chat 與 /api/ai-slot/stream。設定（端點、模型、金鑰）全部由這顆 Cube 的 config.schema.json 宣告，平台不認識任何一個欄位；貼上的端點與金鑰再由這顆 Cube 自己收斂（loadSetting／saveSetting），存檔時就擋掉送出去一定失敗的值。",
   "defaultConfig": {
     "baseUrl": "https://api.openai.com/v1",
     "model": "gpt-4.1-mini",

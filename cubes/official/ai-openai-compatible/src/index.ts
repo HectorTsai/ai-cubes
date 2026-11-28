@@ -14,7 +14,14 @@
  * 型別只在編譯期存在：`import type` 會被 Bun 擦除，所以這顆 cube 打包成 zip 裝到
  * 別台機器（沒有 `node_modules`）也照樣載得起來。
  */
-import type { CubeContext, CubeModule } from "@aicubes/cube-sdk";
+import type {
+  CubeContext,
+  CubeModule,
+  CubeSaveResult,
+  CubeSettingContext,
+  CubeSettingValues,
+  CubeStoredSettings,
+} from "@aicubes/cube-sdk";
 
 /** 送進插槽 API 的一則訊息：原樣轉給端點，cube 只讀 `content` 來估 token。 */
 export interface AiSlotMessage {
@@ -142,10 +149,133 @@ interface ModelRow {
   model?: unknown;
 }
 
+/* ──────────────────────── 設定的收斂（loadSetting／saveSetting 共用） ──────────────────────── */
+
+/**
+ * 為什麼要有這一層：`baseUrl` 與 `apiKey` 都是**貼進來**的字串，最常錯的不是打錯字，
+ * 而是多帶了東西 ——
+ *
+ *   - `https://api.openai.com/v1/`（結尾斜線）
+ *   - `https://api.openai.com/v1/chat/completions`（貼了完整路徑）
+ *   - `Bearer sk-...`（從 HTTP 標頭複製）
+ *
+ * 這三個用 schema 的 `format: uri`／`password` 全部合法，送出去卻一定失敗（404／401），
+ * 而且往往要到執行時才看得到。所以**存檔時收斂一次（`saveSetting`）、讀取時再收斂
+ * 一次（`loadSetting`）**，`create()`／`probe()`／`options()` 就不必各自防呆。
+ *
+ * 收斂函式只有這一份：畫面上顯示的值、資料庫裡的值、執行時用的值都經過它。
+ */
+
+/** 端點預設值（`cube.json` 的 `defaultConfig` 也有；這裡是 cube 自己的保底）。 */
+const DEFAULT_BASE_URL = "https://api.openai.com/v1";
+
+/** 模型預設值（同上）。 */
+const DEFAULT_MODEL = "gpt-4.1-mini";
+
+/**
+ * `extraBody` 不准出現的欄位：這些由這顆 cube 依請求自己帶。
+ *
+ * `create()` 把 `extraBody` 併在**最前面**，所以寫在這裡的值蓋不掉平台帶的 ——
+ * 蓋不掉正是問題：使用者填了 `"temperature": 0.1`，畫面上一點效果都沒有，也不會
+ * 有任何錯誤訊息。存檔時直接講清楚，別讓他去找一個永遠不會生效的設定。
+ */
+const RESERVED_BODY_KEYS = [
+  "model",
+  "messages",
+  "stream",
+  "stream_options",
+  "temperature",
+  "max_tokens",
+  "tools",
+  "tool_choice",
+];
+
+/**
+ * 端點收斂：去空白 → 去結尾斜線 → 去掉誤貼的 `/chat/completions` → 空的補預設。
+ *
+ * 呼叫端一律組 `${baseUrl}/chat/completions`，所以 `baseUrl` 自己不能再帶著那一段。
+ */
+function normalizeBaseUrl(raw: unknown): string {
+  const text = (typeof raw === "string" ? raw : "").trim();
+  if (!text) return DEFAULT_BASE_URL;
+  return (
+    text
+      .replace(/\/+$/, "")
+      .replace(/\/chat\/completions$/i, "")
+      .replace(/\/+$/, "") || DEFAULT_BASE_URL
+  );
+}
+
+/**
+ * 金鑰收斂：去空白與換行，去掉從標頭複製來的 `Authorization:`／`Bearer ` 前綴。
+ *
+ * 留著前綴的後果是 `Bearer Bearer sk-...`，端點只會回 401，而畫面上完全看不出來。
+ */
+function normalizeApiKey(raw: unknown): string {
+  return (typeof raw === "string" ? raw : "")
+    .trim()
+    .replace(/^authorization\s*:\s*/i, "")
+    .replace(/^bearer\s+/i, "")
+    .trim();
+}
+
+/**
+ * 存檔時對端點的判斷：回一句「哪裡不對」或 `null`。
+ *
+ * 「是不是網址、是不是 http(s)」由平台的 schema 驗證（`format: uri`）負責 ——
+ * 這裡只管那之後的事：**平台驗得過的值，接上 `/chat/completions` 仍然可能是錯的**。
+ */
+function baseUrlProblemOf(raw: string): string | null {
+  if (!raw) return null; // 必填由平台的 schema 負責
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return "端點不是合法網址";
+  }
+  if (url.search || url.hash) {
+    return "端點不要帶 ? 查詢字串或 # 片段：這顆 Cube 會在後面接上 /chat/completions，查詢字串會把路徑吃掉";
+  }
+  return null;
+}
+
+/** `extraBody` 的讀取結果：收斂後的值，以及「為什麼看不懂」。 */
+interface ExtraBodyRead {
+  value: Record<string, unknown>;
+  /** `null` ＝ 沒問題；否則是一句人話（呼叫端決定要 log 還是擋下存檔）。 */
+  problem: string | null;
+}
+
+/**
+ * `extraBody` 收斂成物件。
+ *
+ * 兩邊都要認字串：表單送來的是 JSON 文字、`parseConfigValues()` 會 `JSON.parse` 後
+ * 存成物件，但資料庫裡可能有舊版留下來的字串。
+ */
+function readExtraBody(raw: unknown): ExtraBodyRead {
+  if (typeof raw !== "string") {
+    if (raw === undefined || raw === null || raw === "") return { value: {}, problem: null };
+    if (typeof raw !== "object" || Array.isArray(raw)) return { value: {}, problem: "必須是 JSON 物件" };
+    return { value: raw as Record<string, unknown>, problem: null };
+  }
+  const text = raw.trim();
+  if (!text) return { value: {}, problem: null };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    return { value: {}, problem: `不是合法 JSON：${(error as Error).message}` };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { value: {}, problem: "必須是 JSON 物件" };
+  }
+  return { value: parsed as Record<string, unknown>, problem: null };
+}
+
 export default {
   async create(ctx: CubeContext): Promise<AiSlotInstance> {
-    const baseUrl = String(ctx.config.baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
-    const defaultModel = String(ctx.config.model || "gpt-4.1-mini");
+    const baseUrl = normalizeBaseUrl(ctx.config.baseUrl);
+    const defaultModel = String(ctx.config.model || DEFAULT_MODEL);
     // `ctx.fetch` 是 optional（設定頁的 probe 沒有它）；沒給就退回全局 fetch，
     // 不要讓 `create()` 因為少了受控 fetch 就丟錯。
     const doFetch = ctx.fetch ?? fetch;
@@ -160,16 +290,12 @@ export default {
      *
      * 併在最前面（平台上自己的欄位在後面），讓 `model`／`messages`／`stream`
      * 這類欄位**不可能**被 extraBody 蓋掉：蓋掉就是整條執行路徑壞掉，而那些
-     * 值管理員在設定頁都有正式的欄位可以改。
+     * 值管理員在設定頁都有正式的欄位可以改（`saveSetting()` 會擋下想寫這些
+     * 欄位的人，不會讓他以為自己改到了）。
      */
-    const extraBody: Record<string, unknown> =
-      ctx.config.extraBody &&
-      typeof ctx.config.extraBody === "object" &&
-      !Array.isArray(ctx.config.extraBody)
-        ? (ctx.config.extraBody as Record<string, unknown>)
-        : {};
+    const extraBody = readExtraBody(ctx.config.extraBody).value;
 
-    const apiKey = String(ctx.secrets.apiKey ?? "").trim();
+    const apiKey = normalizeApiKey(ctx.secrets.apiKey);
     if (!apiKey) throw new Error("這顆 AI Cube 還沒有 API Key：請到「綁定與版本 → 設定」填上");
 
     const headers = {
@@ -387,6 +513,87 @@ export default {
   },
 
   /**
+   * 資料庫那兩包 → 這顆 cube 看到的形狀（`CubeModule.loadSetting`）。
+   *
+   * 三件事：合併、收斂、把看不懂的值記一行 log。設定頁的「目前設定」、`probe()`、
+   * `options()` 與每一條執行請求都吃這一份，所以**畫面上顯示的端點就是實際會呼叫的
+   * 那一個** —— 貼了 `.../v1/` 或 `Bearer ` 的人，存檔後會看到它被收乾淨。
+   *
+   * 沒實作這個方法的 cube 會拿到「兩包直接合併」，也就是沒有收斂的原始值；這顆
+   * 之所以要實作，是因為它接的是「什麼都可能」的 OpenAI 相容端點。
+   */
+  loadSetting(stored: CubeStoredSettings, ctx: CubeSettingContext): CubeSettingValues {
+    const flat: Record<string, unknown> = { ...stored.data, ...stored.secrets };
+    const extra = readExtraBody(flat.extraBody);
+    if (extra.problem) ctx.log(`額外請求參數${extra.problem}，已忽略`);
+    return {
+      ...flat,
+      baseUrl: normalizeBaseUrl(flat.baseUrl),
+      apiKey: normalizeApiKey(flat.apiKey),
+      extraBody: extra.value,
+    };
+  },
+
+  /**
+   * 「表單上剛填的值」→ 要落庫的兩包（`CubeModule.saveSetting`）。
+   *
+   * 平台那層（`parseConfigValues()`）已經擋掉型別、必填、`format: uri` 這些 schema
+   * 說得出來的事；這裡只做**schema 說不出來**的三件事：
+   *
+   * 1. **端點**貼成 `.../v1/chat/completions`（URI 合法，但我們會再接一次路徑 → 404）
+   *    或帶了 `?query`／`#hash`（接上 `/chat/completions` 之後查詢字串會吃掉路徑）。
+   * 2. **金鑰**中間有空白／換行（複製到兩行）、或整格貼成網址（貼錯欄位）。
+   *    `Bearer ` 這類前綴不擋，前面 `normalizeApiKey()` 會收掉。
+   * 3. **`extraBody`** 寫了平台自己帶的欄位（`temperature`、`model`⋯⋯）—— 執行時會被
+   *    蓋掉、畫面上一點效果都沒有，這種沉默最難查。
+   *
+   * 回傳的 `data` 是**完整狀態**（不是差異）：平台整份寫進 `config_json`，少一個 key
+   * 就等於把那個設定刪掉。`apiKey` 只放 `secrets`，不進 `data`。
+   */
+  saveSetting(values: CubeSettingValues, ctx: CubeSettingContext): CubeSaveResult {
+    const errors: { key?: string; message: string }[] = [];
+
+    const rawBaseUrl = typeof values.baseUrl === "string" ? values.baseUrl.trim() : "";
+    const baseUrlProblem = baseUrlProblemOf(rawBaseUrl);
+    if (baseUrlProblem) errors.push({ key: "baseUrl", message: baseUrlProblem });
+
+    const rawApiKey = typeof values.apiKey === "string" ? values.apiKey.trim() : "";
+    const apiKey = normalizeApiKey(rawApiKey);
+    if (/\s/.test(apiKey)) {
+      errors.push({ key: "apiKey", message: "API Key 中間有空白或換行：可能是複製到兩行，或貼到了別的內容" });
+    } else if (/^https?:\/\//i.test(apiKey)) {
+      errors.push({ key: "apiKey", message: "這一格是 API Key；網址請填在上面的「API 端點」" });
+    }
+
+    const extra = readExtraBody(values.extraBody);
+    if (extra.problem) errors.push({ key: "extraBody", message: `「額外請求參數」${extra.problem}` });
+    const reserved = RESERVED_BODY_KEYS.filter((key) => key in extra.value);
+    if (reserved.length > 0) {
+      errors.push({
+        key: "extraBody",
+        message: `「額外請求參數」不能有 ${reserved.join("、")}：這些欄位由這顆 Cube 依請求自己帶，寫在這裡不會生效`,
+      });
+    }
+
+    // 一次列完所有問題（不是遇到第一個就回）：管理員改一輪就好。
+    if (errors.length > 0) return { ok: false, errors };
+
+    if (/\/chat\/completions\/?$/i.test(rawBaseUrl)) {
+      ctx.log(`端點帶著 /chat/completions 一起貼進來，已收斂成 ${normalizeBaseUrl(rawBaseUrl)}`);
+    }
+
+    const data: Record<string, unknown> = {
+      ...values,
+      baseUrl: normalizeBaseUrl(rawBaseUrl),
+      extraBody: extra.value,
+    };
+    delete data.apiKey;
+    const secrets: Record<string, string> = {};
+    if (apiKey) secrets.apiKey = apiKey;
+    return { ok: true, data, secrets };
+  },
+
+  /**
    * 設定頁的「模型」下拉選單（`config.schema.json` 的 `x-options-source: "models"`）。
    *
    * 為什麼由 Cube 提供而不是平台：`GET /models` 是 OpenAI 的慣例，不是每個端點都有
@@ -395,8 +602,8 @@ export default {
    */
   async options(ctx: CubeContext, source: string) {
     if (source !== "models") throw new Error(`這個 Cube 沒有「${source}」這種選項來源`);
-    const baseUrl = String(ctx.config?.baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
-    const apiKey = String(ctx.secrets?.apiKey ?? "").trim();
+    const baseUrl = normalizeBaseUrl(ctx.config?.baseUrl);
+    const apiKey = normalizeApiKey(ctx.secrets?.apiKey);
     const headers: Record<string, string> = { accept: "application/json" };
     if (apiKey) headers.authorization = `Bearer ${apiKey}`;
     const http = typeof ctx.fetch === "function" ? ctx.fetch : fetch;
@@ -449,14 +656,11 @@ export default {
    */
   async probe(ctx: CubeContext) {
     const config = ctx.config ?? {};
-    const baseUrl = String(config.baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
+    const baseUrl = normalizeBaseUrl(config.baseUrl);
     const model = String(config.model || "").trim();
-    const apiKey = String(ctx.secrets?.apiKey ?? "").trim();
+    const apiKey = normalizeApiKey(ctx.secrets?.apiKey);
     if (!model) return { ok: false, reason: "還沒有填模型名稱" };
-    const extraBody: Record<string, unknown> =
-      config.extraBody && typeof config.extraBody === "object" && !Array.isArray(config.extraBody)
-        ? (config.extraBody as Record<string, unknown>)
-        : {};
+    const extraBody = readExtraBody(config.extraBody).value;
     const http = typeof ctx.fetch === "function" ? ctx.fetch : fetch;
     const started = Date.now();
     try {
