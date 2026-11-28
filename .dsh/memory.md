@@ -37,7 +37,7 @@
 - 程式＝`bun apps/ai-cubes/src/index.ts`（**沒有 `--hot`**）。常駐：`setsid nohup bun apps/ai-cubes/src/index.ts >> data/logs/server.log 2>&1 < /dev/null &`（PPID=1）。
 - `bun run start` 正式（無 hot）、`bun run dev:server` 才是 `--hot`、`bun run dev` 另起 `scripts/mock-openai.ts`（`AICUBES_MOCK_AI=0` 關掉）。
 - 停：先 `pgrep -x bun` 確認剛好一支，再 `kill -TERM <pid>`；**不要** `pkill -f 'apps/ai-cubes/src/index.ts'`（會連自己那條 bash 一起殺），必要時 pattern 寫成 `inde[x].ts`。
-- 對外 `:7000`（`http://dui-n303:7000`）；內部埠 8788 只綁 127.0.0.1（`AICUBES_INTERNAL_PORT`）。DSH Web GUI 在 `127.0.0.1:13080`，它的 `/_login` **不是**本 App。
+- 對外 `:7000`（`http://DUI-N303:7000`）；內部埠 8788 只綁 127.0.0.1（`AICUBES_INTERNAL_PORT`）。DSH Web GUI 在 `127.0.0.1:13080`，它的 `/_login` **不是**本 App。
 - 改了 `views/`／`routes/` 沒生效＝進程沒重啟；`bun test` 抓不到「跑的是不是新碼」，要打真服務（例：`.run/verify-settings-page.ts`）。
 - 隔離實例：`AICUBES_ROOT=/tmp/xxx AICUBES_PORT=7098`。**`AICUBES_ROOT` 只管資料目錄，程式資產根是 `config.assetsRoot`（`cubes/`）**，混用會「貨架種 0 件」（現在 `seedShelf()` 回 `failed`，不再靜默）。
 - 任何臨時／測試實例都要給獨立 `AICUBES_ROOT`，否則安裝與 seed 會寫進正式 `data/`。
@@ -183,7 +183,7 @@
 - 專案講的「daisyUI class」其實是 `services/uno.ts` 的 shortcuts（`card`／`btn`／`input`…）。UnoCSS **執行時**掃真的出現在 HTML 的 class：沒定義的 class 不報錯、只是不產生規則（tsc 與肉眼都看不出）。
 - 改完用 `unoCssFor(渲染後 HTML)` 檢查（`views/styling.test.ts` 就是這樣驗）；`link-*` 在 `presetWind4` 產不出規則，用 `link text-primary`。
 - 曾漏的實例：`field`／`text-danger`／`bg-raised`／`border-line`／`btn-soft`／`label-text-alt` 未定義（輸入框因此沒框線）。
-- 顏色走 `--c-*` CSS 變數（`:root` 淺色／`.dark` 深色，34 對）；`localStorage['aicubes-theme']`；`themeHead()` 在 `<head>` 同步掛 `.dark` 避免閃爍。
+- 顏色走 `--c-*` CSS 變數（`:root` 淺色／`.dark` 深色成對，現 40 個）；`localStorage['aicubes-theme']`；`themeHead()` 在 `<head>` 同步掛 `.dark` 避免閃爍。
 - `primary`（文字／連結）與 `primary-solid`（實心按鈕）刻意分開；`error`／`error-solid` 同理；`hover` token 避免深色下越 hover 越暗。
 - Alpine 的 `:class` 只加不減、UnoCSS 產出順序 ≠ 書寫順序 → 狀態改用 `SHELL_CSS` 的 `.is-open`（靠特異性決勝）；要壓過 utilities 的 `.btn` 得用 `body` 前綴（0-1-1）。
 - `<dialog>` 置中要 `.ui-dialog{position:fixed;inset:0;margin:auto;height:fit-content}` —— `fit-content` 不能省（`presetWind4()` 的 `*{margin:0}` 會蓋掉）。
