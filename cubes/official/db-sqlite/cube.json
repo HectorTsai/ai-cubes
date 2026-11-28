@@ -3,11 +3,11 @@
   "id": "official.db.sqlite",
   "name": "SQLite 資料庫",
   "nameEn": "sqlite-db-cube",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "type": "db-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
-  "entry": "dist/index.js",
+  "entry": "src/index.ts",
   "configSchema": "config.schema.json",
   "provides": [
     {

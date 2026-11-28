@@ -3,9 +3,9 @@
  *
  * ## 這個 Cube 的角色
  *
- * 平台的七大插槽之一 `db` 預設綁定它，所以平台的系統資料（帳號、API Key、
- * 綁定、稽核、Skill、Assistant…）就存在它的檔案裡。管理員可以把 `db` 插槽
- * 改綁到別的 db-cube，資料就會跟著搬到那個資料庫。
+ * 平台的 `db` 插槽預設綁定它，所以平台的系統資料（帳號、API Key、綁定、稽核、
+ * Skill、Assistant…）就存在它的檔案裡。管理員可以把 `db` 插槽改綁到別的 db-cube，
+ * 資料就會跟著搬到那個資料庫。
  *
  * 開發者的業務資料**不經過**這裡：那是 BYO DB，開發者自己準備資料庫並綁
  * 自己的 db-cube。「平台自己用」與「開發者用」是兩個不同的 installation，
@@ -20,15 +20,16 @@
  * - `begin()` / `commit()` / `rollback()` —— 交易
  *
  * 有能力提供這三個方法，才算得上 `db.platform`（見 cube.json 的 provides）。
- * 只有 `db.provider` 的 db-cube（例如 `official.db.mariadb@1.3.x`）可以給開發者
+ * 只有 `db.provider` 的 db-cube（例如 `official.db.mariadb`）可以給開發者
  * 業務資料用，但**不能**當平台資料庫 —— 綁定時會明確拒絕，理由寫在設定頁。
  *
  * @module
  */
-
 import { Database } from "bun:sqlite";
+import type { SQLQueryBindings } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import type { CubeContext, CubeModule } from "@aicubes/cube-sdk";
 
 /** 識別字：英數字與底線。用於 `select` 的表名／欄位名。 */
 const IDENT = /^[A-Za-z0-9_]{1,64}$/;
@@ -39,38 +40,48 @@ const MAX_SELECT_LIMIT = 200;
 
 class CubeError extends Error {}
 
-function text(value) {
+/** 一列結果。 */
+export type Row = Record<string, unknown>;
+
+/** `query()`／`select()`／`exec()` 共用的回傳。 */
+export interface StatementResult {
+  rows: Row[];
+  rowCount: number;
+  truncated: boolean;
+}
+
+function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function ident(value, label) {
+function ident(value: unknown, label: string): string {
   const name = String(value ?? "");
   if (!IDENT.test(name)) throw new CubeError(`${label} 只能是英數字與底線：${name}`);
   return name;
 }
 
 /** 把 `?` 佔位符的參數統一成 bun:sqlite 接受的形態。 */
-function normalizeParams(params) {
+function normalizeParams(params: unknown): SQLQueryBindings[] {
   if (params === undefined || params === null) return [];
   if (!Array.isArray(params)) throw new CubeError("params 必須是陣列");
   return params.map((value) => {
     if (value === undefined) return null;
     if (typeof value === "boolean") return value ? 1 : 0;
     if (typeof value === "bigint") return Number(value);
-    return value;
+    return value as SQLQueryBindings;
   });
 }
 
 export default {
-  async create(ctx) {
+  async create(ctx: CubeContext) {
     const config = ctx.config ?? {};
     const path = text(config.path);
     if (!path) throw new CubeError("db-cube 設定缺少 path（本機資料庫檔案路徑）");
 
-    let db = null;
+    let db: Database | null = null;
     let depth = 0;
 
-    function open() {
+    function open(): Database {
       if (db) return db;
       mkdirSync(dirname(path), { recursive: true });
       db = new Database(path, { create: true });
@@ -87,7 +98,11 @@ export default {
      * 用 `columnNames` 判斷它是讀還是寫，而不是用字串開頭猜 —— `WITH …`
      * 開頭的也可能是 SELECT，`INSERT … RETURNING` 也會回傳列。
      */
-    function runStatement(statement, params, maxRows) {
+    function runStatement(
+      statement: string,
+      params: SQLQueryBindings[],
+      maxRows: number,
+    ): StatementResult {
       const handle = open();
       let prepared;
       try {
@@ -101,7 +116,7 @@ export default {
           return { rows: [], rowCount: Number(info?.changes ?? 0), truncated: false };
         }
         const rows = prepared.all(...params);
-        const list = Array.isArray(rows) ? rows : [];
+        const list = Array.isArray(rows) ? (rows as Row[]) : [];
         return {
           rows: list.slice(0, maxRows),
           rowCount: Math.min(list.length, maxRows),
@@ -146,7 +161,7 @@ export default {
        *
        * 回傳的是「這次執行看到的列」；寫入語句的 `rowCount` 是受影響的列數。
        */
-      query(input = {}) {
+      query(input: { statement?: unknown; params?: unknown; maxRows?: unknown } = {}): StatementResult {
         let body = String(input.statement ?? "").trim();
         if (!body) throw new CubeError("沒有 SQL 可執行");
         body = body.replace(/;\s*$/, "");
@@ -166,7 +181,7 @@ export default {
        * 刻意不回傳結果集：這個方法的存在理由是「平台的 schema 是一串語句」，
        * 不是拿來查資料的。要拿資料請用 `query`。
        */
-      exec(input = {}) {
+      exec(input: { sql?: unknown } = {}) {
         const sql = String(input.sql ?? "").trim();
         if (!sql) throw new CubeError("沒有 SQL 可執行");
         if (depth > 0) throw new CubeError("交易中不能執行 exec（DDL 會隱式 COMMIT）");
@@ -211,27 +226,29 @@ export default {
        * `where` 只做等值（欄位 → 值），不支援運算子：需要複雜條件時那是
        * 「該建一張檢視表」的訊號，不是放寬這裡。
        */
-      select(input = {}) {
+      select(
+        input: { table?: unknown; columns?: unknown; where?: unknown; limit?: unknown } = {},
+      ): StatementResult {
         const table = ident(input.table, "table");
         const columns =
           Array.isArray(input.columns) && input.columns.length > 0
             ? input.columns.map((column) => ident(column, "column"))
             : ["*"];
 
-        const clauses = [];
-        const params = [];
+        const clauses: string[] = [];
+        const params: SQLQueryBindings[] = [];
         if (input.where !== undefined && input.where !== null) {
           if (typeof input.where !== "object" || Array.isArray(input.where)) {
             throw new CubeError("where 必須是物件（欄位 → 等值）");
           }
-          for (const [column, value] of Object.entries(input.where)) {
+          for (const [column, value] of Object.entries(input.where as Record<string, unknown>)) {
             const name = ident(column, "column");
             if (value === null) {
               clauses.push(`"${name}" IS NULL`);
               continue;
             }
             clauses.push(`"${name}" = ?`);
-            params.push(value);
+            params.push(value as SQLQueryBindings);
           }
         }
 
@@ -253,4 +270,4 @@ export default {
       },
     };
   },
-};
+} satisfies CubeModule;
