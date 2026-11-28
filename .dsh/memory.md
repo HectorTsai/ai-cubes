@@ -11,7 +11,7 @@
 - 驗證基線（2026-11-28）：`bun test` **685 pass / 0 fail（64 檔）**；`bunx tsc --noEmit` 乾淨。
 - 架構：單節點＝一台部署＝一顆機器人＝一個擁有者。只有一個庫 `data/system.db`（`SYSTEM_SCHEMA_VERSION = 3`、**21 張表**；名單唯一來源 `packages/kernel/src/platform-tables.ts` 的 `PLATFORM_TABLES`）。**沒有 migration 鏈**：改 schema ＝ 刪庫重跑 setup，版本落後只補表並示警。
 - 六顆核心插槽（`core: true`）：`ai`(head)、`agent`(body)、`embedding`(handLeft)、`systemone`(handRight)、`policy`(footLeft)、`schedule`(footRight)；`db`／`store`／`auth`／`downstream`／`marketplace`／`audit`／`upline` 皆 `core: false`（rack 選配）。插槽定義共 13 份 `cubes/resources/official/slot.*.json`。
-- 服務現況（2026-11-28 22:2x）：**跑在 `:7000`**（`pid 456482`、PPID=1、內部 8788 只綁 127.0.0.1），`AICUBES_PUBLIC_URL=http://DUI-N303:7000`；**尚未 setup**（`users` 0、`cube_installations` 0、`settings` 只有 `cubes.official_seeded`、13 份插槽定義、15 顆官方 cube 已進庫），`/setup` 200、`/` 與 `/login` → 302 `/setup`。setup 交由使用者自己跑（要驗流程）。起法：`AICUBES_PORT=7000 AICUBES_PUBLIC_URL=http://DUI-N303:7000 setsid nohup bun apps/ai-cubes/src/index.ts >> data/logs/server.log 2>&1 < /dev/null &`。
+- 服務現況（2026-11-28 22:5x）：**跑在 `:7000`**（`pid 473900`、PPID=1、內部 8788 只綁 127.0.0.1），`AICUBES_PUBLIC_URL=http://DUI-N303:7000`；**尚未 setup**，而且為了讓 15 顆 TS cube 乾淨落地，`data/system.db`（含 `-wal`／`-shm`，舊的種子版本）已移到 `/tmp/aicubes-db-before-ts-20261128/`、`data/shelf` 與 `data/cubes` 重建 → 現在是 15 筆 cube 版本（全部各一版）＋13 份插槽定義，`/setup` 200、`/` 與 `/login` → 302 `/setup`，setup 交由使用者自己跑。起法：`AICUBES_PORT=7000 AICUBES_PUBLIC_URL=http://DUI-N303:7000 setsid nohup bun apps/ai-cubes/src/index.ts >> data/logs/server.log 2>&1 < /dev/null &`。
 
 ## 待辦
 
