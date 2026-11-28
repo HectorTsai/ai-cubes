@@ -4,12 +4,22 @@
  */
 import { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
+import type { CubeContext, CubeModule } from "@aicubes/cube-sdk";
+
+/** `store.provider ^1.0` 的介面（平台只用這幾個方法）。 */
+export interface LocalStoreInstance {
+  put(key: string, bytes: Uint8Array): Promise<{ key: string; size: number }>;
+  get(key: string): Promise<Uint8Array | null>;
+  delete(key: string): Promise<{ key: string }>;
+  list(prefix?: string): Promise<string[]>;
+  describe(): Promise<{ engine: string; baseDir: string; note: string }>;
+}
 
 export default {
-  async create(ctx) {
+  async create(ctx: CubeContext): Promise<LocalStoreInstance> {
     const baseDir = resolve(String(ctx.config.baseDir || "data/store"));
 
-    const resolveKey = (key) => {
+    const resolveKey = (key: string): string => {
       const target = resolve(baseDir, String(key));
       if (target !== baseDir && !target.startsWith(baseDir + sep)) {
         throw new Error(`store key escapes base dir: ${key}`);
@@ -46,4 +56,4 @@ export default {
       },
     };
   },
-};
+} satisfies CubeModule;

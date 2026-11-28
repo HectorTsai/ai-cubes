@@ -3,11 +3,11 @@
   "id": "official.policy.basic",
   "name": "基礎防護政策",
   "nameEn": "basic-guard-policy-cube",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "type": "policy-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
-  "entry": "dist/index.js",
+  "entry": "src/index.ts",
   "configSchema": "config.schema.json",
   "provides": [
     {
