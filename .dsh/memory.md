@@ -7,12 +7,12 @@
 
 ## 目前狀態
 
-- 版本：平台規劃書 **v8.38**、應用層 **v1.74**、單節點架構規格 **v0.23**、系統資料庫規格 **v0.7**。
-- 驗證基線（2026-11-28）：`bun test` **800 pass / 0 fail（72 檔）**；`bunx tsc --noEmit` 乾淨；`.run/verify-ai-settings.ts` 13/13、`.run/verify-cube-settings.ts` 34/34。
+- 版本：平台規劃書 **v8.38**、應用層 **v1.75**、單節點架構規格 **v0.23**、系統資料庫規格 **v0.7**。
+- 驗證基線（2026-11-28）：`bun test` **808 pass / 0 fail（73 檔）**；`bunx tsc --noEmit` 乾淨；`.run/verify-ai-settings.ts` 13/13、`.run/verify-cube-settings.ts` 34/34。
 - 架構：單節點＝一台部署＝一顆機器人＝一個擁有者。只有一個庫 `data/system.db`（`SYSTEM_SCHEMA_VERSION = 3`、**21 張表**；名單唯一來源 `packages/kernel/src/platform-tables.ts` 的 `PLATFORM_TABLES`）。**沒有 migration 鏈**：改 schema ＝ 刪庫重跑 setup，版本落後只補表並示警。
 - **cube 的相對路徑一律接 `ctx.paths.root`（＝`AICUBES_ROOT`），不是 `process.cwd()`**：`marketplace.local` 2.0.1、`store.local` 1.3.1 修的都是這個（換過資料目錄之後，前者對外回空清單、後者把檔案寫到別的地方）。`loadSetting()` 拿不到 `paths`（`CubeSettingContext` 只有 `id`／`version`／`log`），所以這種修法只能在 `create()`。
 - 六顆核心插槽（`core: true`）：`ai`(head)、`agent`(body)、`embedding`(handLeft)、`systemone`(handRight)、`policy`(footLeft)、`schedule`(footRight)；`db`／`store`／`auth`／`downstream`／`marketplace`／`audit`／`upline` 皆 `core: false`（rack 選配）。插槽定義共 13 份 `cubes/resources/official/slot.*.json`。
-- 服務現況（2026-11-28 23:3x）：**跑在 `:7000`**（`pid 494962`、PPID=1、內部 8788 只綁 127.0.0.1），`AICUBES_PUBLIC_URL=http://DUI-N303:7000`；**尚未 setup**，而且為了讓 15 顆 TS cube 乾淨落地，`data/system.db`（含 `-wal`／`-shm`，舊的種子版本）已移到 `/tmp/aicubes-db-before-ts-20261128/`、`data/shelf` 與 `data/cubes` 重建 → 現在是 15 顆 cube ＋ **22 筆版本**（`ai.openai-compatible`、`db.mariadb`、`embedding.openai-compatible`、`downstream.basic`、`schedule.basic`、`store.local`、`systemone.jev-compatible` 各有新舊兩版，貨架 index 的 `versions` 陣列兩版都留）＋13 份插槽定義，`/setup` 200、`/` 與 `/login` → 302 `/setup`，setup 交由使用者自己跑。起法：`AICUBES_PORT=7000 AICUBES_PUBLIC_URL=http://DUI-N303:7000 setsid nohup bun apps/ai-cubes/src/index.ts >> data/logs/server.log 2>&1 < /dev/null &`（開機日誌要看到 `seeded 6 official cube(s) into the library`）。
+- 服務現況（2026-11-29 00:0x）：**跑在 `:7000`**（`pid 514324`、PPID=1、內部 8788 只綁 127.0.0.1），`AICUBES_PUBLIC_URL=http://DUI-N303:7000`；**尚未 setup**，而且為了讓 15 顆 TS cube 乾淨落地，`data/system.db`（含 `-wal`／`-shm`，舊的種子版本）已移到 `/tmp/aicubes-db-before-ts-20261128/`、`data/shelf` 與 `data/cubes` 重建 → 現在是 15 顆 cube ＋ **22 筆版本**（`ai.openai-compatible`、`db.mariadb`、`embedding.openai-compatible`、`downstream.basic`、`schedule.basic`、`store.local`、`systemone.jev-compatible` 各有新舊兩版，貨架 index 的 `versions` 陣列兩版都留）＋13 份插槽定義，`/setup` 200、`/` 與 `/login` → 302 `/setup`，setup 交由使用者自己跑。起法：`AICUBES_PORT=7000 AICUBES_PUBLIC_URL=http://DUI-N303:7000 setsid nohup bun apps/ai-cubes/src/index.ts >> data/logs/server.log 2>&1 < /dev/null &`（開機日誌要看到 `seeded 6 official cube(s) into the library`）。
 
 ## 待辦
 
@@ -30,6 +30,9 @@
 - **`writeOnly` 一定要原樣交回 `secrets`**：表單留空＝不變更，平台交給 `saveSetting()` 的是**舊值**；只回 `data` 不回 `secrets` 會把金鑰／密碼清掉（`ai`／`embedding`／`systemone` 的 API Key、`db.mariadb` 的 `password` 都靠這條）。
 - `index.json` 舊格式要等所有下線更新才能拆；下線不回報版本、這裡量不到，只能一直標 `Deprecation: true`。
 - `cubes/official/marketplace-local/cube.json` 的 `description` 還寫「含授權就不上架」（實際可上架、只是不出貨），等它下次改版修。
+- **第 3 步的申請結果沒有回寫畫面**：`applyForUpline()` 回 `{ id, status }`，但 `routes/setup.ts`
+  只 `redirect('/setup?step=4')`，`SetupViewState.notice` 只在失敗時走錯誤提示。所以規劃書 §6 說的
+  「`approved`＝已接通／`pending`＝等對方同意」兩種字**目前看不到**（要接就在 route 設 `notice`，不必改 view）。
 - 貼上端點不會自動拉模型清單，仍要按「抓取選項」（由 cube 的 `options()` 提供）。
 - 契約 JSON Schema 匯出（`toJSONSchema`）不存在；「AI 產生的 cube 自動跑契約測試、且能在安裝前呼叫」的工裝也缺。
 
@@ -194,6 +197,13 @@
 - 顏色走 `--c-*` CSS 變數（`:root` 淺色／`.dark` 深色成對，現 40 個）；`localStorage['aicubes-theme']`；`themeHead()` 在 `<head>` 同步掛 `.dark` 避免閃爍。
 - `primary`（文字／連結）與 `primary-solid`（實心按鈕）刻意分開；`error`／`error-solid` 同理；`hover` token 避免深色下越 hover 越暗。
 - Alpine 的 `:class` 只加不減、UnoCSS 產出順序 ≠ 書寫順序 → 狀態改用 `SHELL_CSS` 的 `.is-open`（靠特異性決勝）；要壓過 utilities 的 `.btn` 得用 `body` 前綴（0-1-1）。
+- **setup 精靈的步驟列是 `SETUP_CSS` 的 `.setup-steps`／`.setup-step`**（`views/setup.ts` 的 `stepper()`）：
+  版型抄 HyperUI Steps 的「分組＋當前步驟高亮」（MIT），五格、當前那格底色＋左右箭頭切角，
+  `is-current`／`is-done` 用特異性決勝（跟 `.shell-chat.is-open` 同一招）。三個坑：
+  ① 當前格底色 `--c-setup-current` **必須實色**，半透明會被箭頭疊成更深的三角形；
+  ② 5 欄一欄約 120px，`grid-template-columns` 要 `minmax(0,1fr)`（純 `1fr` 會被中文標題撐破卡片），
+  說明限 6 個全形字；③ 手機（<40rem）是直的五行單行版，40rem 以上才並成五欄並畫箭頭
+  （五列各兩行會讓 380px 螢幕的步驟列吃掉 260px）。箭頭只在 `:first-child`／`:last-child` 收邊。
 - `<dialog>` 置中要 `.ui-dialog{position:fixed;inset:0;margin:auto;height:fit-content}` —— `fit-content` 不能省（`presetWind4()` 的 `*{margin:0}` 會蓋掉）。
 - template literal 裡不能出現反引號（`ALPINE_BOOT`／`SHELL_CSS`／`DIALOG_CSS` 都因此被截斷，`tsc` 噴的卻是無關的怪錯）。
 - 晶片文案與點擊結果共用 `definitionUpdateState()`（`latest`／`available`／`downgrade`／`unknown`），不許文案先於狀態下結論。

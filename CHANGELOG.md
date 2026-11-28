@@ -8,6 +8,49 @@
 
 ## [Unreleased]
 
+### Setup 精靈換版型：分組步驟列（HyperUI Steps）＋ 卡片抬頭統一（應用層 v1.75）
+
+`/setup` 是全站第一印象，也是唯一在「還沒有任何帳號」時就看得到的頁面。原本的進度條是自製的
+「圓點＋橫線」（`.steps`／`.step`，daisyUI 語彙、但這個專案沒有 daisyUI，靠 `SETUP_CSS` 自己畫），
+五個步驟只有深淺兩種灰，看不出「走過」與「還沒到」；卡片裡又只有一個 H1，說明塞在每一步
+表單的第一行 —— 換一步就換一種版面節奏。
+
+**步驟列換版**：改成 HyperUI Steps 的 *Grouped with title and description, with highlighted
+current step*（MIT，`hyperui.dev/components/application/steps`）。每格是「圖示＋標題＋一行說明」，
+當前那格上底色、左右各伸一個箭頭切角，走過的只把字提亮。幾何照原版，顏色與尺寸重畫：
+
+- **5 步不是 3 步**：一欄只剩約 120px，圖示縮到 18px、說明 11px（限 6 個全形字內），
+  並用 `minmax(0,1fr)` —— 純 `1fr` 的最小值跟著內容走，中文標題一長就會撐破卡片。
+- **不寫 `dark:`**：本站主題是 `.dark` 祖先 ＋ CSS 變數（§4.7），兩套混用會出現「淺色對、
+  深色某幾格還是淺色」。一律走 `--c-*`。
+- **當前格底色是新的實色 token `--c-setup-current`**（淺 `#eaf1fe`／深 `#1b2b45`）：
+  箭頭切角必須跟格子同色，半透明疊兩層會加倍、箭頭浮出一塊更深的三角形。
+- **手機直的五行**（「圖示｜標題 說明」一行）、40rem 以上才並成五欄並畫箭頭：
+  五列各塞兩行時，380px 的螢幕光步驟列就吃掉 260px，表單被推出第一屏。
+- 狀態用 `.is-current`／`.is-done`（特異性 0-2-0，不靠 UnoCSS 的產出順序）；當前那格有
+  `aria-current="step"`，走過的補一句 sr-only「已完成」—— 只看顏色深淺的話，讀螢幕的人分不出來。
+
+**卡片抬頭統一**：`STEPS` 多了 `title`／`desc`／`blurb`，標題與說明從各步表單第一行搬到卡片
+抬頭（第幾步／共幾步 → H1 → 說明），表單裡只留要填的欄位。順手把被 `grid` 拉滿寬的按鈕
+包進 `flex`（`.grid` 的 item 會 stretch，藍色按鈕以前橫著佔滿 600px），並把整頁垂直置中
+（`min-h-screen` ＋ `justify-center`；內容比視窗高時容器自然長高，不會被切掉）。
+
+**沒有動的**：紅色警語（平台規劃書 §1.3 的硬要求，「⚠️ 請確保此服務尚未對公網暴露」）
+文字一個字沒改，仍是 `alert-error` ＋ `role="alert"`，只把 `text-base font-semibold` 收成
+一行小字 —— 它要一直在，但不是這一頁的主角。路由、`SetupViewState`、五步的動作全不變。
+
+**測試**：新增 `apps/ai-cubes/src/views/setup.test.ts`（8 條）—— 警語在每一步且是 error 色、
+五格只有一個 `aria-current`、走過的格數對得上 `step`、抬頭標題跟得上步數、表單 action 對得上、
+深淺兩組 `--c-setup-current` 都在且不是半透明、站台名稱會跳脫。
+
+**文件**：應用層規劃書 §4.7（新 token 與「為什麼是實色」）、§6 第 1 點（畫面結構，並記下
+已知落差：`applyForUpline()` 回 `{ id, status }`，但 route 沒寫回 `notice`，所以
+「approved／pending 兩種字」目前沒有畫面）。
+
+**驗證**：`bun test` 808 pass、`bunx tsc --noEmit` 乾淨；另外用 chromium headless 起一個
+獨立實例（暫存 root），真的走完 0 → 1 → 2 → 3 → 4 五步並截圖（淺色／深色／390px 手機），
+量過每一格 112–119px、五格的標題與說明都沒有溢出，箭頭也不會壓到圖示。
+
 ### 另外五顆官方 cube 補上 `loadSetting()`／`saveSetting()`，順手修掉 `store.local` 的路徑 bug（平台 v8.38）
 
 上一版只做了 `ai.openai-compatible`（當範本）。這一版把「**schema 說不出來的錯**」在
