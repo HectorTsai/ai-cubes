@@ -146,9 +146,9 @@ describe("助手編輯頁：可用工具（平台提供）", () => {
     });
     // 每一顆平台工具都要有一個勾選框；名字就是信封 `allow.tools` 的依據。
     expect(html).toContain('name="toolNames"');
-    expect(html).toContain('value="workspace_status"');
+    expect(html).toContain('value="platform_status"');
     // 勾了的要有 checked（在 value 後面那個區塊），沒勾的不能也被勾起來。
-    const checkedBlock = html.slice(html.indexOf('value="workspace_status"'), html.indexOf('value="workspace_status"') + 200);
+    const checkedBlock = html.slice(html.indexOf('value="platform_status"'), html.indexOf('value="platform_status"') + 200);
     expect(checkedBlock).toContain("checked");
     // 說明「勾了就給、沒勾就不給」，避免管理員以為平台會自動開。
     expect(html).toContain("勾了就給、沒勾就不給");
@@ -160,8 +160,8 @@ describe("助手編輯頁：可用工具（平台提供）", () => {
       assistant: assistant({ id: "ast_t2", slug: "pure-helper" }),
       skills: [],
     });
-    expect(html).toContain('value="workspace_status"');
-    const block = html.slice(html.indexOf('value="workspace_status"'), html.indexOf('value="workspace_status"') + 200);
+    expect(html).toContain('value="platform_status"');
+    const block = html.slice(html.indexOf('value="platform_status"'), html.indexOf('value="platform_status"') + 200);
     expect(block).not.toContain("checked");
     expect(html).not.toContain("平台目前沒有提供任何工具");
   });

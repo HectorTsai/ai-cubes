@@ -319,10 +319,18 @@ async function executeInWorkspace(
 
   const aiDetail = await resolveSlotDetail(deps.store, "ai");
   const aiInstallation = aiDetail.installation;
-  if (!aiInstallation) throw Errors.platformNotReady("工作區尚未綁定人工智慧插槽");
-  const aiSecret = await getInstallationSecret(deps.store, aiInstallation.id, "OPENAI_API_KEY");
-  if (!aiSecret) {
-    throw Errors.aiSecretMissing();
+  if (!aiInstallation) throw Errors.platformNotReady("平台尚未綁定人工智慧插槽");
+  // 金鑰的**名字**由那顆 Cube 的 manifest 宣告（`secrets[]`），平台不該認識
+  // `OPENAI_API_KEY` 這種實作細節：否則換一顆走別的端點、用別把金鑰的 ai-cube
+  // 就得改平台。宣告成 `required` 卻沒有值＝這一場跑不起來，先擋下來。
+  const sealedSecrets: Record<string, string> = {};
+  for (const declared of aiInstallation.version.manifest.secrets ?? []) {
+    const secret = await getInstallationSecret(deps.store, aiInstallation.id, declared.key);
+    if (secret) {
+      sealedSecrets[declared.key] = secret.valueEnc;
+    } else if (declared.required) {
+      throw Errors.aiSecretMissing(declared.key);
+    }
   }
 
   const runId = plan.runId;
@@ -391,7 +399,7 @@ async function executeInWorkspace(
     agentResponse = await handleInternalRun(deps, {
       token,
       plan,
-      sealed: { aiApiKey: aiSecret.valueEnc },
+      sealed: { secrets: sealedSecrets },
       input: input.request.input,
     });
   } catch (error) {

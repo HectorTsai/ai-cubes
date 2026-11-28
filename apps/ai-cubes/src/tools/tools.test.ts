@@ -85,13 +85,13 @@ describe("runToolCall（宿主端唯一執行入口）", () => {
 
   test("清單裡有一顆唯讀工具，且規格帶得出去", () => {
     const specs = listToolSpecs();
-    expect(specs.map((spec) => spec.name)).toContain("workspace_status");
-    expect(getTool("workspace_status")?.spec.parameters).toBeDefined();
+    expect(specs.map((spec) => spec.name)).toContain("platform_status");
+    expect(getTool("platform_status")?.spec.parameters).toBeDefined();
   });
 
   test("不在 allow.tools 裡的名字一律拒絕（信封是唯一依據）", async () => {
     const outcome = await runToolCall(ctx(), {
-      name: "workspace_status",
+      name: "platform_status",
       args: {},
       allowed: [],
     });
@@ -110,9 +110,9 @@ describe("runToolCall（宿主端唯一執行入口）", () => {
 
   test("參數不合 schema 時回 tool.bad_args，不執行", async () => {
     const outcome = await runToolCall(ctx(), {
-      name: "workspace_status",
+      name: "platform_status",
       args: { include: "everything" },
-      allowed: ["workspace_status"],
+      allowed: ["platform_status"],
     });
     expect(outcome.ok).toBe(false);
     expect(outcome.errorCode).toBe("tool.bad_args");
@@ -135,12 +135,12 @@ describe("runToolCall（宿主端唯一執行入口）", () => {
       },
     });
     const outcome = await runToolCall(ctx(), {
-      name: "workspace_status",
+      name: "platform_status",
       args: { include: "slots" },
-      allowed: ["workspace_status"],
+      allowed: ["platform_status"],
     });
     expect(outcome.ok).toBe(true);
-    expect(outcome.content).toContain("工作區就緒：否");
+    expect(outcome.content).toContain("平台就緒：否");
     expect(outcome.content).toContain("核心插槽（1 個）");
     expect(outcome.content).toContain("- ai（人工智慧插槽）：未綁定");
     expect(outcome.content).toContain("缺少的插槽：ai（人工智慧插槽）");
@@ -153,13 +153,13 @@ describe("runToolCall（宿主端唯一執行入口）", () => {
     // 這條驗的是「一個插槽定義都沒有」的實話：前面的測試可能裝過定義，先清掉。
     await store.run("DELETE FROM slots");
     const outcome = await runToolCall(ctx(), {
-      name: "workspace_status",
+      name: "platform_status",
       args: { include: "all" },
-      allowed: ["workspace_status"],
+      allowed: ["platform_status"],
     });
     expect(outcome.ok).toBe(true);
     expect(outcome.errorCode).toBeNull();
-    expect(outcome.content).toContain("工作區就緒：否");
+    expect(outcome.content).toContain("平台就緒：否");
     expect(outcome.content).toContain("插槽定義還沒從市集安裝");
     expect(outcome.content).toContain("最近 30 天用量：執行 0 次");
     expect(outcome.sizeBytes).toBeGreaterThan(0);

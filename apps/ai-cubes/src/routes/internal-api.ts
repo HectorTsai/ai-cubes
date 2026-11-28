@@ -27,7 +27,12 @@ export interface InternalMessage {
 export interface InternalRunRequest {
   token: string;
   plan?: ExecutionPlan;
-  sealed?: { aiApiKey?: string };
+  /**
+   * 要交給那顆 Cube 的金鑰：**名字由 Cube 的 manifest 宣告**，平台只負責把
+   * 值解開。以前這裡寫死 `aiApiKey` → `OPENAI_API_KEY`，等於平台偷偷規定
+   * 「AI 插槽的金鑰一定叫這個名字」。
+   */
+  sealed?: { secrets?: Record<string, string> };
   input?: { messages: InternalMessage[] };
 }
 
@@ -160,12 +165,12 @@ export async function handleInternalRun(
     return jsonError(429, "internal.busy", "internal concurrency limit reached");
   }
 
-  let aiApiKey = "";
-  if (sealed?.aiApiKey) {
+  const aiSecrets: Record<string, string> = {};
+  for (const [key, encrypted] of Object.entries(sealed?.secrets ?? {})) {
     try {
-      aiApiKey = decryptSecret(sealed.aiApiKey, config.masterKey);
+      aiSecrets[key] = decryptSecret(encrypted, config.masterKey);
     } catch {
-      return jsonError(500, "internal.secret_error", "cannot decrypt AI secret");
+      return jsonError(500, "internal.secret_error", `cannot decrypt AI secret: ${key}`);
     }
   }
 
@@ -351,7 +356,7 @@ export async function handleInternalRun(
             id: plan.ai.id,
             entry: aiEntry,
             config: plan.ai.config,
-            secrets: { OPENAI_API_KEY: aiApiKey },
+            secrets: aiSecrets,
           },
           // Assistant 的 system prompt 放在所有 system 訊息最前面（領域守門優先）。
           skills: [

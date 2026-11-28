@@ -5,6 +5,7 @@ import type {
   RecentRun,
   SkillRecord,
 } from "@aicubes/kernel";
+import { assistantUsesTool } from "@aicubes/kernel";
 import type {
   CubeVersionRecord,
   MarketplaceCubeEntry,
@@ -2999,7 +3000,7 @@ export function adminAssistantEditPage(input: {
     .map(
       (tool) => `<label class="label cursor-pointer items-start justify-start gap-2">
         <input class="checkbox checkbox-sm checkbox-primary mt-1" type="checkbox" name="toolNames" value="${esc(tool.name)}"
-          ${assistant.toolNames.includes(tool.name) ? "checked" : ""} />
+          ${assistantUsesTool(assistant.toolNames, tool.name) ? "checked" : ""} />
         <span class="label-text text-xs">
           <code class="font-mono">${esc(tool.name)}</code><br />
           <span class="text-base-content/60">${esc(tool.description)}</span>

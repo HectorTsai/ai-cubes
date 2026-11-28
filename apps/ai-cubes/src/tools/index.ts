@@ -1,18 +1,21 @@
 import type { ToolSpec } from "@aicubes/shared";
 import type { ToolContext, ToolDefinition } from "./types";
-import { workspaceStatusTool } from "./workspace-status";
+import { platformStatusTool } from "./platform-status";
 import { validateToolArgs } from "./validate";
 import { capToolContent, TOOL_TIMEOUT_MS } from "./types";
 
 /**
- * 平台內建工具的清單（M1）。
+ * 平台**內建**工具的清單。
  *
- * 為什麼先寫在程式裡、不先做成 cube：工具要能真的被呼叫，缺的是**宿主端的執行器**
- * （權限、計時、稽核、結果截斷），那一段跟「工具有幾顆、叫什麼」無關。先把執行器
- * 做對、用一顆工具打通全链路，之後的 `tool-cube`（規劃書 §5.4 M3）只是把
- * `ToolDefinition` 換成從 cube 載入而已。
+ * 工具的兩個來源：**系統基本內建**（這裡）＋**cube 延伸出來的插槽動作**。
+ * 前者只能在宿主跑（要 `deps.store`，Worker 裡沒有也不該有），後者是插槽的事，
+ * 不歸這支管。所以這份清單永遠很短，而且每一顆都要有「為什麼不能是插槽動作」
+ * 的理由 —— 目前那一顆是平台自己的就緒狀態與用量。
+ *
+ * 執行器（權限、計時、稽核、結果截斷）留在這裡：它跟「工具有幾顆、叫什麼」無關，
+ * 插槽動作進來之後也走同一支 `runToolCall()`。
  */
-const REGISTRY: ToolDefinition[] = [workspaceStatusTool];
+const REGISTRY: ToolDefinition[] = [platformStatusTool];
 
 /** 送給模型的規格（不含實作）。 */
 export function listToolSpecs(): ToolSpec[] {

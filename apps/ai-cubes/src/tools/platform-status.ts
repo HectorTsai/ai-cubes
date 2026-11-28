@@ -3,10 +3,15 @@ import type { ToolDefinition } from "./types";
 import { workspaceReadiness } from "../services/bootstrap";
 
 /**
- * 工作區現況查詢（M1 的第一顆工具，應用層規劃書 §5.5）。
+ * 平台現況查詢（第一顆工具，應用層規劃書 §5.5）。
  *
  * 解決的是最常被問、但模型原本完全看不到的那類問題：「我的插槽綁好了嗎？」
  * 「我現在用的是哪個版本？」「這個月跑了幾次？」
+ *
+ * **名字不再叫 workspace**：單節點之後已經沒有「工作區」這個東西（`workspaces`
+ * 表已刪），它查的是**這台平台**。工具的兩個來源是「系統基本內建」＋「cube
+ * 延伸出來的插槽動作」；這一顆屬於前者 —— 它要讀平台自己的資料庫，而 cube
+ * 在 Worker 裡沒有那種東西（見 `./types.ts` 的 `ToolContext`）。
  *
  * 刻意做成**純讀**：不寫 DB、不連外、不接受使用者提供的 SQL 或表格名。
  * 回傳的是給人看也給模型讀的行式文字，而不是 JSON —— 模型不必再學一份結構，
@@ -16,11 +21,11 @@ function formatNumber(value: number): string {
   return value.toLocaleString("en-US");
 }
 
-export const workspaceStatusTool: ToolDefinition = {
+export const platformStatusTool: ToolDefinition = {
   spec: {
-    name: "workspace_status",
+    name: "platform_status",
     description:
-      "查詢這個工作區目前的狀況：核心插槽各自綁了哪個 Cube 與版本、有沒有缺、" +
+      "查詢這台平台目前的狀況：核心插槽各自綁了哪個 Cube 與版本、有沒有缺、" +
       "以及最近幾天的執行次數與 token 用量。問題若在問「我綁好了嗎／我用的是哪一版／" +
       "我用了多少」就先呼叫這個工具，不要憑印象回答。插槽狀態一律在總覽（/overview）。",
     parameters: {
@@ -49,7 +54,7 @@ export const workspaceStatusTool: ToolDefinition = {
 
     if (include === "all" || include === "slots") {
       const readiness = await workspaceReadiness(ctx.store);
-      lines.push(`工作區就緒：${readiness.ready ? "是" : "否"}`);
+      lines.push(`平台就緒：${readiness.ready ? "是" : "否"}`);
       const core = await listSlots(ctx.store, { core: true });
       if (core.length === 0) {
         lines.push("核心插槽：插槽定義還沒從市集安裝，所以還不知道要綁哪幾個。");

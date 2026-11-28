@@ -25,8 +25,20 @@ export const Errors = {
     new AppError("agent.unavailable", 502, message),
   platformNotReady: (message = "平台尚未完成初始化，請聯絡系統管理員綁定核心插槽") =>
     new AppError("platform.not_ready", 503, message),
-  aiSecretMissing: () =>
-    new AppError("ai.secret_missing", 503, "人工智慧插槽尚未設定 API Key，請聯絡平台管理員"),
+  /**
+   * 人工智慧插槽缺金鑰。
+   *
+   * `key` 是那顆 Cube 的 manifest 宣告的名字（`secrets[].key`）—— 平台不再假設
+   * 它叫 `OPENAI_API_KEY`，所以錯誤訊息要能講出「到底缺哪一把」。
+   */
+  aiSecretMissing: (key?: string) =>
+    new AppError(
+      "ai.secret_missing",
+      503,
+      key
+        ? `人工智慧插槽尚未設定金鑰 ${key}（由那顆 Cube 的 manifest 宣告），請到 /bindings/ai 填入`
+        : "人工智慧插槽尚未設定 API Key，請聯絡平台管理員",
+    ),
   bindingInvalidConfig: (message = "Cube 設定必須是合法 JSON 物件") =>
     new AppError("binding.invalid_config", 400, message),
   cubeUnavailable: (detail = "Cube 不可用") =>

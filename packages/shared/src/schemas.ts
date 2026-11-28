@@ -395,7 +395,10 @@ export const assistantSchema = z
     skillSlugs: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]{1,40}$/)).max(50).default([]),
     useTools: z.boolean().default(true),
     /**
-     * 這個助手可以用哪幾顆**平台工具**（`ToolSpec.name`，例如 `workspace_status`）。
+     * 這個助手可以用哪幾顆工具（`ToolSpec.name`，例如 `platform_status`）。
+     *
+     * 工具的來源有兩個：**系統基本內建**（宿主執行）與 **cube 延伸出來的插槽動作**；
+     * 這份清單不分來源，只管「這個助手准不准用」。
      *
      * 空陣列＝不能用任何工具。工具不是由助手（cube）自己跑，而是「助手要求、平台
      * 執行」，所以這份清單是**白名單**：真正放行時還會再比對一次信封簽過的

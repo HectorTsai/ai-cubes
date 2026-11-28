@@ -150,7 +150,7 @@ function startMockOpenAi() {
                           index: 0,
                           id: "call_mock_1",
                           type: "function",
-                          function: { name: "workspace_status", arguments: "" },
+                          function: { name: "platform_status", arguments: "" },
                         },
                       ],
                     },
@@ -438,7 +438,7 @@ describe("executeRun 執行路徑 e2e", () => {
 
       // 第一次送出的請求要帶工具規格（信封 `allow.tools` 的來源）。
       expect(chatRequests[before]?.tools?.map((tool) => tool.function?.name)).toContain(
-        "workspace_status",
+        "platform_status",
       );
 
       // 第二次要把結果以 role:"tool" 回填，內容是真的查到的插槽清單。
@@ -450,9 +450,9 @@ describe("executeRun 執行路徑 e2e", () => {
       const rows = await listAudit(null, { action: "tool.call" });
       expect(rows.length).toBeGreaterThanOrEqual(1);
       expect(rows[0]?.result).toBe("allow");
-      expect(rows[0]?.resource).toBe("workspace_status");
+      expect(rows[0]?.resource).toBe("platform_status");
       const detail = JSON.parse(rows[0]!.detail_json) as Record<string, unknown>;
-      expect(detail.toolName).toBe("workspace_status");
+      expect(detail.toolName).toBe("platform_status");
     },
     30000,
   );
