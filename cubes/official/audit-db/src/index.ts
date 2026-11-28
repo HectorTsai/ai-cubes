@@ -50,6 +50,67 @@
  */
 
 import { createHash } from "node:crypto";
+import type { CubeContext, CubeModule } from "@aicubes/cube-sdk";
+
+/** `?` 佔位符的參數型別（與平台 store 的 `SqlParam` 一致）。 */
+type SqlParam = string | number | bigint | boolean | null | Uint8Array;
+
+/**
+ * `ctx.slots.db`＝db 插槽注入的平台資料庫連線。
+ *
+ * 這顆 Cube 沒有自己的連線設定，只用到這四個方法；`create()` 的檢查照原檔
+ * 只驗 `get`／`all`／`run`（少了 `exec` 會在下面建表時才炸，跟以前一樣）。
+ */
+interface DbSlot {
+  get<T = Record<string, unknown>>(sql: string, ...params: SqlParam[]): Promise<T | null>;
+  all<T = Record<string, unknown>>(sql: string, ...params: SqlParam[]): Promise<T[]>;
+  run(sql: string, ...params: SqlParam[]): Promise<void>;
+  exec(sql: string): Promise<void>;
+}
+
+/** `audit_db` 的一列（欄位與 `packages/kernel/src/migrations.ts` 的 v4 一致）。 */
+interface AuditDbRow {
+  id: string;
+  ts: number;
+  actor_type: string;
+  actor_id: string | null;
+  workspace_id: string | null;
+  action: string;
+  resource: string | null;
+  result: string;
+  detail_json: string;
+  hash: string;
+}
+
+/** `append()` 的輸入（平台照契約傳，但這裡還是逐欄位驗形狀）。 */
+interface AuditRecordInput {
+  id?: string | null;
+  ts?: number;
+  actorType?: string | null;
+  actorId?: string | null;
+  workspaceId?: string | null;
+  action?: string | null;
+  resource?: string | null;
+  result?: string | null;
+  detail?: Record<string, unknown> | null;
+}
+
+/** `query()` 的篩選條件；語義與 kernel 的 `AuditFilter` 一致。 */
+interface AuditFilter {
+  platformOnly?: boolean;
+  workspaceId?: string;
+  action?: string;
+  result?: string;
+  since?: number;
+  until?: number;
+  offset?: number;
+  limit?: number;
+}
+
+/** `purge()` 的輸入；沒給 `beforeTs` 就由這顆 Cube 用 `retentionDays` 算。 */
+interface AuditPurgeInput {
+  beforeTs?: number;
+}
 
 /** 這顆 Cube 專用的表；平台換庫時會跟著搬（`packages/kernel/src/platform-tables.ts`）。 */
 const TABLE = "audit_db";
@@ -122,23 +183,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_audit_db_seq ON audit_db(seq);
 CREATE INDEX IF NOT EXISTS idx_audit_db_ts ON audit_db(ts);
 `;
 
-function intIn(value, fallback, min, max) {
+function intIn(value: unknown, fallback: number, min: number, max: number): number {
   const numeric =
     typeof value === "number" ? value : Number.parseInt(String(value ?? "").trim(), 10);
   if (!Number.isFinite(numeric)) return fallback;
   return Math.min(max, Math.max(min, Math.round(numeric)));
 }
 
-function text(value) {
+function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function sha256Hex(value) {
+function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
-function sanitizeDetail(detail) {
-  const out = {};
+function sanitizeDetail(detail: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
   if (!detail || typeof detail !== "object") return out;
   for (const [key, value] of Object.entries(detail)) {
     if (!DETAIL_KEYS.has(key)) continue;
@@ -149,9 +210,9 @@ function sanitizeDetail(detail) {
 }
 
 /** 篩選條件 → `WHERE` 片段。參數順序與片段順序一致。 */
-function buildWhere(filter) {
-  const clauses = [];
-  const params = [];
+function buildWhere(filter: AuditFilter): { sql: string; params: SqlParam[] } {
+  const clauses: string[] = [];
+  const params: SqlParam[] = [];
   if (filter.platformOnly) clauses.push("workspace_id IS NULL");
   if (filter.workspaceId) {
     clauses.push("workspace_id = ?");
@@ -167,33 +228,46 @@ function buildWhere(filter) {
     clauses.push("result = ?");
     params.push(filter.result);
   }
-  if (Number.isFinite(filter.since)) {
+  if (typeof filter.since === "number" && Number.isFinite(filter.since)) {
     clauses.push("ts >= ?");
     params.push(filter.since);
   }
-  if (Number.isFinite(filter.until)) {
+  if (typeof filter.until === "number" && Number.isFinite(filter.until)) {
     clauses.push("ts <= ?");
     params.push(filter.until);
   }
   return { sql: clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "", params };
 }
 
+/**
+ * `ctx.slots.db` 是不是一條可用的連線。
+ *
+ * 照原檔只驗 `get`／`all`／`run` 三個方法（`exec` 留到建表時才炸，行為不變）。
+ */
+function isDbSlot(value: unknown): value is DbSlot {
+  // 原檔的檢查接受任何「有 get／all／run 的值」，連函式物件也算；照抄這個寬度。
+  if (!value || (typeof value !== "object" && typeof value !== "function")) return false;
+  const candidate = value as { get?: unknown; all?: unknown; run?: unknown };
+  return (
+    typeof candidate.get === "function" &&
+    typeof candidate.all === "function" &&
+    typeof candidate.run === "function"
+  );
+}
+
 export default {
-  async create(ctx) {
+  async create(ctx: CubeContext) {
     const config = ctx?.config ?? {};
-    const db = ctx?.slots?.db;
-    if (
-      !db ||
-      typeof db.get !== "function" ||
-      typeof db.all !== "function" ||
-      typeof db.run !== "function"
-    ) {
+    const connected = ctx?.slots?.db;
+    if (!isDbSlot(connected)) {
       // 這顆 Cube 沒有自己的連線設定；沒有 db 插槽就什麼都做不了。載入器看到
       // 這個錯誤會停用稽核並記 console.error，平台其餘功能不受影響。
       throw new Error(
         "資料庫稽核日誌需要資料庫插槽的連線（ctx.slots.db）：請先到「平台綁定 → 資料庫插槽」綁好再選用這顆 Cube",
       );
     }
+    // 明確標型別：下面的函式宣告會在閉包裡用它，靠型別註解比靠控制流窄化穩。
+    const db: DbSlot = connected;
     // 這兩個是這顆 Cube 自己的設定；平台不傳也沒關係，有預設值。
     const retentionDays = intIn(config.retentionDays, DEFAULT_RETENTION_DAYS, 1, 3650);
     const pageSize = intIn(config.pageSize, DEFAULT_PAGE_SIZE, 25, MAX_LIMIT);
@@ -202,11 +276,11 @@ export default {
     await db.exec(CREATE_TABLE);
 
     /** 寫入排隊：seq 與 hash 鏈都要求「一次只有一個 append」。 */
-    let tail = Promise.resolve();
+    let tail: Promise<void> = Promise.resolve();
     /** 下一個 seq 的快取；`null` = 還沒問過資料庫。 */
-    let nextSeqCache = null;
+    let nextSeqCache: number | null = null;
 
-    function serialize(task) {
+    function serialize<T>(task: () => Promise<T>): Promise<T> {
       const next = tail.then(task, task);
       tail = next.then(
         () => undefined,
@@ -215,14 +289,16 @@ export default {
       return next;
     }
 
-    async function lastHash() {
-      const row = await db.get(`SELECT hash FROM ${TABLE} ORDER BY seq DESC LIMIT 1`);
+    async function lastHash(): Promise<string> {
+      const row = await db.get<{ hash?: unknown }>(
+        `SELECT hash FROM ${TABLE} ORDER BY seq DESC LIMIT 1`,
+      );
       return typeof row?.hash === "string" ? row.hash : "";
     }
 
-    async function nextSeq() {
+    async function nextSeq(): Promise<number> {
       if (nextSeqCache === null) {
-        const row = await db.get(`SELECT MAX(seq) AS n FROM ${TABLE}`);
+        const row = await db.get<{ n?: unknown }>(`SELECT MAX(seq) AS n FROM ${TABLE}`);
         nextSeqCache = Number(row?.n ?? 0);
       }
       nextSeqCache += 1;
@@ -231,7 +307,7 @@ export default {
 
     return {
       async describe() {
-        const row = await db.get(
+        const row = await db.get<{ n?: unknown; firstTs?: unknown; lastTs?: unknown }>(
           `SELECT COUNT(*) AS n, MIN(ts) AS firstTs, MAX(ts) AS lastTs FROM ${TABLE}`,
         );
         return {
@@ -246,7 +322,7 @@ export default {
         };
       },
 
-      append(record) {
+      append(record?: AuditRecordInput | null) {
         const input = record ?? {};
         const id = text(input.id);
         if (!id) throw new Error("稽核紀錄缺少 id");
@@ -296,16 +372,16 @@ export default {
         });
       },
 
-      async query(filter = {}) {
+      async query(filter: AuditFilter = {}) {
         const offset = Math.max(0, Math.trunc(Number(filter.offset) || 0));
         const limit = Math.min(MAX_LIMIT, Math.max(1, Math.trunc(Number(filter.limit) || pageSize)));
         const where = buildWhere(filter);
-        const totalRow = await db.get(
+        const totalRow = await db.get<{ n?: unknown }>(
           `SELECT COUNT(*) AS n FROM ${TABLE} ${where.sql}`,
           ...where.params,
         );
         // 新 → 舊：第一頁就是最近的紀錄。seq 當第二鍵，同一毫秒的順序才穩定。
-        const rows = await db.all(
+        const rows = await db.all<AuditDbRow>(
           `SELECT * FROM ${TABLE} ${where.sql} ORDER BY ts DESC, seq DESC LIMIT ? OFFSET ?`,
           ...where.params,
           limit,
@@ -314,16 +390,16 @@ export default {
         return { rows, total: Number(totalRow?.n ?? 0) };
       },
 
-      async actions(filter = {}) {
+      async actions(filter: AuditFilter = {}) {
         const where = buildWhere(filter);
-        const rows = await db.all(
+        const rows = await db.all<{ action?: unknown }>(
           `SELECT DISTINCT action FROM ${TABLE} ${where.sql} ORDER BY action LIMIT 500`,
           ...where.params,
         );
         return rows.map((row) => String(row.action));
       },
 
-      purge(input = {}) {
+      purge(input: AuditPurgeInput = {}) {
         // 沒給門檻就用這顆 Cube 自己的保留期算：保留期是這裡的設定，不是平台的。
         const asked = Number(input.beforeTs);
         const beforeTs =
@@ -333,7 +409,10 @@ export default {
         return serialize(async () => {
           // 先數再刪：`run()` 不回受影響列數，而且數與刪放在同一條排隊裡，
           // 中間不會插進一筆 append，回報的數字就是真的刪掉的數字。
-          const row = await db.get(`SELECT COUNT(*) AS n FROM ${TABLE} WHERE ts < ?`, beforeTs);
+          const row = await db.get<{ n?: unknown }>(
+            `SELECT COUNT(*) AS n FROM ${TABLE} WHERE ts < ?`,
+            beforeTs,
+          );
           const deleted = Number(row?.n ?? 0);
           if (deleted > 0) {
             await db.run(`DELETE FROM ${TABLE} WHERE ts < ?`, beforeTs);
@@ -349,4 +428,4 @@ export default {
       },
     };
   },
-};
+} satisfies CubeModule;

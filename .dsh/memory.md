@@ -24,7 +24,7 @@
 - `requiresSlots` 執行期只注入 `db`（`services/audit-sink.ts` 的 `slotHandles()`），其餘插槽還沒做；宣告了未實作的插槽會丟錯→稽核停用。
 - 舊版 Cube 沒有「只留上一版」：`deleteVersion()` 只由手動刪除與背景清理候選觸發（三條件：逾齡 30 天＋舊版＋未綁定）。
 - `config_readiness` 另兩處（`services/bootstrap.ts`／`marketplace-update.ts`）仍直接讀 `installation.config`；改走 `loadSetting()` 等於每個安裝都載一次模組，成本不值得，**刻意不動**。
-- **官方 cube 的 js→ts 搬到一半**：3 顆已改成 `src/index.ts`（見〈Cube 與設定〉），其餘 12 顆還是手寫 `dist/index.js`（仍在 tsconfig 排除範圍）。cube 端型別已可用（`CubeContext`／`CubeModule`），但 15 顆都還沒人實作 `loadSetting()`／`saveSetting()` —— 平台側這兩支早就做好且有測試。
+- **cube 側的 `loadSetting()`／`saveSetting()` 還沒有人實作**：平台側早就做好、也有測試（`services/cube-runtime.ts`＋`routes/cube-save-setting.test.ts`），15 顆官方 cube 仍然全部靠「兩包直接合併／按 `writeOnly` 拆」的預設行為。真正的改進點是「存檔時就報錯」（例如 `ai` 現在要到 `create()` 才檢查 apiKey）。
 - `index.json` 舊格式要等所有下線更新才能拆；下線不回報版本、這裡量不到，只能一直標 `Deprecation: true`。
 - `cubes/official/marketplace-local/cube.json` 的 `description` 還寫「含授權就不上架」（實際可上架、只是不出貨），等它下次改版修。
 - 貼上端點不會自動拉模型清單，仍要按「抓取選項」（由 cube 的 `options()` 提供）。
@@ -103,9 +103,9 @@
 
 - 四類資源 cube／slot／skill／assistant，一律以 zip 在貨架流通。
 - 設定是**兩包**：`config_json`（明文）＋ `secrets`（逐 key 加密）。平台不解析語意、只負責加解密；「怎麼拆、怎麼還原」是該顆 Cube 的事。
-- **官方 cube 改用 TypeScript 原始碼（2026-11-28 起）**：住 `cubes/official/<name>/src/index.ts`，`cube.json` 的 `entry` 指它（Bun 直接 `import()` `.ts`，不需要建置）。cube 端**只能用** `import type { CubeContext, CubeModule } from "@aicubes/cube-sdk"` ＋ `} satisfies CubeModule;` —— **不能匯入執行期程式碼**：cube 是 zip 散布物，裝到別台機器上沒有 `node_modules` 可解析（平台端 import 它的只有 `cube-runtime`／`cube-settings`／`cube-loader`）。
+- **官方 cube 就是 TypeScript 原始碼（2026-11-28 起，15 顆全部）**：住 `cubes/official/<name>/src/index.ts`，`cube.json` 的 `entry` 指它（Bun 直接 `import()` `.ts`，不需要建置）。cube 端**只能用** `import type { CubeContext, CubeModule } from "@aicubes/cube-sdk"` ＋ `} satisfies CubeModule;` —— **不能匯入執行期程式碼**：cube 是 zip 散布物，裝到別台機器上沒有 `node_modules` 可解析（平台端 import 它的只有 `cube-runtime`／`cube-settings`／`cube-loader`）。
 - 搬一顆的固定步驟：寫 `src/index.ts` → 刪 `dist/` → `cube.json` 改 `entry` 並**升版本**（已發布版本不可覆寫）→ `bunx tsc --noEmit`（`cubes` 已在 `include`，cube 程式碼從此真的被檢查）→ `bun test` → `bun .run/verify-cube-ts.ts`（裝到 repo 外的暫存 root，證明沒有執行期依賴）。測試若寫死 `cubes/official/<x>/dist/index.js` 要一起改成 manifest 的 entry（`routes/cube-save-setting.test.ts` 已改成照 manifest 找入口）。
-- 進度：已搬 `policy-basic` 1.3.0、`store-local` 1.3.0、`embedding-openai-compatible` 2.1.0；其餘 12 顆仍是 `dist/index.js`（`ai` 367、`audit` 兩顆 352／376、`db-sqlite` 256、`upline-http` 686、`db-mariadb` 1,072 行是大顆）。
+- 進度：**15/15 全部搬完**（2026-11-28），`cubes/official/*/dist` 已不存在，所有 `entry` 都是 `src/index.ts`，版本各升一個 minor。驗證方式（改任何一顆都重跑）：`bunx tsc --noEmit` → `bun test` → `bun .run/verify-cube-ts.ts`（裝到 repo 外的暫存 root 再載入）→ 必要時起隔離實例看貨架 zip 內容。`scripts/import-official-cubes.ts` 已改用 `packCubeDir()`（以前只認 `dist/`，`src/` 會被當檔案讀）。
 - 兩個選配鉤子：`loadSetting({data, secrets})` → 攤平 JSON（5 秒）／`saveSetting(攤平 JSON)` → `{data, secrets}` 或 `{ok:false, errors}`（15 秒）。沒實作＝按 `writeOnly` 拆（舊行為，15 顆官方 cube 不用改）。唯一入口 `services/cube-runtime.ts` 的 `resolveCubeRuntime()`。
 - `writeOnly` ＝**寫得進去、讀不出來**（不要寫「只寫不讀」「不回顯」「不回頭」）。後果：① 表單不回填、只顯示「已設定（留空不變更）」；② 值不進 `config_json`、改存加密 `secrets`、執行時注入 `ctx.secrets[欄位名]`。第②點是平台多做的，標準只要求「不出現在回應」。
 - **`writeOnly` 的判定必須在型別分支之前**：v8.35 前 `boolean`／`number`／`select`／`x-widget` 的值先被型別分支接走 → 明文寫進 `config_json` 且不報錯，畫面卻顯示「已設定」（只有實作 `saveSetting()` 的 cube 會被補救，官方 15 顆全沒實作＝15/15 走漏）。現由 `packages/cube-loader/src/config-schema.ts` 的 `assign()`／`handleEmpty()` 收斂八種型別。**新增型別就會再漏一次，這是本專案最容易重犯的錯。**

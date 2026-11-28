@@ -41,9 +41,59 @@
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { CubeContext, CubeModule } from "@aicubes/cube-sdk";
+
+/**
+ * 落檔的一列（snake_case，跟舊的 `sys_audit_logs` 欄位一致）。
+ *
+ * `hash` 讀檔時還是可能缺（壞行會被跳過，但舊版留下的檔案不保證每列都有），
+ * 所以 `lastHash()` 仍然用 `typeof` 檢查，不因為型別而省略。
+ */
+interface AuditRow {
+  id: string;
+  ts: number;
+  actor_type: string;
+  actor_id: string | null;
+  workspace_id: string | null;
+  action: string;
+  resource: string | null;
+  result: string;
+  detail_json: string;
+  hash?: string;
+}
+
+/** `append()` 的輸入（平台照契約傳，但這裡還是逐欄位驗形狀）。 */
+interface AuditRecordInput {
+  id?: string | null;
+  ts?: number;
+  actorType?: string | null;
+  actorId?: string | null;
+  workspaceId?: string | null;
+  action?: string | null;
+  resource?: string | null;
+  result?: string | null;
+  detail?: Record<string, unknown> | null;
+}
+
+/** `query()` 的篩選條件；語義與 kernel 的 `AuditFilter` 一致，只是這裡在記憶體裡篩。 */
+interface AuditFilter {
+  platformOnly?: boolean;
+  workspaceId?: string;
+  action?: string;
+  result?: string;
+  since?: number;
+  until?: number;
+  offset?: number;
+  limit?: number;
+}
+
+/** `purge()` 的輸入；沒給 `beforeTs` 就由這顆 Cube 用 `retentionDays` 算。 */
+interface AuditPurgeInput {
+  beforeTs?: number;
+}
 
 /** 一筆記錄的欄位白名單；不在名單裡的鍵直接丟掉（規劃書 §4.6）。 */
-const DETAIL_KEYS = new Set([
+const DETAIL_KEYS = new Set<string>([
   "slot",
   "cubeId",
   "cubeVersion",
@@ -98,42 +148,42 @@ const DEFAULT_PAGE_SIZE = 200;
  * `config_json`、手改資料庫），所以這裡還是自己夾一次：拿到 `retentionDays: 0`
  * 的話 `purge()` 會把全部紀錄刪光。
  */
-function intIn(value, fallback, min, max) {
+function intIn(value: unknown, fallback: number, min: number, max: number): number {
   const numeric =
     typeof value === "number" ? value : Number.parseInt(String(value ?? "").trim(), 10);
   if (!Number.isFinite(numeric)) return fallback;
   return Math.min(max, Math.max(min, Math.round(numeric)));
 }
 
-function text(value) {
+function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function sha256Hex(value) {
+function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
 /** 本地時區的 `YYYY-MM-DD`。刻意不用 UTC：管理員看到的是自己的日曆日。 */
-function dayKey(ts) {
+function dayKey(ts: number): string {
   const date = new Date(ts);
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
-function dayStart(key) {
+function dayStart(key: string): number {
   const [year, month, day] = key.split("-").map(Number);
   return new Date(year, month - 1, day, 0, 0, 0, 0).getTime();
 }
 
 /** 該日最後一毫秒。用「隔天 00:00 減 1」算，跨日光節約那天才不會少一小時。 */
-function dayEnd(key) {
+function dayEnd(key: string): number {
   const [year, month, day] = key.split("-").map(Number);
   return new Date(year, month - 1, day + 1, 0, 0, 0, 0).getTime() - 1;
 }
 
-function sanitizeDetail(detail) {
-  const out = {};
+function sanitizeDetail(detail: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
   if (!detail || typeof detail !== "object") return out;
   for (const [key, value] of Object.entries(detail)) {
     if (!DETAIL_KEYS.has(key)) continue;
@@ -144,7 +194,7 @@ function sanitizeDetail(detail) {
 }
 
 /** 過濾條件與 `buildWhere`（kernel）語義一致，只是這裡在記憶體裡篩。 */
-function matches(row, filter) {
+function matches(row: AuditRow, filter: AuditFilter): boolean {
   if (filter.platformOnly && row.workspace_id !== null) return false;
   if (filter.workspaceId && row.workspace_id !== filter.workspaceId) return false;
   const action = text(filter.action);
@@ -156,7 +206,7 @@ function matches(row, filter) {
 }
 
 export default {
-  async create(ctx) {
+  async create(ctx: CubeContext) {
     const config = ctx?.config ?? {};
     const dir =
       text(config.dir) ||
@@ -166,11 +216,11 @@ export default {
     const pageSize = intIn(config.pageSize, DEFAULT_PAGE_SIZE, 25, MAX_LIMIT);
 
     /** 寫入排隊：同一時間只能有一個 append，否則 hash 鏈與檔案 append 都會錯。 */
-    let tail = Promise.resolve();
+    let tail: Promise<void> = Promise.resolve();
     /** 最後一筆的 hash 快取；`null` = 還沒讀過磁碟。 */
-    let lastHashCache = null;
+    let lastHashCache: string | null = null;
 
-    function serialize(task) {
+    function serialize<T>(task: () => Promise<T>): Promise<T> {
       const next = tail.then(task, task);
       tail = next.then(
         () => undefined,
@@ -179,12 +229,13 @@ export default {
       return next;
     }
 
-    async function dayFiles() {
-      let names;
+    async function dayFiles(): Promise<{ key: string; path: string }[]> {
+      let names: string[];
       try {
         names = await readdir(dir);
       } catch (error) {
-        if (error?.code === "ENOENT") return [];
+        // `readdir` 的錯誤在型別上是 `unknown`；只有 `ENOENT` 有意義（目錄還沒建）。
+        if ((error as { code?: unknown } | null)?.code === "ENOENT") return [];
         throw error;
       }
       return names
@@ -193,13 +244,13 @@ export default {
         .sort((left, right) => left.key.localeCompare(right.key));
     }
 
-    async function readRows(path) {
+    async function readRows(path: string): Promise<AuditRow[]> {
       const content = await readFile(path, "utf8");
-      const rows = [];
+      const rows: AuditRow[] = [];
       for (const line of content.split("\n")) {
         if (!line.trim()) continue;
         try {
-          rows.push(JSON.parse(line));
+          rows.push(JSON.parse(line) as AuditRow);
         } catch {
           // 壞行（例如上次寫到一半斷電）跳過，不要讓整個檔案讀不出來。
         }
@@ -208,15 +259,17 @@ export default {
     }
 
     /** 最後一筆的 hash。優先讀快取，沒有就從最後一個檔案倒著找。 */
-    async function lastHash() {
+    async function lastHash(): Promise<string> {
       if (lastHashCache !== null) return lastHashCache;
       const files = await dayFiles();
       for (let index = files.length - 1; index >= 0; index -= 1) {
         const rows = await readRows(files[index].path);
         for (let rowIndex = rows.length - 1; rowIndex >= 0; rowIndex -= 1) {
-          if (typeof rows[rowIndex].hash === "string") {
-            lastHashCache = rows[rowIndex].hash;
-            return lastHashCache;
+          // 先取出來再判斷：`hash` 在型別上是選填，索引存取的窄化不會跨兩次讀取。
+          const hash = rows[rowIndex].hash;
+          if (typeof hash === "string") {
+            lastHashCache = hash;
+            return hash;
           }
         }
       }
@@ -245,7 +298,7 @@ export default {
         };
       },
 
-      append(record) {
+      append(record?: AuditRecordInput | null) {
         const input = record ?? {};
         const id = text(input.id);
         if (!id) throw new Error("稽核紀錄缺少 id");
@@ -295,7 +348,7 @@ export default {
         });
       },
 
-      async query(filter = {}) {
+      async query(filter: AuditFilter = {}) {
         const offset = Math.max(0, Math.trunc(Number(filter.offset) || 0));
         const limit = Math.min(MAX_LIMIT, Math.max(1, Math.trunc(Number(filter.limit) || pageSize)));
         const files = await dayFiles();
@@ -306,7 +359,7 @@ export default {
         });
 
         let total = 0;
-        const rows = [];
+        const rows: AuditRow[] = [];
         // 新 → 舊：分頁第一頁就是最近的紀錄，不用先把整個保留期讀完才拿得到資料。
         for (let fileIndex = wanted.length - 1; fileIndex >= 0; fileIndex -= 1) {
           const fileRows = await readRows(wanted[fileIndex].path);
@@ -320,9 +373,9 @@ export default {
         return { rows, total };
       },
 
-      async actions(filter = {}) {
+      async actions(filter: AuditFilter = {}) {
         const files = await dayFiles();
-        const seen = new Set();
+        const seen = new Set<string>();
         for (const file of files) {
           for (const row of await readRows(file.path)) {
             if (!matches(row, filter)) continue;
@@ -333,7 +386,7 @@ export default {
         return [...seen].sort();
       },
 
-      purge(input = {}) {
+      purge(input: AuditPurgeInput = {}) {
         // 沒給門檻就用這顆 Cube 自己的保留期算：保留期是這裡的設定，不是平台的。
         const asked = Number(input.beforeTs);
         const beforeTs =
@@ -373,4 +426,4 @@ export default {
       },
     };
   },
-};
+} satisfies CubeModule;

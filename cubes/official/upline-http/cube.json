@@ -3,11 +3,11 @@
   "id": "official.upline.http",
   "name": "HTTP 上線",
   "nameEn": "http-upline-cube",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "marketplace-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
-  "entry": "dist/index.js",
+  "entry": "src/index.ts",
   "configSchema": "config.schema.json",
   "provides": [
     {

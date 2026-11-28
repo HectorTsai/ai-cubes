@@ -31,8 +31,8 @@ const CUBE_ENTRY = join(
   "cubes",
   "official",
   "audit-jsonl",
-  "dist",
-  "index.js",
+  "src",
+  "index.ts",
 );
 
 /**
@@ -51,7 +51,12 @@ async function openCubeSink(
     create?: (ctx: unknown) => Promise<unknown>;
   };
   const factory = mod.default ?? mod;
-  const cube = (await factory.create!({ config: { dir, ...config } })) as {
+  const cube = (await factory.create!({
+    id: "official.audit.jsonl",
+    config: { dir, ...config },
+    secrets: {},
+    log: () => {},
+  })) as {
     describe(): Promise<Record<string, unknown>>;
     append(input: unknown): Promise<{ id: string; hash: string }>;
     query(filter: unknown): Promise<{ rows: never[]; total: number }>;

@@ -8,6 +8,30 @@
 
 ## [Unreleased]
 
+### 官方 Cube 全部改成 TypeScript 原始碼（應用層 v1.73）
+
+15 顆官方 cube 原本是手寫的 `cubes/official/<name>/dist/index.js`，而 `tsconfig.json` 把那個目錄整個 `exclude` 掉 —— 3,935 行 cube 程式碼從來沒被 typecheck 過。
+
+**改成「原始碼就是執行檔」**：搬到 `cubes/official/<name>/src/index.ts`，`cube.json` 的 `entry` 指它。Bun 的 `import()` 直接吃 `.ts`，所以不需要建置步驟，cube 也第一次進了 `bunx tsc --noEmit` 的範圍（`tsconfig.json` 開 `allowImportingTsExtensions`）。15 個版本各升一個 minor（例如 `2.0.0` → `2.1.0`）：已發布的 `<id>@<version>` 不可覆寫，換原始碼就要換版本號。
+
+**cube 端只准 `import type`**：cube 是 zip 散布物，裝到別台機器上沒有 `node_modules` 可解析，所以型別契約放在 `@aicubes/cube-sdk`（新增 `CubeContext`／`CubePaths`／`CubeInstance`），執行期預設留在平台（兩包合併、按 `writeOnly` 拆）。寫法固定是：
+
+```ts
+import type { CubeContext, CubeModule } from "@aicubes/cube-sdk";
+
+export default {
+  async create(ctx: CubeContext) { /* ... */ },
+} satisfies CubeModule;
+```
+
+`import type` 在 Bun 執行時被擦除，所以 cube 真的沒有任何外部執行期依賴（`node:*`／`bun` 這種內建模組照舊）。
+
+**逐顆等價驗證**：把新舊兩份用同一個 transpiler 擦掉型別後逐位元組 diff，除了 `ctx.fetch ?? fetch`（原本沒有 `ctx.fetch` 會 TypeError）與三個等價 helper 之外沒有差異；請求的 URL／標頭／body、SSE 事件順序、SQL 字串與錯誤訊息文字都逐字相同。`ai-openai-compatible` 另外跑了 22 個情境的請求／回應比對。
+
+**順手修掉一個地雷**：`scripts/import-official-cubes.ts` 自己組 zip、只特判 `dist/`，cube 搬到 `src/` 之後會把目錄當檔案讀（EISDIR）—— 改用 `packCubeDir()`，跟安裝與貨架種子用同一份位元組。三處文件裡的 `cubes/official/*/dist/index.js` 路徑也一起更新。
+
+驗證：`bun test` **685 pass／0 fail**、`bunx tsc --noEmit` 乾淨；隔離實例開機 → 15 顆官方 cube 全部以 `src/index.ts` 進庫、13 份插槽定義從貨架安裝；再把 15 顆裝進 repo 外的暫存 root（沒有 `node_modules`）逐顆載入，**15/15 成功**。
+
 ### 修掉「`writeOnly` 只對字串欄位有效」的資訊外洩（平台 v8.35）
 
 使用者：「不需要！那是剛好現有的都是 password，之後肯定會有不是 password 但是需要寫入 secrets」，追問後：「這個很嚴重先改」。

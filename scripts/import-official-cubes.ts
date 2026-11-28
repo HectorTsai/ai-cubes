@@ -6,10 +6,9 @@
  *   bun run scripts/import-official-cubes.ts
  */
 
-import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { zipSync } from "fflate";
-import { installCubeFromZip } from "@aicubes/cube-loader";
+import { installCubeFromZip, packCubeDir } from "@aicubes/cube-loader";
 import { getStore, ensureJwtKey, ensureDirs } from "@aicubes/kernel";
 import { loadConfig } from "../apps/ai-cubes/src/config";
 
@@ -32,24 +31,9 @@ const cubeDirs = readdirSync(CUBES_DIR)
   .sort();
 
 for (const dir of cubeDirs) {
-  const cubePath = join(CUBES_DIR, dir);
-  const files = readdirSync(cubePath);
-  const fileMap: Record<string, Uint8Array> = {};
-
-  for (const file of files) {
-    const filePath = join(cubePath, file);
-    if (file === "dist" && readdirSync(filePath).includes("index.js")) {
-      // 將 dist/index.js 放入 zip 根目錄
-      const distFiles = readdirSync(filePath);
-      for (const df of distFiles) {
-        fileMap[`dist/${df}`] = readFileSync(join(filePath, df));
-      }
-    } else {
-      fileMap[file] = readFileSync(filePath);
-    }
-  }
-
-  const bytes = new Uint8Array(zipSync(fileMap));
+  // 打包一律走 `packCubeDir()`：跟安裝、貨架種子用**同一份位元組**。
+  // 以前這裡自己組 fileMap，只認 `dist/`，cube 搬到 `src/` 之後會把目錄當檔案讀（EISDIR）。
+  const bytes = packCubeDir(join(CUBES_DIR, dir));
   zips.push({ id: dir, name: dir, bytes });
   console.log(`[zip] ${dir} → ${bytes.byteLength} bytes`);
 }

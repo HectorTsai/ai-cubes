@@ -32,6 +32,50 @@
  */
 
 import { SQL } from "bun";
+import type { ReservedSQL } from "bun";
+import type { CubeContext, CubeModule } from "@aicubes/cube-sdk";
+
+/**
+ * 一列結果：欄位名 → 值。
+ *
+ * 這裡刻意**不**收窄值型別：驅動回什麼就傳什麼（`BIGINT` 是字串、`JSON` 已經
+ * 解成物件），要不要轉是 `normalizeRows()` 與呼叫端的事。
+ */
+type Row = Record<string, unknown>;
+
+/** 驅動結果集上的欄位描述；MySQL 協定的型別編號在 `type`（`normalizeRows()` 靠它挑欄位）。 */
+interface ResultColumn {
+  name?: unknown;
+  type?: unknown;
+}
+
+/**
+ * 結果集：一列一列的陣列，外加驅動掛在上面的 `columns`。
+ *
+ * 只有 MySQL／MariaDB 的 `columns` 會帶欄位型別（`SELECT` 才會有）；其他語句與
+ * 其他驅動沒有這個屬性，所以它是 optional。
+ */
+type ResultRows = Row[] & { columns?: ResultColumn[] | null };
+
+/** `tableMeta()` 的回傳：一張向量資料表實際的維度與距離函式。 */
+interface TableMeta {
+  table: string;
+  dimensions: number;
+  metric: string;
+}
+
+/** `connectionOptions()` 的覆寫：目前只有「這次要連哪一個庫」。 */
+interface ConnectionOverrides {
+  database?: string;
+}
+
+/** `probe()` 的向量能力實測結果。`reason` 只在不可用時有字（可用是 `null`）。 */
+interface VectorProbe {
+  supported: boolean;
+  metrics: string[];
+  indexUsed: boolean;
+  reason: string | null;
+}
 
 /** 識別字：英數字與底線。跟 MariaDB 的識別字上限（64）取交集，這裡更嚴。 */
 const IDENT = /^[A-Za-z0-9_]{1,48}$/;
@@ -48,7 +92,7 @@ const MAX_SEARCH_LIMIT = 100;
 const MAX_SELECT_LIMIT = 200;
 const MAX_DIMENSIONS = 16383;
 /** 每個距離函式對應的 MariaDB 函式名稱。 */
-const METRIC_FN = {
+const METRIC_FN: Record<string, string> = {
   cosine: "VEC_DISTANCE_COSINE",
   euclidean: "VEC_DISTANCE_EUCLIDEAN",
   dot: "VEC_DISTANCE_DOT",
@@ -73,13 +117,13 @@ const DATABASE_NAME = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
 const CONFIRM_CREATE_DATABASE = "createDatabase";
 
 class CubeError extends Error {
-  constructor(message) {
+  constructor(message: string) {
     super(message);
     this.name = "CubeError";
   }
 }
 
-function text(value) {
+function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
@@ -100,23 +144,23 @@ function text(value) {
  */
 const NUMERIC_COLUMN_TYPES = new Set([0, 1, 2, 3, 8, 9, 246]);
 
-function numberFrom(value) {
+function numberFrom(value: unknown): unknown {
   if (typeof value !== "string") return value;
   if (!/^-?\d+(?:\.\d+)?$/.test(value)) return value;
   const parsed = Number(value);
   return Number.isFinite(parsed) && Math.abs(parsed) <= Number.MAX_SAFE_INTEGER ? parsed : value;
 }
 
-function normalizeRows(rows) {
+function normalizeRows(rows: ResultRows): Row[] {
   const columns = Array.isArray(rows.columns) ? rows.columns : null;
   if (!columns || columns.length === 0) return rows;
-  const numeric = new Set();
+  const numeric = new Set<string>();
   for (const column of columns) {
     if (column && NUMERIC_COLUMN_TYPES.has(Number(column.type))) numeric.add(String(column.name));
   }
   if (numeric.size === 0) return rows;
   return rows.map((row) => {
-    const next = {};
+    const next: Row = {};
     for (const [key, value] of Object.entries(row)) {
       next[key] = numeric.has(key) ? numberFrom(value) : value;
     }
@@ -131,10 +175,14 @@ function normalizeRows(rows) {
  * 庫不存在是 `Unknown database`、連不上是 `Failed to connect`，
  * **而且主機打錯跟連接埠沒開都是後者** —— 所以不能寫成「主機不存在」。
  */
-function friendly(error) {
+function friendly(error: unknown): CubeError {
   const message = error instanceof Error ? error.message : String(error);
-  const code = error && typeof error === "object" ? error.code : undefined;
-  const errno = error && typeof error === "object" ? error.errno : undefined;
+  // 驅動的錯誤物件多帶 `code`／`errno`（MySQL 協定的錯誤碼），型別上不是 `Error`
+  // 的標準欄位，所以只取這兩個、其餘一律不信。
+  const driverError =
+    error && typeof error === "object" ? (error as { code?: unknown; errno?: unknown }) : undefined;
+  const code = driverError?.code;
+  const errno = driverError?.errno;
   // **1044 一定要排在 1045 前面**：兩者的訊息都長成 `Access denied for user …`，
   // 但 1044 是「這個帳號沒有那個資料庫的權限」、1045 才是帳密錯。混在一起會叫
   // 人去改一組其實正確的密碼（實測：受限帳號 CREATE DATABASE 就是 1044）。
@@ -179,12 +227,12 @@ function friendly(error) {
   return new CubeError(message);
 }
 
-function toCubeError(error) {
+function toCubeError(error: unknown): CubeError {
   return error instanceof CubeError ? error : friendly(error);
 }
 
 /** 把 async 函式包成「錯誤一定是看得懂的一句話」。 */
-function run(fn) {
+function run<T>(fn: () => T | Promise<T>): Promise<T> {
   return Promise.resolve()
     .then(fn)
     .catch((error) => {
@@ -199,7 +247,7 @@ function run(fn) {
  * （協議在 `cubes/docs/README.md`）。所以這裡可以講「資料庫不存在，要建立嗎？」
  * 而不必讓平台知道資料庫是什麼。
  */
-function probeFailure(error, config) {
+function probeFailure(error: unknown, config: Record<string, unknown>) {
   const reason = friendly(error).message;
   const message = error instanceof Error ? error.message : String(error);
   if (!/^Unknown database/.test(message)) return { ok: false, reason };
@@ -225,7 +273,11 @@ function probeFailure(error, config) {
 }
 
 /** 從設定與金鑰組出驅動選項。刻意用物件而不是 URL：密碼有 `@`／`/` 時 URL 會壞掉。 */
-function connectionOptions(config, secrets, overrides = {}) {
+function connectionOptions(
+  config: Record<string, unknown>,
+  secrets: Record<string, string>,
+  overrides: ConnectionOverrides = {},
+): SQL.Options {
   const host = text(config.host);
   if (!host) throw new CubeError("沒有填主機位址");
   const port = Number(config.port ?? 3306);
@@ -255,7 +307,11 @@ function connectionOptions(config, secrets, overrides = {}) {
   };
 }
 
-function connect(config, secrets, overrides = {}) {
+function connect(
+  config: Record<string, unknown>,
+  secrets: Record<string, string>,
+  overrides: ConnectionOverrides = {},
+): SQL {
   return new SQL(connectionOptions(config, secrets, overrides));
 }
 
@@ -266,7 +322,11 @@ function connect(config, secrets, overrides = {}) {
  * 名稱先過 `DATABASE_NAME` 才拼進 SQL —— 這也是為什麼這裡可以直接用樣板字串：
  * 反引號與空白根本進不來。不合法就明確回一句「請自己建」，不要偷偷改成別的名字。
  */
-async function createDatabase(config, secrets, name) {
+async function createDatabase(
+  config: Record<string, unknown>,
+  secrets: Record<string, string>,
+  name: string,
+): Promise<{ database: string; created: boolean }> {
   if (!DATABASE_NAME.test(name)) {
     throw new CubeError(
       `資料庫名稱「${name}」不能自動建立（只能用英數字、底線與連字號，最多 64 字元）：` +
@@ -292,7 +352,7 @@ async function createDatabase(config, secrets, name) {
   }
 }
 
-async function closeQuietly(sql) {
+async function closeQuietly(sql: SQL | null): Promise<void> {
   if (!sql) return;
   try {
     await sql.close();
@@ -307,7 +367,10 @@ async function closeQuietly(sql) {
  * 名稱已經帶前綴時不重複加 —— 呼叫端從 `describe()` 拿到的是全名，再拿回來用
  * 不該變成 `aicubes_aicubes_x`。
  */
-function resolveTable(config, name) {
+function resolveTable(
+  config: Record<string, unknown>,
+  name: unknown,
+): { full: string; quoted: string } {
   const raw = text(name);
   if (!raw) throw new CubeError("沒有指定資料表名稱");
   const prefix = text(config.tablePrefix);
@@ -325,7 +388,7 @@ function resolveTable(config, name) {
  * 欄位名。和資料表名分開，是因為這裡沒有前綴規則：`select` 的欄位就是使用者
  * 自己表上的欄位，原樣驗證就好。
  */
-function resolveColumn(name) {
+function resolveColumn(name: unknown): string {
   const raw = text(name);
   if (raw === "*") return "*";
   if (!IDENT.test(raw)) {
@@ -334,7 +397,7 @@ function resolveColumn(name) {
   return `\`${raw}\``;
 }
 
-function embeddingText(embedding, dimensions) {
+function embeddingText(embedding: unknown, dimensions: number): string {
   if (!Array.isArray(embedding)) throw new CubeError("embedding 必須是數字陣列");
   if (embedding.length !== dimensions) {
     throw new CubeError(`這個資料表是 ${dimensions} 維，你送來 ${embedding.length} 維`);
@@ -349,7 +412,7 @@ function embeddingText(embedding, dimensions) {
 }
 
 /** JSON 欄位在 Bun 已經被解析成物件，但換驅動／舊伺服器可能回字串，所以兩種都收。 */
-function parseMetadata(value) {
+function parseMetadata(value: unknown): unknown {
   if (value === null || value === undefined) return null;
   if (typeof value === "string") {
     try {
@@ -368,8 +431,8 @@ function parseMetadata(value) {
  * 距離函式只存在於 `SHOW CREATE TABLE` 的 `DISTANCE='cosine'`。
  * 沒有這個資料表就回 `null` —— 呼叫端自行決定是「要先建立」還是「忽略」。
  */
-async function tableMeta(sql, full) {
-  const rows = await sql.unsafe(
+async function tableMeta(sql: SQL, full: string): Promise<TableMeta | null> {
+  const rows = await sql.unsafe<Row[]>(
     `SELECT column_type AS type FROM information_schema.columns
       WHERE table_schema = DATABASE() AND table_name = ? AND column_name = 'embedding'`,
     [full],
@@ -391,7 +454,7 @@ async function tableMeta(sql, full) {
 }
 
 /** 實測某個距離函式存不存在；版本號推不出來（13.0.2 就缺 DOT）。 */
-async function hasFunction(sql, name) {
+async function hasFunction(sql: SQL, name: string): Promise<boolean> {
   try {
     await sql.unsafe(`SELECT ${name}(VEC_FromText('[1,0]'), VEC_FromText('[0,1]')) AS d`);
     return true;
@@ -410,10 +473,10 @@ async function hasFunction(sql, name) {
  * 只處理三種會讓 `;` 失去意義的情況：字串、識別字、註解。我們的 DDL 就用到
  * `'{}'`、`'[]'`、`` `key` `` 與 `--` 註解。
  */
-function splitStatements(source) {
-  const parts = [];
+function splitStatements(source: string): string[] {
+  const parts: string[] = [];
   let current = "";
-  let quote = null;
+  let quote: string | null = null;
   for (let i = 0; i < source.length; i += 1) {
     const ch = source[i];
     const next = source[i + 1];
@@ -457,13 +520,24 @@ function splitStatements(source) {
   return parts.map((part) => part.trim()).filter((part) => part.length > 0);
 }
 
-async function releaseQuietly(conn) {
+async function releaseQuietly(conn: ReservedSQL | null): Promise<void> {
   if (!conn) return;
   try {
     await conn.release();
   } catch {
     // 連線已經斷了；釋放不掉不算錯，反正它會自己回收
   }
+}
+
+/**
+ * `probe()` 的環境。
+ *
+ * 使用者按下 `followUp` 的確認按鈕之後，平台把**同一個請求**再送一次、只多帶
+ * `ctx.confirm`（協議在 `cubes/docs/README.md`）。`CubeContext` 沒有這個欄位，
+ * 所以用區域型別補上 —— 執行時照樣先做 `typeof` 檢查，形狀不對就當成沒確認。
+ */
+interface ProbeContext extends CubeContext {
+  confirm?: { name?: unknown; payload?: { database?: unknown } | null } | null;
 }
 
 export default {
@@ -473,15 +547,15 @@ export default {
    * 連線是**延後建立**的：管理員只按「測試連線」時不該開一份連線池；真的下語句
    * 才連。連線失敗因此也會在第一次操作時才出現（驅動行為），錯誤訊息已經翻好。
    */
-  async create(ctx) {
+  async create(ctx: CubeContext) {
     const config = ctx.config ?? {};
     const secrets = ctx.secrets ?? {};
     /** 連線池。延後建立：管理員只按「測試連線」時不該開一份池。 */
-    let sql = null;
+    let sql: SQL | null = null;
     /** 交易中釘住的那一條連線。有值時**所有**查詢都要走它。 */
-    let pinned = null;
+    let pinned: ReservedSQL | null = null;
     /** 每個資料表的維度／metric 快取；同一個 worker 內重複查表不用再問。 */
-    const cache = new Map();
+    const cache = new Map<string, TableMeta>();
 
     const pool = () => (sql ??= connect(config, secrets));
 
@@ -498,11 +572,11 @@ export default {
      *
      * 先把 `pinned` 清掉才送 COMMIT／ROLLBACK，避免指令本身又走回同一個分支。
      */
-    async function endTransaction(command) {
+    async function endTransaction(command: string): Promise<{ ok: true }> {
       if (!pinned) throw new CubeError("沒有進行中的交易");
       const conn = pinned;
       pinned = null;
-      let failure = null;
+      let failure: unknown = null;
       try {
         await conn.unsafe(command);
       } catch (error) {
@@ -514,8 +588,9 @@ export default {
       return { ok: true };
     }
 
-    async function meta(full) {
-      if (cache.has(full)) return cache.get(full);
+    async function meta(full: string): Promise<TableMeta | null> {
+      // `has()` 已經確認過才取；`Map.get()` 的型別仍帶 `undefined`，所以這裡明確收掉。
+      if (cache.has(full)) return cache.get(full)!;
       const value = await tableMeta(db(), full);
       if (value) cache.set(full, value);
       return value;
@@ -531,7 +606,7 @@ export default {
 
       ping() {
         return run(async () => {
-          const rows = await db().unsafe("SELECT VERSION() AS version, DATABASE() AS `database`");
+          const rows = await db().unsafe<Row[]>("SELECT VERSION() AS version, DATABASE() AS `database`");
           const row = rows[0] ?? {};
           return { ok: true, engine: "mariadb", version: String(row.version ?? ""), database: String(row.database ?? "") };
         });
@@ -544,9 +619,9 @@ export default {
        */
       describe() {
         return run(async () => {
-          const rows = await db().unsafe("SELECT VERSION() AS version, DATABASE() AS `database`");
+          const rows = await db().unsafe<Row[]>("SELECT VERSION() AS version, DATABASE() AS `database`");
           const row = rows[0] ?? {};
-          const metrics = [];
+          const metrics: string[] = [];
           for (const [metric, fn] of Object.entries(METRIC_FN)) {
             if (await hasFunction(db(), fn)) metrics.push(metric);
           }
@@ -570,7 +645,7 @@ export default {
        * 回傳的列數會被截到 `MAX_QUERY_ROWS`；`truncated` 為真時呼叫端要自己加
        * LIMIT，不要以為那就是全部。
        */
-      query(input = {}) {
+      query(input: { statement?: unknown; params?: unknown; maxRows?: unknown } = {}) {
         return run(async () => {
           let body = String(input.statement ?? "").trim();
           if (!body) throw new CubeError("沒有 SQL 可執行");
@@ -603,7 +678,7 @@ export default {
        * → ROLLBACK，INSERT 的資料還在）。與其讓呼叫端以為自己有交易保護，
        * 不如直接拒絕。
        */
-      exec(input = {}) {
+      exec(input: { sql?: unknown } = {}) {
         return run(async () => {
           if (pinned) {
             throw new CubeError("交易中不能執行 exec：DDL 會隱式提交，交易會無聲消失");
@@ -666,7 +741,15 @@ export default {
        * `where` 只做等值（欄位 → 值），不支援運算子：需要複雜條件時那是
        * 「該建一張檢視表」或「該寫專屬工具」的訊號，不是放寬這裡。
        */
-      select(input = {}) {
+      select(
+        input: {
+          table?: unknown;
+          columns?: unknown;
+          where?: unknown;
+          orderBy?: { column?: unknown; direction?: unknown } | null;
+          limit?: unknown;
+        } = {},
+      ) {
         return run(async () => {
           const { full, quoted } = resolveTable(config, input.table);
           const columns =
@@ -674,8 +757,8 @@ export default {
               ? input.columns.map(resolveColumn)
               : ["*"];
 
-          const clauses = [];
-          const params = [];
+          const clauses: string[] = [];
+          const params: unknown[] = [];
           if (input.where !== undefined && input.where !== null) {
             if (typeof input.where !== "object" || Array.isArray(input.where)) {
               throw new CubeError("where 必須是物件（欄位 → 等值）");
@@ -727,7 +810,9 @@ export default {
          * 看不懂的二進位錯誤上；距離函式不同時查詢會**靜默**退化成全表掃描
          * （結果正確、慢很多），這兩種都要在建表時就講清楚。
          */
-        createTable(input = {}) {
+        createTable(
+          input: { table?: unknown; dimensions?: unknown; metric?: unknown; m?: unknown } = {},
+        ) {
           return run(async () => {
             const { full, quoted } = resolveTable(config, input.table);
             const dimensions = Number(input.dimensions);
@@ -790,7 +875,7 @@ export default {
          *
          * `metadata` 會被存成 JSON，`vector.search` 的 `where` 就是查它的鍵。
          */
-        upsert(input = {}) {
+        upsert(input: { table?: unknown; rows?: unknown } = {}) {
           return run(async () => {
             const { full, quoted } = resolveTable(config, input.table);
             const rows = Array.isArray(input.rows) ? input.rows : [];
@@ -831,7 +916,15 @@ export default {
          * 比較 —— 存進去的 JSON 是數字 `2` 時，`{ n: 2 }` 與 `{ n: "2" }` 都會命中，
          * 但存成 `2.0` 的字串表示不同，這點刻在 MariaDB 的 `JSON_VALUE` 上。
          */
-        search(input = {}) {
+        search(
+          input: {
+            table?: unknown;
+            metric?: unknown;
+            limit?: unknown;
+            embedding?: unknown;
+            where?: unknown;
+          } = {},
+        ) {
           return run(async () => {
             const { full, quoted } = resolveTable(config, input.table);
             const known = await meta(full);
@@ -849,8 +942,8 @@ export default {
             const limit = Math.min(Math.max(Number(input.limit ?? 10) || 10, 1), MAX_SEARCH_LIMIT);
             const vector = embeddingText(input.embedding, known.dimensions);
 
-            const clauses = [];
-            const params = [vector];
+            const clauses: string[] = [];
+            const params: unknown[] = [vector];
             const where = input.where;
             if (where !== undefined && where !== null) {
               if (typeof where !== "object" || Array.isArray(where)) {
@@ -868,7 +961,7 @@ export default {
               }
             }
 
-            const rows = await db().unsafe(
+            const rows = await db().unsafe<Row[]>(
               `SELECT id, ${fn}(embedding, VEC_FromText(?)) AS distance, metadata, created_at
                  FROM ${quoted}
                 ${clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : ""}
@@ -890,7 +983,7 @@ export default {
         },
 
         /** 刪掉整個向量資料表。名稱一樣走前綴規則，避免誤刪別人的表。 */
-        dropTable(input = {}) {
+        dropTable(input: { table?: unknown } = {}) {
           return run(async () => {
             const { full, quoted } = resolveTable(config, input.table);
             await db().unsafe(`DROP TABLE IF EXISTS ${quoted}`);
@@ -905,7 +998,7 @@ export default {
   /**
    * 設定頁的「資料庫」下拉選單。平台不知道資料庫清單長什麼樣，只有這個 Cube 知道。
    */
-  async options(ctx, source) {
+  async options(ctx: CubeContext, source: string) {
     if (source !== "databases" && source !== "tables") {
       throw new CubeError(`這個 Cube 沒有「${source}」這種選項來源`);
     }
@@ -925,7 +1018,7 @@ export default {
         const prefix = /^[A-Za-z0-9_]{0,20}$/.test(text(config.tablePrefix))
           ? text(config.tablePrefix)
           : "";
-        const rows = await sql.unsafe(
+        const rows = await sql.unsafe<Row[]>(
           `SELECT table_name AS name FROM information_schema.tables
             WHERE table_schema = DATABASE() ORDER BY table_name`,
         );
@@ -938,7 +1031,7 @@ export default {
           })
           .filter((option) => option.value && IDENT.test(option.value));
       }
-      const rows = await sql.unsafe("SHOW DATABASES");
+      const rows = await sql.unsafe<Row[]>("SHOW DATABASES");
       return rows
         .map((row) => String(row.Database ?? ""))
         .filter((name) => name && !SYSTEM_DATABASES.has(name))
@@ -962,14 +1055,14 @@ export default {
    * 一顆按鈕，按下去就是把**同一個請求**再送一次、只多帶 `ctx.confirm`。所以這裡
    * 是「先建立、再照原本的流程測一次」，一次呼叫就只回一份結果。
    */
-  async probe(ctx) {
+  async probe(ctx: ProbeContext) {
     const started = Date.now();
     const config = ctx.config ?? {};
     const secrets = ctx.secrets ?? {};
-    let sql = null;
-    let probeTable = null;
+    let sql: SQL | null = null;
+    let probeTable: string | null = null;
     /** 這一輪是不是因為使用者按下確認而先建立了資料庫（要寫進 details 讓人看到）。 */
-    let seeded = null;
+    let seeded: { database: string; created: boolean } | null = null;
     try {
       const confirm = ctx.confirm && typeof ctx.confirm === "object" ? ctx.confirm : null;
       if (confirm && text(confirm.name) === CONFIRM_CREATE_DATABASE) {
@@ -982,18 +1075,18 @@ export default {
       }
 
       sql = connect(config, secrets);
-      const info = await sql.unsafe("SELECT VERSION() AS version, DATABASE() AS `database`");
+      const info = await sql.unsafe<Row[]>("SELECT VERSION() AS version, DATABASE() AS `database`");
       const row = info[0] ?? {};
       const version = String(row.version ?? "");
 
-      const metrics = [];
+      const metrics: string[] = [];
       for (const [metric, fn] of Object.entries(METRIC_FN)) {
         if (await hasFunction(sql, fn)) metrics.push(metric);
       }
 
       const prefix = /^[A-Za-z0-9_]{0,20}$/.test(text(config.tablePrefix)) ? text(config.tablePrefix) : "";
       probeTable = `${prefix}vec_probe_${Math.random().toString(36).slice(2, 8)}`;
-      let vector = { supported: false, metrics, indexUsed: false, reason: null };
+      let vector: VectorProbe = { supported: false, metrics, indexUsed: false, reason: null };
 
       try {
         await sql.unsafe(
@@ -1007,12 +1100,12 @@ export default {
           `INSERT INTO \`${probeTable}\` (id, embedding) VALUES (?, VEC_FromText(?)), (?, VEC_FromText(?))`,
           ["a", "[1,0,0,0]", "b", "[0,1,0,0]"],
         );
-        const knn = await sql.unsafe(
+        const knn = await sql.unsafe<Row[]>(
           `SELECT id, VEC_DISTANCE_COSINE(embedding, VEC_FromText(?)) AS distance
              FROM \`${probeTable}\` ORDER BY distance ASC LIMIT 2`,
           ["[1,0,0,0]"],
         );
-        const plan = await sql.unsafe(
+        const plan = await sql.unsafe<Row[]>(
           `EXPLAIN SELECT id FROM \`${probeTable}\`
              ORDER BY VEC_DISTANCE_COSINE(embedding, VEC_FromText(?)) LIMIT 2`,
           ["[1,0,0,0]"],
@@ -1061,7 +1154,9 @@ export default {
     } finally {
       if (probeTable) {
         try {
-          await sql.unsafe(`DROP TABLE IF EXISTS \`${probeTable}\``);
+          // `probeTable` 有值代表上面 `sql = connect(...)` 已經跑過（兩個都在同一個
+          // try 裡），所以這裡的 `sql` 一定不是 null；保留原本的呼叫形狀。
+          await sql!.unsafe(`DROP TABLE IF EXISTS \`${probeTable}\``);
         } catch {
           // 表刪不掉就算了：清理不是測試的重點，別讓它蓋掉真正的結果
         }
@@ -1069,4 +1164,4 @@ export default {
       await closeQuietly(sql);
     }
   },
-};
+} satisfies CubeModule;

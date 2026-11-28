@@ -3,11 +3,11 @@
   "id": "official.db.mariadb",
   "name": "MariaDB 資料庫",
   "nameEn": "mariadb-db-cube",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "db-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
-  "entry": "dist/index.js",
+  "entry": "src/index.ts",
   "configSchema": "config.schema.json",
   "provides": [
     {

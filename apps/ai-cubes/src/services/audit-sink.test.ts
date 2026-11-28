@@ -22,8 +22,8 @@ const CUBE_ENTRY = join(
   "cubes",
   "official",
   "audit-jsonl",
-  "dist",
-  "index.js",
+  "src",
+  "index.ts",
 );
 
 /** 本地時間的毫秒。用本地建構而非 ISO，才不會因測試機時區不同而跨日。 */
@@ -41,6 +41,8 @@ async function openCube(dir: string, config: Record<string, unknown> = {}) {
   return (await factory.create({
     id: "official.audit.jsonl",
     config: { dir, ...config },
+    secrets: {},
+    log: () => {},
   })) as {
     describe(): Promise<{
       driver: string;

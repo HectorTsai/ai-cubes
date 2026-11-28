@@ -91,13 +91,181 @@
  * 只認 `<baseUrl>` 底下的相對路徑，其餘一律丟錯（連同 `..`、絕對路徑、帶 scheme
  * 的字串）。
  */
-
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { CubeContext, CubeModule } from "@aicubes/cube-sdk";
 
-const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];/** 與平台一致：128×128 的 PNG 約 10–20KB，64KB 已經很寬。 */
+// ── 契約形狀 ──────────────────────────────────────────────────────────────
+
+/** 庫存的一筆（v1.2 的 `list.json`）：**只有** id 與版本。 */
+export interface InventoryItem {
+  id: string;
+  version: string;
+}
+
+/**
+ * 市集條目：`index.json`、`detail/<id>.json` 與 `listCubes()` 回的是同一種形狀。
+ *
+ * 欄位一律當成上線給的資料（`unknown`）：這顆 Cube 只挑得出 `id`／`version`／
+ * `file`／`icon`／`versions`，其餘**原樣**傳給平台 —— manifest 驗證與資源 schema
+ * 是平台那一側的事，這裡不重複解讀，也不偷偷補值。
+ */
+export type MarketEntry = Record<string, unknown>;
+
+/**
+ * 舊格式 `index.json` 的條目：至少要有 id。
+ *
+ * 沒有 id 的條目在讀取時就被略過（與 v1.0 的行為相同），所以進得了這裡的都保證
+ * 有 `id` 這個字串。
+ */
+type LegacyEntry = MarketEntry & { id: string };
+
+/** `data/cache/upline-http/<root 雜湊>.json` 的內容。 */
+interface ListingCache {
+  etag: string;
+  items: InventoryItem[];
+}
+
+/** `/.well-known/aicubes` 的 `signingKey`：平台要**釘住**的簽章公鑰（公開資料）。 */
+export interface UplineSigningKey {
+  pem: string;
+  [key: string]: unknown;
+}
+
+/** `/.well-known/aicubes` 廣告的代執行端點（`upline.execution` v1.0）。 */
+export interface UplineExecution {
+  run: string;
+  scope: unknown;
+}
+
+/**
+ * 自我介紹解析後、這顆 Cube 自己會用到的部分；問不到就是 `null`。
+ *
+ * `upline` 原樣保留（平台可能還有別的用法），這裡只挑出 `execution.run`／`scope`。
+ */
+interface Discovery {
+  marketBase: string;
+  applyUrl: string | null;
+  statusUrl: string | null;
+  signingKey: UplineSigningKey | null;
+  upline: unknown;
+  execution: UplineExecution | null;
+}
+
+/** `apply()` 的輸入：平台填好的申請表（私鑰**不在**裡面）。 */
+export interface ApplyInput {
+  id?: unknown;
+  label?: unknown;
+  note?: unknown;
+  source?: unknown;
+  publicKey?: unknown;
+}
+
+/** 申請端點回的 JSON；只信這幾個欄位，其餘不看。 */
+interface ApplyResponse {
+  applicationId?: unknown;
+  status?: unknown;
+  upline?: unknown;
+  statusUrl?: unknown;
+}
+
+/** `apply()` 的回傳：平台拿它顯示進度，並把 `signingKey` 釘住。 */
+export interface ApplicationResult {
+  applicationId: string;
+  status: string;
+  upline: unknown;
+  statusUrl: unknown;
+  signingKey: UplineSigningKey | null;
+}
+
+/** `checkApplication()` 的輸入。 */
+export interface CheckApplicationInput {
+  id?: unknown;
+}
+
+/** 查詢端點回的 JSON；只信這幾個欄位，其餘不看。 */
+interface CheckApplicationResponse {
+  status?: unknown;
+  sealed?: unknown;
+  decidedAt?: unknown;
+}
+
+/** `checkApplication()` 的回傳；`sealed` 只有同意之後才有。 */
+export interface ApplicationStatus {
+  status: string;
+  sealed?: string;
+  decidedAt?: number;
+}
+
+/** `describe()` 的回傳：這台上線開放了什麼（「申請」面板不必先按申請）。 */
+export interface UplineDescription {
+  root: string;
+  marketBase: string;
+  apply: boolean;
+  status: boolean;
+  upline: unknown;
+  signingKey: UplineSigningKey | null;
+  execution: UplineExecution | null;
+}
+
+/** `relayRun()` 的選項（只有明確 `stream: false` 才套用逾時）。 */
+export interface RelayOptions {
+  stream?: boolean;
+}
+
+/**
+ * 這顆 Cube 回傳的物件。
+ *
+ * 三塊契約：`marketplace.registry`（`listInventory`／`listCubes`／`describeCube`／
+ * `fetchCube`／`fetchCubeVersion`／`fetchIcon`）、`marketplace.application`
+ * （`describe`／`apply`／`checkApplication`）、`upline.execution`（`relayRun`）。
+ */
+export interface HttpUplineInstance {
+  listInventory(): Promise<InventoryItem[]>;
+  listCubes(): Promise<MarketEntry[]>;
+  describeCube(id: unknown): Promise<MarketEntry | null>;
+  fetchCube(id: unknown): Promise<Uint8Array>;
+  fetchCubeVersion(id: unknown, version: unknown): Promise<Uint8Array>;
+  fetchIcon(id: unknown): Promise<Uint8Array | null>;
+  relayRun(request: unknown, options?: RelayOptions): Promise<Response>;
+  describe(): Promise<UplineDescription>;
+  apply(input?: ApplyInput): Promise<ApplicationResult>;
+  checkApplication(input?: CheckApplicationInput): Promise<ApplicationStatus>;
+}
+
+// ── 內部小工具 ────────────────────────────────────────────────────────────
+
+/**
+ * 這個值是不是「可以讀欄位的物件」。
+ *
+ * 與原本的 `value && typeof value === "object"` 同義（`null` 不算）。JSON 裡的
+ * 陣列也會通過這一關，但它不會有 `id`，跟原本一樣會在下一行被濾掉。
+ */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/** 讀一個「可能不是物件」的值的欄位；不是物件就是 `undefined`（與 `doc.x?.y` 同義）。 */
+function field(value: unknown, key: string): unknown {
+  return isRecord(value) ? value[key] : undefined;
+}
+
+/**
+ * 例外的訊息。
+ *
+ * 與原本的 `${error.message}` 同義：不是 `Error` 的 `throw` 值（`throw "x"`）沒有
+ * `.message`，兩邊都會得到 `"undefined"`。
+ */
+function errorText(error: unknown): string {
+  return String((error as Error).message);
+}
+
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/** 與平台一致：128×128 的 PNG 約 10–20KB，64KB 已經很寬。 */
 const MAX_ICON_BYTES = 64 * 1024;
+
 /** 一次抓幾個明細。與 manifest 宣告的 `maxConcurrency` 一致。 */
 const MAX_DETAIL_CONCURRENCY = 4;
 
@@ -107,8 +275,12 @@ const MAX_DETAIL_CONCURRENCY = 4;
  * `listCubes()` 在 v1.2 是「一份清單 ＋ 每一筆一個明細請求」，一次全部併發會把
  * 上線與自己都打爆（一個幾百筆的市集就是幾百條連線）。
  */
-async function mapWithLimit(items, limit, run) {
-  const out = new Array(items.length);
+async function mapWithLimit<T, R>(
+  items: T[],
+  limit: number,
+  run: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const out: R[] = new Array(items.length);
   let cursor = 0;
   const worker = async () => {
     for (;;) {
@@ -124,7 +296,7 @@ async function mapWithLimit(items, limit, run) {
 }
 
 export default {
-  async create(ctx) {
+  async create(ctx: CubeContext): Promise<HttpUplineInstance> {
     // v1.0 的使用者填的是「放 index.json 的目錄」，而平台自己的市集端點就在
     // `/api/marketplace`。把尾巴剝掉還原成根網址，兩代設定都接得住。
     const rawBase = String(ctx.config.baseUrl ?? "").trim().replace(/\/+$/, "");
@@ -138,7 +310,7 @@ export default {
     );
     // `ctx.fetch` 是宿主給的（worker 執行時會檢查 net:https 白名單）；
     // 在 same-process 載入時沒有它，就用全域 fetch —— 兩條路行為一樣。
-    const http = typeof ctx.fetch === "function" ? ctx.fetch : fetch;
+    const http = ctx.fetch ?? fetch;
     // 憑據有兩個來源：管理員自己貼（`uplineToken`，這顆 Cube 的 schema 欄位），
     // 或上線同意後由平台寫入。舊安裝留下的是 `UPLINE_TOKEN` 這個鍵，照樣讀。
     const rawToken = ctx.secrets?.uplineToken ?? ctx.secrets?.UPLINE_TOKEN;
@@ -146,7 +318,7 @@ export default {
     const sendToken = ctx.config.sendToken !== false && token.length > 0;
 
     /** 上線給的相對路徑 → 完整位址；不合法就丟錯（不讓它逃出 baseUrl）。 */
-    function resolveRelative(base, value, what) {
+    function resolveRelative(base: string, value: unknown, what: string): string {
       const raw = String(value ?? "").trim();
       if (!raw) throw new Error(`上線的 index.json 少了${what}`);
       if (raw.startsWith("/") || raw.includes("://") || raw.split("/").includes("..")) {
@@ -155,15 +327,53 @@ export default {
       return `${base}/${raw}`;
     }
 
-    /** 一次請求。`notFoundOk` 時 404 回 `null`；`allow304` 時 304 原樣回傳（條件式抓取用）。 */
-    async function request(url, accept, init = {}, options = {}) {
-      const headers = { accept, ...(init.headers ?? {}) };
+    /** `request()` 的兩個開關。 */
+    interface RequestOptions {
+      /** 404 當「沒有這條路」，回 `null` 而不是丟錯。 */
+      notFoundOk?: boolean;
+      /** 304 原樣回傳（條件式抓取用）。 */
+      allow304?: boolean;
+    }
+
+    /**
+     * `request()` 會用到的 `fetch` 選項。
+     *
+     * 刻意不直接用 `RequestInit`：`headers` 在那裡是 `HeadersInit`（可能是
+     * `Headers` 實例），而這裡要把它攤平成物件再塞 `authorization`。
+     */
+    interface HttpRequestInit {
+      method?: string;
+      headers?: Record<string, string>;
+      body?: string;
+      signal?: AbortSignal;
+    }
+
+    /**
+     * 一次請求。`notFoundOk` 時 404 回 `null`；`allow304` 時 304 原樣回傳（條件式抓取用）。
+     *
+     * 兩個 overload 只是把「有沒有 `notFoundOk`」對到回傳型別：沒開這個開關時一定
+     * 拿得到 `Response`，呼叫端不必為一個不可能發生的 `null` 多寫一次判斷。
+     */
+    function request(url: string, accept: string, init?: HttpRequestInit): Promise<Response>;
+    function request(
+      url: string,
+      accept: string,
+      init: HttpRequestInit | undefined,
+      options: RequestOptions & { notFoundOk: true },
+    ): Promise<Response | null>;
+    async function request(
+      url: string,
+      accept: string,
+      init: HttpRequestInit = {},
+      options: RequestOptions = {},
+    ): Promise<Response | null> {
+      const headers: Record<string, string> = { accept, ...(init.headers ?? {}) };
       if (sendToken) headers.authorization = `Bearer ${token}`;
-      let res;
+      let res: Response;
       try {
         res = await http(url, { ...init, headers, signal: AbortSignal.timeout(timeoutMs) });
       } catch (error) {
-        throw new Error(`連不上上線 ${root}（${error.message}）`);
+        throw new Error(`連不上上線 ${root}（${errorText(error)}）`);
       }
       if (options.notFoundOk && res.status === 404) return null;
       if (options.allow304 && res.status === 304) return res;
@@ -179,11 +389,11 @@ export default {
       return res;
     }
 
-    async function readJson(res, what) {
+    async function readJson(res: Response, what: string): Promise<unknown> {
       try {
         return JSON.parse(await res.text());
       } catch (error) {
-        throw new Error(`上線的${what}不是合法 JSON：${error.message}`);
+        throw new Error(`上線的${what}不是合法 JSON：${errorText(error)}`);
       }
     }
 
@@ -193,8 +403,8 @@ export default {
      * 只有一次請求，而且實例內快取：同一次呼叫裡 list → fetch 不會多問一趟。
      * 失敗不黏住（下次重新問）—— 對方重開機後不該永遠是「純靜態目錄」。
      */
-    let discoveryPromise = null;
-    function discover() {
+    let discoveryPromise: Promise<Discovery | null> | null = null;
+    function discover(): Promise<Discovery | null> {
       discoveryPromise ??= (async () => {
         const url = `${root}/.well-known/aicubes`;
         try {
@@ -203,23 +413,30 @@ export default {
             signal: AbortSignal.timeout(timeoutMs),
           });
           if (!res.ok) return null;
-          const doc = await res.json();
-          if (!doc || typeof doc !== "object" || doc.service !== "ai-cubes") return null;
-          const marketEndpoint =
-            typeof doc.marketplace?.endpoint === "string" ? doc.marketplace.endpoint : "/api/marketplace";
+          const doc: unknown = await res.json();
+          if (!doc || typeof doc !== "object" || field(doc, "service") !== "ai-cubes") return null;
+          const marketplace = field(doc, "marketplace");
+          const endpoint = field(marketplace, "endpoint");
+          const marketEndpoint = typeof endpoint === "string" ? endpoint : "/api/marketplace";
+          const downstream = field(doc, "downstream");
+          const applyEndpoint = field(downstream, "apply");
+          const statusEndpoint = field(downstream, "status");
+          const signing = field(doc, "signingKey");
+          const upline = field(doc, "upline") ?? null;
+          const execution = field(upline, "execution");
+          const runEndpoint = field(execution, "run");
           return {
             marketBase: `${root}${marketEndpoint.replace(/\/+$/, "")}`,
-            applyUrl:
-              typeof doc.downstream?.apply === "string" ? `${root}${doc.downstream.apply}` : null,
-            statusUrl:
-              typeof doc.downstream?.status === "string" ? `${root}${doc.downstream.status}` : null,
+            applyUrl: typeof applyEndpoint === "string" ? `${root}${applyEndpoint}` : null,
+            statusUrl: typeof statusEndpoint === "string" ? `${root}${statusEndpoint}` : null,
             // 申請的對方要拿它驗上線推過來的結論（JWT）。公開資料。
-            signingKey: typeof doc.signingKey?.pem === "string" ? doc.signingKey : null,
-            upline: doc.upline ?? null,
+            signingKey:
+              typeof field(signing, "pem") === "string" ? (signing as UplineSigningKey) : null,
+            upline,
             // 代執行（`upline.execution`）：上線自己跑得動才會廣告這一塊。
             execution:
-              doc.upline && typeof doc.upline.execution?.run === "string"
-                ? { run: doc.upline.execution.run, scope: doc.upline.execution.scope ?? null }
+              upline && typeof runEndpoint === "string"
+                ? { run: runEndpoint, scope: field(execution, "scope") ?? null }
                 : null,
           };
         } catch {
@@ -233,7 +450,7 @@ export default {
     }
 
     /** 貨在哪：問到自我介紹就照它說的，問不到就把 baseUrl 當目錄。 */
-    async function marketBase() {
+    async function marketBase(): Promise<string> {
       const found = await discover();
       return found ? found.marketBase : rawBase;
     }
@@ -257,13 +474,15 @@ export default {
       : null;
 
     /** `{ etag, items }`；沒有、壞掉、或目錄不能寫都回 `null`。 */
-    function readListingCache() {
+    function readListingCache(): ListingCache | null {
       if (!cacheFile) return null;
       try {
-        const parsed = JSON.parse(readFileSync(cacheFile, "utf8"));
-        if (!parsed || typeof parsed.etag !== "string" || !Array.isArray(parsed.items)) return null;
+        const parsed: unknown = JSON.parse(readFileSync(cacheFile, "utf8"));
+        if (!isRecord(parsed) || typeof parsed.etag !== "string" || !Array.isArray(parsed.items))
+          return null;
         const items = parsed.items.filter(
-          (item) => item && typeof item.id === "string" && typeof item.version === "string",
+          (item): item is InventoryItem =>
+            isRecord(item) && typeof item.id === "string" && typeof item.version === "string",
         );
         if (items.length !== parsed.items.length) return null;
         return { etag: parsed.etag, items };
@@ -272,7 +491,7 @@ export default {
       }
     }
 
-    function writeListingCache(etag, items) {
+    function writeListingCache(etag: string, items: InventoryItem[]): void {
       if (!cacheFile) return;
       try {
         mkdirSync(dirname(cacheFile), { recursive: true });
@@ -280,7 +499,7 @@ export default {
         writeFileSync(`${cacheFile}.tmp`, JSON.stringify({ etag, items }));
         renameSync(`${cacheFile}.tmp`, cacheFile);
       } catch (error) {
-        ctx.log(`清單暫存寫入失敗（${error.message}）；下次還是會重傳一份`);
+        ctx.log(`清單暫存寫入失敗（${errorText(error)}）；下次還是會重傳一份`);
       }
     }
 
@@ -291,8 +510,8 @@ export default {
      * 這條路（404）→ 回 `null`，呼叫端改走 `index.json`。
      * 失敗不要黏住（`promise.catch`）：上線重開機後不該永遠是壞的。
      */
-    let listingPromise = null;
-    function readListing() {
+    let listingPromise: Promise<InventoryItem[] | null> | null = null;
+    function readListing(): Promise<InventoryItem[] | null> {
       listingPromise ??= (async () => {
         const base = await marketBase();
         const cached = readListingCache();
@@ -315,11 +534,8 @@ export default {
         }
         const items = parsed
           .filter(
-            (item) =>
-              item &&
-              typeof item === "object" &&
-              typeof item.id === "string" &&
-              typeof item.version === "string",
+            (item): item is InventoryItem =>
+              isRecord(item) && typeof item.id === "string" && typeof item.version === "string",
           )
           .map((item) => ({ id: item.id, version: item.version }));
         if (items.length !== parsed.length) {
@@ -339,8 +555,8 @@ export default {
 
     // ── 舊格式：整份 index.json（v1.0／v1.1 的上線） ───────────────────────
 
-    let indexPromise = null;
-    function readLegacyIndex() {
+    let indexPromise: Promise<LegacyEntry[]> | null = null;
+    function readLegacyIndex(): Promise<LegacyEntry[]> {
       indexPromise ??= (async () => {
         const base = await marketBase();
         const res = await request(
@@ -353,7 +569,7 @@ export default {
         const parsed = await readJson(res, "index.json");
         if (!Array.isArray(parsed)) throw new Error("上線的 index.json 必須是陣列（市集條目清單）");
         const entries = parsed.filter(
-          (entry) => entry && typeof entry === "object" && typeof entry.id === "string",
+          (entry): entry is LegacyEntry => isRecord(entry) && typeof entry.id === "string",
         );
         if (entries.length !== parsed.length) {
           ctx.log(`上線清單有 ${parsed.length - entries.length} 筆沒有 id，已略過`);
@@ -370,7 +586,7 @@ export default {
     // ── 第二階段：明細（v1.2） ────────────────────────────────────────────
 
     /** 已經拿到的明細（同一實例內共用：`describeCube` 之後 `fetchCube` 不必再問）。 */
-    const detailCache = new Map();
+    const detailCache = new Map<string, MarketEntry>();
 
     /**
      * 一筆的完整條目，沒有這一筆回 `null`。
@@ -379,9 +595,10 @@ export default {
      * 沒有這條路，或這台真的沒有這個 id —— 兩種都退回整份目錄自己找，
      * 找得到就是前者，找不到就是後者。
      */
-    async function describe(id) {
+    async function describe(id: unknown): Promise<MarketEntry | null> {
       const key = String(id);
-      if (detailCache.has(key)) return detailCache.get(key);
+      const cached = detailCache.get(key);
+      if (cached !== undefined) return cached;
       const base = await marketBase();
       const res = await request(
         `${base}/detail/${encodeURIComponent(key)}.json`,
@@ -394,8 +611,9 @@ export default {
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
           throw new Error(`上線的 detail/${key}.json 不是物件（單一條目）`);
         }
-        detailCache.set(key, parsed);
-        return parsed;
+        const entry = parsed as MarketEntry;
+        detailCache.set(key, entry);
+        return entry;
       }
       // 沒有 detail 這條路（舊上線）：清單本身就是完整條目。
       const entries = await readLegacyIndex();
@@ -413,9 +631,9 @@ export default {
      * 本來就是完整清單。兩條路都回同一種形狀，平台的其餘程式不必知道線路上
      * 拆成了幾段。
      */
-    let entriesPromise = null;
-    function readEntries() {
-      entriesPromise ??= (async () => {
+    let entriesPromise: Promise<MarketEntry[]> | null = null;
+    function readEntries(): Promise<MarketEntry[]> {
+      entriesPromise ??= (async (): Promise<MarketEntry[]> => {
         const listing = await readListing();
         if (!listing) return readLegacyIndex();
         return mapWithLimit(listing, MAX_DETAIL_CONCURRENCY, async (item) => {
@@ -443,17 +661,17 @@ export default {
       return entriesPromise;
     }
 
-    function fileOf(entry, version) {
+    function fileOf(entry: MarketEntry, version: unknown): unknown {
       const versions = Array.isArray(entry.versions) ? entry.versions : [];
       if (version === entry.version || version === undefined) {
-        const current = versions.find((item) => item && item.version === entry.version);
-        return entry.file ?? current?.file;
+        const current = versions.find((item) => isRecord(item) && item.version === entry.version);
+        return entry.file ?? (isRecord(current) ? current.file : undefined);
       }
-      const match = versions.find((item) => item && item.version === version);
-      return match?.file;
+      const match = versions.find((item) => isRecord(item) && item.version === version);
+      return isRecord(match) ? match.file : undefined;
     }
 
-    async function download(entry, version) {
+    async function download(entry: MarketEntry, version: unknown): Promise<Uint8Array> {
       const file = fileOf(entry, version);
       if (!file) {
         throw new Error(
@@ -474,7 +692,7 @@ export default {
        *
        * v1.2 的上線就是一份 `list.json`；舊上線由 `index.json` 推導。
        */
-      async listInventory() {
+      async listInventory(): Promise<InventoryItem[]> {
         const listing = await readListing();
         if (listing) return listing;
         return (await readLegacyIndex()).map((entry) => ({
@@ -483,27 +701,27 @@ export default {
         }));
       },
 
-      async listCubes() {
+      async listCubes(): Promise<MarketEntry[]> {
         return readEntries();
       },
 
-      async describeCube(id) {
+      async describeCube(id: unknown): Promise<MarketEntry | null> {
         return describe(id);
       },
 
-      async fetchCube(id) {
+      async fetchCube(id: unknown): Promise<Uint8Array> {
         const entry = await describe(id);
         if (!entry) throw new Error(`上線沒有這個項目：${id}`);
         return download(entry, entry.version);
       },
 
-      async fetchCubeVersion(id, version) {
+      async fetchCubeVersion(id: unknown, version: unknown): Promise<Uint8Array> {
         const entry = await describe(id);
         if (!entry) throw new Error(`上線沒有這個項目：${id}`);
         return download(entry, version);
       },
 
-      async fetchIcon(id) {
+      async fetchIcon(id: unknown): Promise<Uint8Array | null> {
         const entry = await describe(id);
         if (!entry || !entry.icon) return null;
         const base = await marketBase();
@@ -533,7 +751,7 @@ export default {
        * - **非 2xx 直接丟帶訊息的錯**：上線的錯誤碼（`platform.not_ready`、
        *   `policy.denied`、`downstream.denied`……）比「HTTP 500」有用得多。
        */
-      async relayRun(request, options = {}) {
+      async relayRun(request: unknown, options: RelayOptions = {}): Promise<Response> {
         const found = await discover();
         const execution = found?.execution ?? null;
         if (!execution) {
@@ -542,12 +760,12 @@ export default {
           );
         }
         const streaming = !(options && options.stream === false);
-        const headers = {
+        const headers: Record<string, string> = {
           accept: "text/event-stream, application/json",
           "content-type": "application/json",
         };
         if (sendToken) headers.authorization = `Bearer ${token}`;
-        let res;
+        let res: Response;
         try {
           res = await http(`${root}${execution.run}`, {
             method: "POST",
@@ -557,19 +775,19 @@ export default {
             ...(streaming ? {} : { signal: AbortSignal.timeout(timeoutMs) }),
           });
         } catch (error) {
-          throw new Error(`連不上上線 ${root} 的代執行端點（${error.message}）`);
+          throw new Error(`連不上上線 ${root} 的代執行端點（${errorText(error)}）`);
         }
         if (!res.ok) {
           let message = `上線的代執行端點回 HTTP ${res.status}`;
           let code = "";
           try {
-            const body = await res.json();
+            const body = (await res.json()) as { error?: { message?: unknown; code?: unknown } } | null;
             if (body?.error?.message) message = String(body.error.message);
             if (body?.error?.code) code = String(body.error.code);
           } catch {
             // 不是 JSON（或串流已經開始）就用上面的預設句子。
           }
-          const error = new Error(message);
+          const error = new Error(message) as Error & { code?: string };
           error.code = code || "upline.run_failed";
           throw error;
         }
@@ -582,7 +800,7 @@ export default {
        * 問不到（純靜態目錄）就回 `{ apply: false }`：那不是錯誤，是「這台上線
        * 不支援申請，請它的管理員直接發一支憑據給你」。
        */
-      async describe() {
+      async describe(): Promise<UplineDescription> {
         const found = await discover();
         return {
           root,
@@ -603,14 +821,14 @@ export default {
        * 平台把「這台是誰」與**這台自己的 RSA 公鑰**交進來；私鑰留在平台那一側
        * （加密存放），從頭到尾沒有離開過。這顆 Cube 只負責把 JSON POST 過去。
        */
-      async apply(input = {}) {
+      async apply(input: ApplyInput = {}): Promise<ApplicationResult> {
         const found = await discover();
         if (!found || !found.applyUrl) {
           throw new Error(
             `這台上線沒有申請端點（${root}）：它可能不是 Ai-Cubes 節點，或版本太舊 —— 請它的管理員在「下線」頁直接發一支憑據給你`,
           );
         }
-        let res;
+        let res: Response;
         try {
           res = await http(found.applyUrl, {
             method: "POST",
@@ -625,7 +843,7 @@ export default {
             signal: AbortSignal.timeout(timeoutMs),
           });
         } catch (error) {
-          throw new Error(`連不上上線 ${root} 的申請端點（${error.message}）`);
+          throw new Error(`連不上上線 ${root} 的申請端點（${errorText(error)}）`);
         }
         if (!res.ok) {
           // 上線的錯誤碼要原樣帶回平台（`downstream.closed` / `downline.quota` …），
@@ -633,17 +851,17 @@ export default {
           let message = `上線的申請端點回 HTTP ${res.status}`;
           let code = "";
           try {
-            const body = await res.json();
+            const body = (await res.json()) as { error?: { message?: unknown; code?: unknown } } | null;
             if (body?.error?.message) message = String(body.error.message);
             if (body?.error?.code) code = String(body.error.code);
           } catch {
             // 不是 JSON 就用上面的預設句子。
           }
-          const error = new Error(message);
+          const error = new Error(message) as Error & { code?: string };
           error.code = code || "upline.apply_failed";
           throw error;
         }
-        const body = await res.json();
+        const body = (await res.json()) as ApplyResponse;
         return {
           applicationId: String(body.applicationId ?? input.id ?? ""),
           status: String(body.status ?? "pending"),
@@ -655,7 +873,7 @@ export default {
       },
 
       /** 查申請狀態。回 `{ status, sealed? }`；`sealed` 只有同意之後才有。 */
-      async checkApplication(input = {}) {
+      async checkApplication(input: CheckApplicationInput = {}): Promise<ApplicationStatus> {
         const found = await discover();
         if (!found || !found.statusUrl) {
           throw new Error(
@@ -663,18 +881,18 @@ export default {
           );
         }
         const id = encodeURIComponent(String(input.id ?? ""));
-        let res;
+        let res: Response;
         try {
           res = await http(`${found.statusUrl}?id=${id}`, {
             headers: { accept: "application/json" },
             signal: AbortSignal.timeout(timeoutMs),
           });
         } catch (error) {
-          throw new Error(`連不上上線 ${root} 的查詢端點（${error.message}）`);
+          throw new Error(`連不上上線 ${root} 的查詢端點（${errorText(error)}）`);
         }
         if (res.status === 404) return { status: "unknown" };
         if (!res.ok) throw new Error(`上線的查詢端點回 HTTP ${res.status}`);
-        const body = await res.json();
+        const body = (await res.json()) as CheckApplicationResponse;
         return {
           status: String(body.status ?? "unknown"),
           ...(typeof body.sealed === "string" ? { sealed: body.sealed } : {}),
@@ -683,4 +901,4 @@ export default {
       },
     };
   },
-};
+} satisfies CubeModule;

@@ -20,8 +20,8 @@ const CUBE_ENTRY = join(
   "cubes",
   "official",
   "audit-db",
-  "dist",
-  "index.js",
+  "src",
+  "index.ts",
 );
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -59,6 +59,8 @@ async function openCube(ctx: Ctx): Promise<AuditCube> {
   return (await factory.create({
     id: "official.audit.db",
     config: {},
+    secrets: {},
+    log: () => {},
     ...ctx,
   })) as AuditCube;
 }
