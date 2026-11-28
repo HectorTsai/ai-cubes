@@ -3,7 +3,8 @@ data/
 dist-cubes/
 *.log
 .DS_Store
-.dsh/
+.dsh/*
+!.dsh/memory.md
 .run/
 graphify-out/
 .env
