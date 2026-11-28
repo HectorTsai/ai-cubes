@@ -51,7 +51,6 @@ function cubeZip(overrides: Record<string, unknown> = {}): Uint8Array {
     provides: [],
     requires: [],
     permissions: [],
-    secrets: [],
     limits: { timeoutMs: 1000, maxConcurrency: 1, memoryMb: 16 },
     description: "匯入測試用",
     ...overrides,

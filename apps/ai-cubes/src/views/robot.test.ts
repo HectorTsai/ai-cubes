@@ -14,6 +14,7 @@ import { describe, expect, test } from "bun:test";
 import type { SessionUser, SlotDefinition } from "@aicubes/shared";
 import type { SlotStatus } from "../services/bootstrap";
 import { slotHref } from "../services/slots";
+import type { ConfigField, ConfigSchemaDoc } from "@aicubes/cube-loader";
 import { adminMarketplacePage, adminOverviewPage, adminSlotPage } from "./admin";
 import { eyeState, extensionRack, robotSVG, type RobotState } from "./robot";
 import { visibleHtml } from "./test-helpers";
@@ -516,77 +517,78 @@ describe("插槽設定頁", () => {
     expect(html).toContain("foo");
   });
 
-  test("AI 插槽的設定頁籤是有名字的欄位，不是 JSON", () => {
+  /**
+   * AI 插槽沒有任何專屬表單了：它走的是每一顆 Cube 都走的那條路 ——
+   * 欄位來自那顆 Cube 的 `config.schema.json`。以前這裡有一份平台自己寫死的表單
+   * （端點、模型、溫度、金鑰…），換一顆吃別的端點、用別把金鑰的 Cube 就失效。
+   */
+  function field(patch: Partial<ConfigField> & { key: string; label: string }): ConfigField {
+    return {
+      description: "",
+      kind: "text",
+      required: false,
+      default: undefined,
+      min: null,
+      max: null,
+      options: [],
+      optionsFrom: null,
+      widget: null,
+      widgetValid: true,
+      writeOnly: false,
+      group: "",
+      immutable: false,
+      ...patch,
+    };
+  }
+
+  const AI_DOC: ConfigSchemaDoc = {
+    title: "OpenAI 相容模型設定",
+    description: "",
+    fields: [
+      field({ key: "baseUrl", label: "API 端點", kind: "url", required: true }),
+      field({ key: "apiKey", label: "API Key", kind: "password", writeOnly: true, required: true }),
+      field({ key: "model", label: "模型", optionsFrom: "models" }),
+    ],
+  };
+
+  test("AI 插槽的設定頁也是 schema 欄位，不是 JSON", () => {
     const html = slotPage("ai", {
       tab: "config",
       installation: installed("ai", { baseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini" }),
-      hasSecret: true,
+      doc: AI_DOC,
     });
     expect(html).toContain('action="/bindings/ai/settings"');
-    for (const name of ["baseUrl", "model", "temperature", "maxTokens", "apiKey", "extraBody"]) {
+    for (const name of ["baseUrl", "model", "apiKey"]) {
       expect(html).toContain(`name="${name}"`);
     }
     expect(html).not.toContain('name="config"');
-    expect(html).toContain("金鑰已設定");
     // 端點與模型直接顯示在表單上，不必去翻 JSON。
     expect(html).toContain("https://api.openai.com/v1");
     expect(html).toContain("gpt-4.1-mini");
   });
 
-  test("AI 設定頁有「測試設定」鈕，送到 /test", () => {
-    const html = slotPage("ai", { tab: "config", installation: installed("ai", {}), hasSecret: false });
+  test("AI 設定頁有「測試設定」鈕，送到 /test（打的是那顆 Cube 的 probe）", () => {
+    const html = slotPage("ai", { tab: "config", installation: installed("ai", {}), doc: AI_DOC, canTest: true });
     expect(html).toContain('formaction="/bindings/ai/test"');
-    expect(html).toContain("測試設定");
-    expect(html).toContain("金鑰未設定");
+    expect(html).toContain("測試連線");
   });
 
-  test("AI 設定頁有「抓取模型」鈕，抓到的清單換成下拉選單", () => {
-    const html = slotPage("ai", { tab: "config", installation: installed("ai", {}), hasSecret: false });
-    // 一顆按鈕，打的是同一條 JSON 路由（不是重畫整頁）。
-    expect(html).toContain("抓取模型");
-    expect(html).toContain("/bindings/ai/models");
-    // 文字框與下拉選單共用 name=model，靠 disabled 互斥；沒有 JS 時看得到文字框。
-    expect(html).toContain('x-ref="modelInput"');
-    expect(html).toContain('x-ref="modelSelect"');
-    expect(html).toContain("改為手動輸入");
-    expect(html).toContain("aiModelPicker");
+  test("模型清單由 Cube 提供：schema 宣告 x-options-source 就出現「抓取選項」", () => {
+    const html = slotPage("ai", { tab: "config", installation: installed("ai", {}), doc: AI_DOC });
+    expect(html).toContain("抓取選項");
+    expect(html).toContain("&quot;source&quot;:&quot;models&quot;");
+    expect(html).toContain("/bindings/ai/config/options");
   });
 
   test("測試結果畫回設定頁上方", () => {
     const html = slotPage("ai", {
       tab: "config",
       installation: installed("ai", {}),
+      doc: AI_DOC,
       probe: { ok: false, message: "端點回應 401：invalid key" },
     });
     expect(html).toContain("alert-error");
     expect(html).toContain("invalid key");
-  });
-
-  test("存過的額外請求參數畫成縮排 JSON，而且有一鍵關思考", () => {
-    const html = slotPage("ai", {
-      tab: "config",
-      installation: installed("ai", {
-        extraBody: { chat_template_kwargs: { enable_thinking: false } },
-      }),
-      hasSecret: true,
-    });
-    // 縮排 JSON：管理員要看得懂自己存了什麼，而不是一長串。
-    expect(html).toContain("&quot;chat_template_kwargs&quot;: {");
-    expect(html).toContain("&quot;enable_thinking&quot;: false");
-    // Qwen3 關思考是最常見的一組，不該逼人背 JSON。
-    expect(html).toContain("關閉 Qwen3 思考");
-    expect(html).toContain("fillNoThinking");
-  });
-
-  test("沒填額外請求參數時那一格是空的（不是「{}」）", () => {
-    const html = slotPage("ai", {
-      tab: "config",
-      installation: installed("ai", { baseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini" }),
-      hasSecret: true,
-    });
-    const box = html.slice(html.indexOf('name="extraBody"'));
-    const textarea = box.slice(box.indexOf(">") + 1, box.indexOf("</textarea>"));
-    expect(textarea.trim()).toBe("");
   });
 
   test("沒有可選版本時提示先去 Cube 管理發布", () => {

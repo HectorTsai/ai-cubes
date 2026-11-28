@@ -101,16 +101,9 @@ export const cubeManifestSchema = z
         z
           .string()
           .regex(
-            /^(net:https|db:own|log:write|audit:write|fs:data|secret:read:[A-Za-z0-9_]+)$/,
+            /^(net:https|db:own|log:write|audit:write|fs:data)$/,
             "unknown permission",
           ),
-      )
-      .max(16),
-    secrets: z
-      .array(
-        z
-          .object({ key: z.string().regex(/^[A-Z0-9_]{2,64}$/), required: z.boolean() })
-          .strict(),
       )
       .max(16),
     limits: z

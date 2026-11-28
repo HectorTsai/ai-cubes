@@ -24,7 +24,6 @@
   "permissions": [
     "log:write"
   ],
-  "secrets": [],
   "limits": {
     "timeoutMs": 120000,
     "maxConcurrency": 8,

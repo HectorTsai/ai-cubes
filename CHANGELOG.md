@@ -8,6 +8,18 @@
 
 ## [Unreleased]
 
+### 插槽的介面就是幾條路由；Cube 的設定由 Cube 自己宣告（平台 v8.32／應用層 v1.70）
+
+使用者：「插槽定義 api，ai-cube 只要符合 api 即可，應該就是 `/api/ai-slot/chat`、`/api/ai-slot/stream`；至於怎麼拿到 api key，那應該是 ai-cube 內部的程式該做的事，他應該要有一個 setting 去描述怎麼設定、拿到後怎麼存在資料庫。怎麼會是平台給的呢？」
+
+**插槽 API 換成路由**：新增 `packages/shared/src/slot-api.ts`，`AI_SLOT_API` 只有兩條 —— `POST /api/ai-slot/chat` 與 `POST /api/ai-slot/stream`。Cube 要實作的方法名就是路徑最後一段（`chat`／`stream`），`worker-host` 依這張表檢查並只把那幾個方法包成 `ctx.ai`。以前那個對應關係只存在平台程式碼裡（`create(ctx)` 回傳 `{ streamChat }`），看 manifest 的人看不出來、寫 Cube 的人得讀平台原始碼。
+
+**`manifest.secrets` 刪掉，金鑰回到 Cube 自己**：以前平台照著 manifest 去 DB 拿 `OPENAI_API_KEY` 這種寫死的名字、再注入 `ctx.secrets`，還替 Cube 決定「哪一把是必要的」。現在只留一個宣告設定的地方 —— Cube 自己的 `config.schema.json`；`"format": "password"` ＋ `"writeOnly": true` ＝ 只寫不讀（值只進加密的 `secrets` 表、不進 `config_json`，表單不回顯，執行時注入 `ctx.secrets[欄位名]`）。`Errors.aiSecretMissing()`、`secret:read:*` 權限一起刪除。
+
+**平台自己的 AI 表單全部刪掉**：`aiSettingsCard()`、`services/ai-probe.ts`、`services/ai-extra.ts`、`/bindings/:slot/models`、`/bindings/:slot/test` 的 AI 分支。測試連線與模型清單改成那顆 Cube 的 `probe()`／`options()`，設定頁對所有插槽只剩同一條路。五顆官方 Cube 跟著改版（`ai.openai-compatible` 2.0.0、`db.mariadb` 2.0.0、`embedding.openai-compatible` 2.0.0、`upline.http` 2.0.0、`systemone.jev-compatible`）。
+
+`slotStatuses()` 的「待設定」也改讀那顆 Cube 的 `required`（以前平台硬看 `baseUrl` ＋ `OPENAI_API_KEY`）。驗證：`bun test` 647 pass／0 fail（60 檔）、`tsc` 乾淨。
+
 ### 上線可以選擇不借插槽；代執行先過本機政策（平台 v8.31／應用層 v1.68／單節點 v0.23）
 
 使用者：「下線沒綁定時轉用上線的，但是上線應該可以在 slot 設定要不要給下線用吧！」

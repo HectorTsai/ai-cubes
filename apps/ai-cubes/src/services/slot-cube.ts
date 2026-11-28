@@ -51,7 +51,7 @@ import {
   decryptSecret,
   getInstallation,
   getBinding,
-  getInstallationSecret,
+  listInstallationSecrets,
   getSlot,
   verifySlotCapability,
 } from "@aicubes/kernel";
@@ -194,15 +194,15 @@ async function secretsFor(
   installationId: string,
   manifest: CubeManifest,
 ): Promise<Record<string, string>> {
+  // **不查 manifest**：要哪幾把金鑰是 Cube 自己的事（`config.schema.json` 的
+  // `writeOnly` 欄位），平台這裡只負責「這個安裝存過的全部值，解開交給它」。
   const out: Record<string, string> = {};
-  for (const declared of manifest.secrets ?? []) {
-    const stored = await getInstallationSecret(deps.store, installationId, declared.key);
-    if (!stored) continue;
+  for (const stored of await listInstallationSecrets(deps.store, installationId)) {
     try {
-      out[declared.key] = decryptSecret(stored.valueEnc, deps.config.masterKey);
+      out[stored.key] = decryptSecret(stored.valueEnc, deps.config.masterKey);
     } catch (error) {
       console.warn(
-        `[slot-cube] ${manifest.id} 的金鑰 ${declared.key} 解不開（主金鑰換過？）：${(error as Error).message}`,
+        `[slot-cube] ${manifest.id} 的金鑰 ${stored.key} 解不開（主金鑰換過？）：${(error as Error).message}`,
       );
     }
   }

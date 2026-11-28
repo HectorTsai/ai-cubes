@@ -20,7 +20,6 @@
     "log:write",
     "audit:write"
   ],
-  "secrets": [],
   "limits": {
     "timeoutMs": 10000,
     "maxConcurrency": 16,

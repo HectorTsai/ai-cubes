@@ -88,8 +88,10 @@ const DOC: ConfigSchemaDoc = {
   fields: [
     field({ key: "host", label: "主機", required: true }),
     field({ key: "port", label: "連接埠", kind: "integer", default: 3306 }),
+    field({ key: "password", label: "密碼", kind: "password", writeOnly: true }),
   ],
-  secrets: [{ key: "DB_PASSWORD", label: "密碼", description: "", required: false }],
+  // 只寫不讀的欄位（以前是 manifest 宣告的 secrets）現在就是一個 writeOnly 的普通欄位。
+  // 金鑰這種東西沒有專屬欄位型別，平台也不會多知道一個字。
 };
 
 const INSTALLATION = {
@@ -135,7 +137,7 @@ describe("插槽設定頁：schema 欄位表單", () => {
     expect(html).toContain(">儲存設定</button>");
     // 欄位本身（含金鑰欄位）也要在表單裡，否則存檔時會被當成「使用者清空它」。
     expect(html).toContain('name="host"');
-    expect(html).toContain('name="secret_DB_PASSWORD"');
+    expect(html).toContain('name="password"');
     // 沒有錯誤時不該出現紅字警報。
     expect(html).not.toContain("alert-error");
   });
@@ -150,11 +152,11 @@ describe("插槽設定頁：schema 欄位表單", () => {
     const html = page({
       doc: DOC,
       values: { host: "db.local", port: "abc" },
-      configErrors: ["「連接埠」必須是數字", "「DB_PASSWORD」尚未設定"],
+      configErrors: ["「連接埠」必須是數字", "「密碼」尚未設定"],
     });
     expect(html).toContain("有 2 項要修正，這次沒有存進去");
     expect(html).toContain("「連接埠」必須是數字");
-    expect(html).toContain("「DB_PASSWORD」尚未設定");
+    expect(html).toContain("「密碼」尚未設定");
     // 回填的是使用者送出的值（host=db.local），不是已存的設定。
     expect(html).toContain('value="db.local"');
     // 錯誤畫面照樣要能再送一次，不然修完就卡住了。
@@ -439,58 +441,34 @@ describe("插槽綁定頁：缺必要插槽的版本", () => {
  * 金鑰欄平常一律空的（已存的值不回顯），但**這一輪剛打的那個**要留在畫面上：
  * 測試會把整頁重畫一次，不留就等於使用者接著按儲存時送出空白 —— 設定存進去了、
  * 金鑰沒存，插槽永遠停在待設定。
+ *
+ * 這件事跟「AI 插槽」無關：任何 cube 只要在 schema 裡宣告 `writeOnly` 欄位，
+ * 走的就是同一條路（以前 AI 有一份平台自己寫死的表單，現在沒有了）。
  */
 describe("插槽設定頁：金鑰欄的回填與「存了但沒完成」的提醒", () => {
-  test("AI 設定頁會回填剛貼上的金鑰（已存的不回顯，只有剛打的會）", () => {
-    const html = adminSlotPage({
-      user: USER,
-      slot: "ai",
-      def: { ...slotDefinition("db"), key: "ai", name: "人工智慧插槽", cubeType: "ai-cube" },
-      slotLabels: SLOT_LABELS,
-      tab: "config",
-      versions: [],
-      installation: INSTALLATION,
-      hasSecret: false,
-      values: { baseUrl: "http://127.0.0.1:11434/v1", model: "qwen" },
-      secretValue: "sk-typed-once",
-    });
-    expect(html).toContain('name="apiKey"');
-    expect(html).toContain('value="sk-typed-once"');
-    // 沒有剛打的值時就是空的（不回顯已存的金鑰）。
-    const plain = adminSlotPage({
-      user: USER,
-      slot: "ai",
-      def: { ...slotDefinition("db"), key: "ai", name: "人工智慧插槽", cubeType: "ai-cube" },
-      slotLabels: SLOT_LABELS,
-      tab: "config",
-      versions: [],
-      installation: INSTALLATION,
-      hasSecret: true,
-      values: { baseUrl: "http://127.0.0.1:11434/v1", model: "qwen" },
-    });
-    expect(plain).toContain('name="apiKey"');
-    expect(plain).not.toContain("sk-typed-once");
-    expect(plain).toContain("已設定，留空表示不變");
-  });
+  test("回填剛打的金鑰，已存的那個不回顯（只有提示）", () => {
+    const typed = page({ doc: DOC, values: { host: "db.local", port: 3306, password: "p@ss" } });
+    expect(typed).toContain('name="password"');
+    expect(typed).toContain('value="p@ss"');
 
-  test("schema 插槽（例如資料庫密碼）也回填剛打的金鑰，但不回顯已存的那個", () => {
-    const html = page({ doc: DOC, values: { host: "db.local", port: 3306, secret_DB_PASSWORD: "p@ss" } });
-    expect(html).toContain('name="secret_DB_PASSWORD"');
-    expect(html).toContain('value="p@ss"');
-    // 只有 `values` 裡真的有的才回填：一般情況（沒有 values.secret_*）欄位是空的。
-    const plain = page({ doc: DOC, values: { host: "db.local", port: 3306 } });
-    expect(plain).toContain('name="secret_DB_PASSWORD"');
-    expect(plain).not.toContain('value="p@ss"');
+    const stored = page({
+      doc: DOC,
+      values: { host: "db.local", port: 3306 },
+      presentSecrets: ["password"],
+    });
+    expect(stored).toContain('name="password"');
+    expect(stored).not.toContain('value="p@ss"');
+    expect(stored).toContain("已設定（留空不變更）");
   });
 
   test("「存了但還沒完成」用橘色提醒，而且不會同時出現綠色成功訊息", () => {
     const html = page({
       doc: DOC,
       values: { host: "db.local", port: 3306 },
-      warn: "端點與模型已儲存，但還沒有 API Key：這個插槽會一直顯示「待設定」。",
+      warn: "設定已儲存，但還缺 密碼：這個插槽會一直顯示「待設定」。",
     });
     expect(html).toContain("alert-warning");
-    expect(html).toContain("還沒有 API Key");
+    expect(html).toContain("還缺 密碼");
     expect(html).not.toContain("alert-success");
   });
 });

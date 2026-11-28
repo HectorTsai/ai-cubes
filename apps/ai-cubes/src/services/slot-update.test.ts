@@ -136,7 +136,7 @@ describe("綁定版本更新", () => {
     await insertVersion(store, { id: "cv_ai_110", cubeId: "official.ai.demo", version: "1.1.0" });
     await bindAi("cv_ai_100", { baseUrl: "https://mine.example", model: "mine" });
 
-    const [ai] = await slotStatuses(store);
+    const [ai] = await slotStatuses(store, deps.config.paths);
     expect(ai.update).toEqual({
       slot: "ai",
       name: "人工智慧插槽",
@@ -151,7 +151,7 @@ describe("綁定版本更新", () => {
   test("已經是最新版就不提示", async () => {
     await insertVersion(store, { id: "cv_ai_100", cubeId: "official.ai.demo", version: "1.0.0" });
     await bindAi("cv_ai_100");
-    const [ai] = await slotStatuses(store);
+    const [ai] = await slotStatuses(store, deps.config.paths);
     expect(ai.update).toBeNull();
   });
 
@@ -167,7 +167,7 @@ describe("綁定版本更新", () => {
     await insertVersion(store, { id: "cv_ai_110", cubeId: "official.ai.demo", version: "1.1.0" });
     await bindAi("cv_ai_100");
 
-    const [ai] = await slotStatuses(store);
+    const [ai] = await slotStatuses(store, deps.config.paths);
     expect(ai.update?.toVersion).toBe("1.1.0");
   });
 
@@ -188,7 +188,7 @@ describe("綁定版本更新", () => {
       baseUrl: "https://mine.example",
       model: "mine",
     });
-    await upsertInstallationSecret(store, oldInstallation, "OPENAI_API_KEY", "enc-secret");
+    await upsertInstallationSecret(store, oldInstallation, "apiKey", "enc-secret");
 
     const results = await applySlotUpdates(deps);
     expect(results).toEqual([
@@ -213,11 +213,11 @@ describe("綁定版本更新", () => {
     });
     // 金鑰跟著 installation 走，搬不過去就等於把 AI 插槽弄成「待設定」。
     expect(
-      (await getInstallationSecret(store, installation!.id, "OPENAI_API_KEY"))?.valueEnc,
+      (await getInstallationSecret(store, installation!.id, "apiKey"))?.valueEnc,
     ).toBe("enc-secret");
     // 更新後就沒有「有新版」了。
     expect(
-      (await slotStatuses(store)).find((status) => status.slot === "ai")!
+      (await slotStatuses(store, deps.config.paths)).find((status) => status.slot === "ai")!
         .update,
     ).toBeNull();
   });
@@ -240,7 +240,7 @@ describe("綁定版本更新", () => {
     const installation = await createInstallation(store, { versionId: "cv_db_100" });
     await bindSlot(store, { slot: "db", installationId: installation.id });
 
-    const db = (await slotStatuses(store)).find((status) => status.slot === "db")!;
+    const db = (await slotStatuses(store, deps.config.paths)).find((status) => status.slot === "db")!;
     expect(db.update?.toVersion).toBe("1.1.0");
     expect(db.update?.blockedReason).toContain("資料庫插槽");
 

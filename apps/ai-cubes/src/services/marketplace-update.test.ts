@@ -81,7 +81,6 @@ async function insertVersion(
     provides: input.provides ?? [{ capability: "ai.provider", version: "1.0" }],
     requires: [],
     permissions: [],
-    secrets: [],
     limits: { timeoutMs: 1000, maxConcurrency: 1, memoryMb: 64 },
     owner: "test",
     license: "internal",

@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { slotApiMethods } from "@aicubes/shared";
 import type { ToolResult, ToolSpec } from "@aicubes/shared";
 
 export interface CubeRuntimeSpec {
@@ -137,7 +138,18 @@ async function run(bundle: WorkerBundle): Promise<void> {
   if (typeof aiFactory.create !== "function") {
     throw new Error("ai cube must export create(ctx)");
   }
-  const ai = await aiFactory.create(aiCtx);
+  const aiInstance = await aiFactory.create(aiCtx);
+  // 插槽 API 由 `packages/shared/src/slot-api.ts` 定義：方法名就是路由最後一段。
+  // 這裡只交出那幾個方法 —— agent cube 拿到的 `ctx.ai` 因此**就是**
+  // `/api/ai-slot/*` 這組 API，而不是「恰好叫 streamChat 的某個函式」。
+  const ai: Record<string, unknown> = {};
+  for (const method of slotApiMethods("ai")) {
+    const handler = (aiInstance as Record<string, unknown> | null)?.[method];
+    if (typeof handler !== "function") {
+      throw new Error(`ai cube 沒有實作插槽 API：${method}（見 slot-api.ts）`);
+    }
+    ai[method] = handler.bind(aiInstance);
+  }
 
   const agentCtx = {
     id: bundle.agent.id,

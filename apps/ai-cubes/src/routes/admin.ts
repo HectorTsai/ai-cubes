@@ -63,7 +63,12 @@ import {
   verifySlotCapability,
   writeAudit,
 } from "@aicubes/kernel";
-import { installCubeFromZip, loadConfigSchema, parseConfigValues } from "@aicubes/cube-loader";
+import {
+  configReadiness,
+  installCubeFromZip,
+  loadConfigSchema,
+  parseConfigValues,
+} from "@aicubes/cube-loader";
 import type { ConfigSchemaDoc } from "@aicubes/cube-loader";
 import type { InstallationView, InstalledSlot, SqlParam } from "@aicubes/kernel";
 import type { SessionUser } from "@aicubes/shared";
@@ -129,8 +134,6 @@ import {
 } from "../services/downstream";
 import { pushDownlineDecision } from "../services/downline-decision";
 import { downstreamEndpointUrl } from "./marketplace-endpoint";
-import { listAiModels, probeAiEndpoint } from "../services/ai-probe";
-import { parseExtraBody } from "../services/ai-extra";
 import { runCubeOptions, runCubeProbe, settingsCapabilities } from "../services/cube-settings";
 import { DEFAULT_AUDIT_PAGE_SIZE, auditPageData } from "../services/audit-query";
 import { auditSinkStatus, reloadPlatformSlot } from "../services/audit-sink";
@@ -529,7 +532,7 @@ export function adminRoutes(deps: Deps) {
   router.get("/overview", async (c) => {
     if (!(await isSetupCompleted(deps.store))) return c.redirect("/setup");
     const user = requireOwner(c);
-    const statuses = await slotStatuses(deps.store);
+    const statuses = await slotStatuses(deps.store, deps.config.paths);
     return c.html(
       adminOverviewPage({
         user,
@@ -824,9 +827,6 @@ export function adminRoutes(deps: Deps) {
     return c.redirect(`/overview${new URL(c.req.url).search}`);
   });
 
-  /** AI 插槽的金鑰名稱（與官方 AI cube 的 manifest 一致）。 */
-  const AI_SECRET_KEY = "OPENAI_API_KEY";
-
   /**
    * 插槽頁的共用渲染。GET 與「測試設定」都走這裡 —— 測試會把剛送出的值畫回表單，
    * 所以使用者不必先存檔、也不會因為按了測試就把填到一半的內容弄丟。
@@ -842,14 +842,6 @@ export function adminRoutes(deps: Deps) {
       error?: string | null;
       /** 「存了，但還沒完成」的提醒（橘色）。 */
       warn?: string | null;
-      /**
-       * 這一輪剛貼上、還沒存進去的金鑰。
-       *
-       * 只有「按了測試／存檔失敗要重畫表單」時才傳：已存的金鑰永遠不回顯，但
-       * 使用者自己剛打的那一格要留在畫面上，否則接著按「儲存設定」會送出空白，
-       * 變成「畫面說存好了、插槽卻一直是待設定」。
-       */
-      secretValue?: string | null;
       configErrors?: string[];
       canTest?: boolean;
       /** 設定頁籤下面的平台面板（目前只有上線插槽的「申請」卡）。 */
@@ -942,9 +934,6 @@ export function adminRoutes(deps: Deps) {
       installation,
       // 沒有綁定時，可繼承的插槽預設 `fallback`（跟 `setBinding()` 的預設一致）；
       // 不可繼承的（db／store／auth／schedule）固定 `off`。
-      hasSecret: installation
-        ? Boolean(await getInstallationSecret(deps.store, installation.id, AI_SECRET_KEY))
-        : false,
       values,
       probe: extra.probe,
       doc,
@@ -954,11 +943,10 @@ export function adminRoutes(deps: Deps) {
       locks: installation ? await listImmutableSettings(deps.store, installation.id) : undefined,
       configErrors: extra.configErrors,
       canTest: extra.canTest,
-      status: (await slotStatuses(deps.store)).find((item) => item.slot === slot) ?? null,
+      status: (await slotStatuses(deps.store, deps.config.paths)).find((item) => item.slot === slot) ?? null,
       ok: extra.ok ?? null,
       error: extra.error ?? null,
       warn: extra.warn ?? null,
-      secretValue: extra.secretValue ?? null,
       slotPanel: extra.slotPanel ?? (await defaultSlotPanel(slot, installation)),
     });
   }
@@ -1068,10 +1056,13 @@ export function adminRoutes(deps: Deps) {
     });
     const typedSecrets: Record<string, string> = { ...parsed.secrets };
     const secrets: Record<string, string> = { ...typedSecrets };
-    for (const secret of doc.secrets) {
-      if (secrets[secret.key]) continue;
-      const stored = await getInstallationSecret(deps.store, installation.id, secret.key);
-      if (stored) secrets[secret.key] = decryptSecret(stored.valueEnc, deps.config.masterKey);
+    // 只寫不讀的欄位（`writeOnly`）留空＝不變更，所以要把它**已存的值**補進來，
+    // 否則「測試連線」會在沒有金鑰的狀態下連出去。哪些欄位是 writeOnly 由 Cube
+    // 的 schema 說了算，平台照著列。
+    for (const field of doc.fields) {
+      if (!field.writeOnly || secrets[field.key]) continue;
+      const stored = await getInstallationSecret(deps.store, installation.id, field.key);
+      if (stored) secrets[field.key] = decryptSecret(stored.valueEnc, deps.config.masterKey);
     }
     // `secrets` 是「這次要交給 cube 的」（含已存的）；`typedSecrets` 只有使用者剛
     // 打的那幾個 —— 重畫表單時只能回填後者，已存的金鑰永遠不回顯。
@@ -1134,7 +1125,9 @@ export function adminRoutes(deps: Deps) {
     }
 
     // 必填金鑰還沒填就別連了：cube 連線一定會失敗，而「失敗」的訊息會蓋掉真正的原因。
-    const missing = doc.secrets.filter((secret) => secret.required && !parsed.secrets[secret.key]);
+    const missing = doc.fields.filter(
+      (field) => field.writeOnly && field.required && !parsed.secrets[field.key],
+    );
     if (missing.length > 0) {
       return await rerender({
         tab: "config",
@@ -1559,61 +1552,27 @@ export function adminRoutes(deps: Deps) {
      * 了，實際上只存了其中一個。
      */
     const secretsToWrite: Record<string, string> = {};
-    /** AI 表單上剛貼的那一格：重畫表單時要回填，不然接著按儲存會送出空白。 */
-    let secretValue: string | null = null;
     let configErrors: string[] = [];
     let formValues: Record<string, unknown> = installation.config;
     /**
-     * 這顆 Cube 的設定 schema（只有走 schema 表單的插槽才有）。
+     * 這顆 Cube 的設定 schema。
      *
      * 拉到外層是為了 `x-immutable`：要從**同一份** schema 知道哪些欄位存過一次
-     * 就鎖住。AI 插槽是平台自己的表單，沒有這個東西。
+     * 就鎖住。
      */
     let configDoc: ConfigSchemaDoc | null = null;
 
-    if (slot === "ai") {
-      const baseUrl = String(body.baseUrl ?? "").trim();
-      const model = String(body.model ?? "").trim();
-      const temperature = Number(body.temperature ?? 0.7);
-      const maxTokens = Number(body.maxTokens ?? 4096);
-      if (!baseUrl || !model) {
-        return c.redirect(
-          `/bindings/ai?tab=config&error=${encodeURIComponent("API 端點與模型名稱必填")}`,
-        );
-      }
-      // 額外請求參數（端點特有的開關）。格式不對就**整份不寫**，但把畫面上
-      // 那一格原樣放回去 —— 否則管理員填了端點、模型、金鑰，卻因為一格 JSON
-      // 打錯而被導回空白表單，等於整頁重填。
-      const extra = parseExtraBody(String(body.extraBody ?? ""));
-      if (!extra.ok) {
-        const typedKey = String(body.apiKey ?? "").trim() || null;
-        const html = await slotPageHtml(user, slot, {
-          tab: "config",
-          values: {
-            ...installation.config,
-            baseUrl,
-            model,
-            temperature,
-            maxTokens,
-            extraBody: String(body.extraBody ?? ""),
-          },
-          error: extra.error,
-          canTest: await canTest(slot),
-          secretValue: typedKey,
-        });
-        return c.html(html, 200, typedKey ? { "cache-control": "no-store" } : {});
-      }
-      config = { ...installation.config, baseUrl, model, temperature, maxTokens, extraBody: extra.value };
-      secretValue = String(body.apiKey ?? "").trim() || null;
-      if (secretValue) secretsToWrite[AI_SECRET_KEY] = secretValue;
-    } else {
-      // 用 schema 畫欄位、用 parseConfigValues 驗證。
-      const schemaResult = loadConfigSchema(deps.config.paths, installation.version);
-      if (!schemaResult.ok) {
-        return c.redirect(
-          `/bindings/${slot}?tab=config&error=${encodeURIComponent(`無法載入設定：${schemaResult.reason}`)}`,
-        );
-      }
+    // 所有插槽走同一條路：欄位由那顆 Cube 的 `config.schema.json` 決定，
+    // 平台**沒有**任何一個寫死的設定表單（`ai` 以前是例外，所以換一顆吃 Azure
+    // 或本地 vLLM 的 Cube 就得改平台）。只寫不讀的欄位由 schema 的
+    // `writeOnly` 標記，值寫進加密的 secrets 表。
+    const schemaResult = loadConfigSchema(deps.config.paths, installation.version);
+    if (!schemaResult.ok) {
+      return c.redirect(
+        `/bindings/${slot}?tab=config&error=${encodeURIComponent(`無法載入設定：${schemaResult.reason}`)}`,
+      );
+    }
+    {
       const { doc } = schemaResult;
       configDoc = doc;
       const parseResult = parseConfigValues(doc, {
@@ -1725,31 +1684,32 @@ export function adminRoutes(deps: Deps) {
         await slotPageHtml(user, slot, {
           tab: "config",
           values: formValues,
-          secretValue,
           canTest: await canTest(slot),
           error: `設定已儲存，但契約驗證未通過：${failed.flatMap((item) => item.reasons).join("；")}`,
         }),
       );
     }
-    // AI 插槽沒有金鑰就是「待設定」：這不是錯誤（端點與模型真的存好了），但也
-    // 不能回「設定已儲存」就結束 —— 管理員會以為做完了，然後盯著一顆永遠橘燈的
-    // 插槽找原因。這裡講清楚還缺什麼、下一步按哪裡。
-    if (slot === "ai") {
-      const storedKey = await getInstallationSecret(deps.store, installation.id, AI_SECRET_KEY);
-      if (!storedKey) {
-        return c.html(
-          await slotPageHtml(user, slot, {
-            tab: "config",
-            values: config,
-            secretValue,
-            warn:
-              "端點與模型已儲存，但還沒有 API Key：這個插槽會一直顯示「待設定」。貼上金鑰（端點本身不驗證金鑰時，填一個非空值即可）再按一次「儲存設定」。",
-          }),
-          200,
-          // 頁面裡帶著剛貼的金鑰，不進任何快取。
-          { "cache-control": "no-store" },
-        );
-      }
+    // 必填還沒填齊就是「待設定」：這不是錯誤（其他欄位真的存好了），但也不能
+    // 回一句「設定已儲存」就結束 —— 管理員會以為做完了，然後盯著一顆永遠橘燈的
+    // 插槽找原因。缺哪些欄位由那顆 Cube 的 schema 決定（`required`），平台不猜。
+    const readiness = configDoc
+      ? configReadiness(
+          configDoc,
+          config,
+          await _listSecretNames(deps.store, installation.id),
+        )
+      : null;
+    if (readiness?.judgeable && !readiness.configured) {
+      return c.html(
+        await slotPageHtml(user, slot, {
+          tab: "config",
+          values: formValues,
+          warn: `設定已儲存，但還缺 ${readiness.missing.join("、")}：這個插槽會一直顯示「待設定」。補上之後再按一次「儲存設定」。`,
+        }),
+        200,
+        // 頁面裡可能帶著剛貼的金鑰，不進任何快取。
+        { "cache-control": "no-store" },
+      );
     }
     const saved =
       newlyLocked.length > 0
@@ -1800,156 +1760,16 @@ export function adminRoutes(deps: Deps) {
   });
 
   // 測試設定：用表單上的值真的打一次請求（不儲存），結果直接畫回同一頁。
-  // AI 插槽有平台自己都知道的欄位（端點、模型、金鑰），走 `probeAiEndpoint`；
-  // 其餘插槽的設定只有那顆 Cube 看得懂，交給它自己的 `probe(ctx)`。
+  //
+  // 平台**沒有**任何一個插槽的測試邏輯：能不能連、要打哪條路徑、缺什麼欄位，都是
+  // 那顆 Cube 在 `probe(ctx)` 裡自己決定的事（AI 的測試就是打開
+  // `/chat/completions` 送一個 `max_tokens: 1` 的請求）。
   router.post("/bindings/:slot/test", async (c) => {
     // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
     const user = requireOwner(c);
-    const slot = c.req.param("slot");
-    if (slot !== "ai") return await schemaSlotProbe(user, slot, c);
-    const binding = await getBinding(deps.store, "ai");
-    const installation = binding?.installation_id
-      ? await getInstallation(deps.store, binding.installation_id)
-      : null;
-    if (!installation) throw Errors.badRequest("平台尚未綁定人工智慧插槽");
-
-    const body = await c.req.parseBody();
-    const baseUrl = String(body.baseUrl ?? "").trim().replace(/\/+$/, "");
-    const model = String(body.model ?? "").trim();
-    const temperature = Number(body.temperature ?? 0.7);
-    const maxTokens = Number(body.maxTokens ?? 4096);
-    // 額外請求參數要一起測：它會真的進到請求內容（關思考、reasoning_effort…），
-    // 端點不認得這個欄位時就是 400 —— 那正是「按了測試才知道存不存得住」的重點。
-    // 格式不對就在這裡停下來，不要送一份連平台都看不懂的 JSON 去換一個 400。
-    const extra = parseExtraBody(String(body.extraBody ?? ""));
-    const values = {
-      baseUrl,
-      model,
-      temperature,
-      maxTokens,
-      extraBody: extra.ok ? extra.value : String(body.extraBody ?? ""),
-    };
-    // 測試會把整頁重畫（表單值以畫面這一份為準），所以剛貼上的金鑰要跟著回填 ——
-    // 不回填就會變成「貼金鑰 → 測試通過 → 按儲存」時 apiKey 是空的：設定存了、
-    // 金鑰沒存，插槽永遠停在待設定。已存的金鑰仍然不回顯，只有這一輪剛打的有值。
-    const typedKey = String(body.apiKey ?? "").trim();
-    const rerender = async (input: Parameters<typeof slotPageHtml>[2]): Promise<Response> =>
-      c.html(await slotPageHtml(user, slot, { ...input, secretValue: typedKey || null }), 200, {
-        // 頁面裡可能有使用者剛貼的金鑰，不進任何快取。
-        "cache-control": "no-store",
-      });
-
-    if (!extra.ok) {
-      return await rerender({
-        tab: "config",
-        values,
-        probe: { ok: false, message: extra.error ?? "額外請求參數格式不正確" },
-      });
-    }
-
-    if (!baseUrl || !model) {
-      return await rerender({
-        tab: "config",
-        values,
-        probe: { ok: false, message: "API 端點與模型名稱必填，填完再測。" },
-      });
-    }
-
-    let apiKey = typedKey;
-    if (!apiKey) {
-      const stored = await getInstallationSecret(deps.store, installation.id, AI_SECRET_KEY);
-      if (stored) apiKey = decryptSecret(stored.valueEnc, deps.config.masterKey);
-    }
-    if (!apiKey) {
-      return await rerender({
-        tab: "config",
-        values,
-        probe: { ok: false, message: "還沒有 API Key：貼上金鑰再測，或先按「儲存設定」。" },
-      });
-    }
-
-    const probe = await probeAiEndpoint({ baseUrl, model, apiKey, extraBody: extra.value });
-    await writeAudit(deps.store, {
-      actorType: "user",
-      actorId: user.id,
-      action: "ai.settings.probe",
-      resource: installation.id,
-      result: probe.ok ? "ok" : "error",
-      detail: { model },
-    });
-    return await rerender({ tab: "config", values, probe });
+    return await schemaSlotProbe(user, c.req.param("slot"), c);
   });
 
-  // 抓取模型清單：設定頁「抓取模型」按鈕打的就是這裡。
-  //
-  // 回 JSON 而不是重畫整頁：按鈕只該更新那一個欄位，重畫整頁會讓使用者剛剛
-  // 填到一半的其他欄位（尤其還沒存的金鑰）全部回到已儲存的值。
-  // 金鑰優先用表單上的：使用者常常是「貼新金鑰 → 想先確認清單 → 才存檔」。
-  router.post("/bindings/:slot/models", async (c) => {
-    // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
-    const user = requireOwner(c);
-    const slot = c.req.param("slot");
-    if (slot !== "ai") throw Errors.notFound("只有 AI 插槽提供模型清單");
-    const binding = await getBinding(deps.store, "ai");
-    const installation = binding?.installation_id
-      ? await getInstallation(deps.store, binding.installation_id)
-      : null;
-    if (!installation) throw Errors.badRequest("平台尚未綁定人工智慧插槽");
-
-    let body: unknown;
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "ai.models.invalid_json", message: "請求內容不是合法 JSON" } },
-        400 as never,
-      );
-    }
-    const payload = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
-    const baseUrl = typeof payload.baseUrl === "string" ? payload.baseUrl.trim() : "";
-    const typedKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
-    if (!baseUrl) {
-      return c.json(
-        { error: { code: "ai.models.invalid", message: "先填 API 端點再抓取模型" } },
-        400 as never,
-      );
-    }
-
-    let apiKey = typedKey;
-    if (!apiKey) {
-      const stored = await getInstallationSecret(deps.store, installation.id, AI_SECRET_KEY);
-      if (stored) apiKey = decryptSecret(stored.valueEnc, deps.config.masterKey);
-    }
-
-    const result = await listAiModels({ baseUrl, apiKey });
-    await writeAudit(deps.store, {
-      actorType: "user",
-      actorId: user.id,
-      action: "ai.settings.models",
-      resource: installation.id,
-      result: result.ok ? "ok" : "error",
-      detail: {
-        // 只記主機，不記可能帶帳號資訊的完整 URL，更不記金鑰。
-        host: (() => {
-          try {
-            return new URL(baseUrl).host;
-          } catch {
-            return baseUrl.slice(0, 80);
-          }
-        })(),
-        count: result.models.length,
-        secretSource: typedKey ? "form" : apiKey ? "stored" : "none",
-        reason: result.ok ? null : result.message,
-      },
-    });
-    if (!result.ok) {
-      return c.json(
-        { error: { code: "ai.models_failed", message: result.message ?? "讀取模型清單失敗" } },
-        502 as never,
-      );
-    }
-    return c.json({ models: result.models });
-  });
 
   // 抓取動態選項（`x-options-source` 宣告的欄位，例如資料庫清單）。
   //

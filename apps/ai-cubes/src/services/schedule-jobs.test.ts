@@ -74,7 +74,6 @@ function writeWorkerCube(dir: string, withRun: boolean, id = "test.worker"): voi
         provides: [{ capability: "worker.job", version: "1.0" }],
         requires: [],
         permissions: [],
-        secrets: [],
         limits: { timeoutMs: 5000, maxConcurrency: 1, memoryMb: 16 },
         owner: "test",
         license: "internal",

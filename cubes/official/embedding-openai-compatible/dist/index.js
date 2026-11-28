@@ -14,8 +14,9 @@ export default {
 
     return {
       async embed(req) {
-        const apiKey = ctx.secrets.OPENAI_API_KEY;
-        if (!apiKey) throw new Error("OPENAI_API_KEY 尚未設定");
+        // 金鑰名由這顆 Cube 自己的 `config.schema.json` 宣告（`apiKey`／`writeOnly`）。
+        const apiKey = ctx.secrets.apiKey;
+        if (!apiKey) throw new Error("API Key 尚未設定：請到「綁定與版本 → 設定」填上");
         const texts = Array.isArray(req?.texts) ? req.texts.map((text) => String(text)) : [];
         if (texts.length === 0) return { vectors: [], model, dim: dimensions };
         const body = { model, input: texts };

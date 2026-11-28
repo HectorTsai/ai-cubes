@@ -3,7 +3,7 @@
   "id": "official.embedding.openai-compatible",
   "name": "OpenAI 相容嵌入",
   "nameEn": "openai-compatible-embedding-cube",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "embedding-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
@@ -18,14 +18,7 @@
   "requires": [],
   "permissions": [
     "net:https",
-    "secret:read:OPENAI_API_KEY",
     "log:write"
-  ],
-  "secrets": [
-    {
-      "key": "OPENAI_API_KEY",
-      "required": true
-    }
   ],
   "limits": {
     "timeoutMs": 30000,

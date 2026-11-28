@@ -24,7 +24,6 @@ function manifest(patch: Record<string, unknown> = {}): Record<string, unknown> 
     provides: [],
     requires: [],
     permissions: [],
-    secrets: [],
     limits: { timeoutMs: 30000, maxConcurrency: 1, memoryMb: 64 },
     ...patch,
   };

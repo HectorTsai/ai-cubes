@@ -108,10 +108,9 @@ const DOC: ConfigSchemaDoc = {
     field({ key: "extra", label: "額外設定", kind: "widget", widget: "json-editor@1" }),
     field({ key: "broken", label: "壞掉的元件", kind: "widget", widget: "nope@1" }),
     field({ key: "pinned", label: "鎖定的值", immutable: true }),
-  ],
-  secrets: [
-    { key: "DB_PASSWORD", label: "密碼", description: "加密保存", required: true },
-    { key: "EXTRA_TOKEN", label: "額外金鑰", description: "", required: false },
+    // 只寫不讀的欄位就是一般的 password 欄位：值存進加密的 secrets 表，不回顯。
+    field({ key: "password", label: "密碼", kind: "password", writeOnly: true, required: true }),
+    field({ key: "extraToken", label: "額外金鑰", kind: "password", writeOnly: true }),
   ],
 };
 
@@ -119,7 +118,7 @@ describe("設定表單的樣式 class", () => {
   const html = configFormFields({
     doc: DOC,
     values: { host: "db.local", port: 3306, pinned: "v1", extra: { a: 1 } },
-    presentSecrets: ["DB_PASSWORD"],
+    presentSecrets: ["password"],
     optionsEndpoint: "/bindings/db/config/options",
     locks: new Map([["pinned", { value: "v1", lockedAt: Date.UTC(2026, 0, 2) }]]),
   });

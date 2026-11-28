@@ -17,7 +17,6 @@
   ],
   "requires": [],
   "permissions": [],
-  "secrets": [],
   "limits": {
     "timeoutMs": 5000,
     "maxConcurrency": 1,

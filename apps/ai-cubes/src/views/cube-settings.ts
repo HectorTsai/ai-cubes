@@ -18,7 +18,7 @@
  * @module
  */
 
-import type { ConfigField, ConfigSchemaDoc, ConfigSecretField } from "@aicubes/cube-loader";
+import type { ConfigField, ConfigSchemaDoc } from "@aicubes/cube-loader";
 import { esc } from "./layout";
 import { renderWidgetField } from "./widgets";
 
@@ -104,6 +104,8 @@ function renderField(
   values: Record<string, unknown>,
   optionsEndpoint: string,
   locked?: { value: unknown; lockedAt: number },
+  /** 已經存過值的 `writeOnly` 欄位（值本身不在 `values` 裡，只在這裡有名字）。 */
+  presentSecrets?: ReadonlySet<string>,
 ): string {
   // 鎖住的欄位畫成唯讀，而且要**照樣送出原本的值**：用 disabled 的話欄位不會
   // 進 FormData，存檔時會被當成「使用者清空它」而刪掉 —— 那就變成「畫面上不能改，
@@ -178,11 +180,17 @@ function renderField(
     const min = field.min !== null ? `min="${field.min}"` : "";
     const max = field.max !== null ? `max="${field.max}"` : "";
     const step = field.kind === "integer" ? `step="1"` : field.kind === "number" ? `step="any"` : "";
-    const shown = field.writeOnly ? "" : String(value ?? "");
+    // 只有「這一輪剛打的」會出現在 `values`：已存的金鑰值永遠不從 DB 回填到
+    // 表單（只回一個「已設定」的提示），所以這裡照樣顯示就好，不會洩漏。
+    const shown = String(value ?? "");
+    // 只寫不讀的欄位：值不在 `values`（它存在加密的 secrets 表），所以「有沒有
+    // 設定過」只能問 `presentSecrets` —— 否則填過 API Key 之後畫面永遠寫「尚未設定」。
+    const stored =
+      presentSecrets?.has(field.key) || (value !== undefined && value !== null && value !== "");
     const placeholder = field.writeOnly
-      ? value === undefined || value === null || value === ""
-        ? "尚未設定"
-        : "已設定（留空不變更）"
+      ? stored
+        ? "已設定（留空不變更）"
+        : "尚未設定"
       : field.default !== undefined && field.default !== null
         ? String(field.default)
         : "";
@@ -195,21 +203,6 @@ function renderField(
     ${labelRow(id, field.label, field.required)}
     ${control}
     ${field.description ? `<p class="text-xs text-base-content/50" id="${id}-hint">${esc(field.description)}</p>` : ""}
-  </div>`;
-}
-
-function renderSecret(secret: ConfigSecretField, present: boolean, typed = ""): string {
-  const id = `cfg-secret-${secret.key}`;
-  // `typed` 只有「這一輪剛貼上、還沒存進去」才有值（見 adminSlotPage 的 secretValue）：
-  // 按過「測試連線」會重畫整頁，不回填的話接著按「儲存設定」送出的金鑰是空的，
-  // 畫面說存好了、插槽卻一直是待設定。已存的金鑰永遠不回顯，只有使用者自己剛打的會。
-  return `<div class="flex flex-col gap-1.5">
-    ${labelRow(id, secret.key, secret.required)}
-    <input class="input input-bordered font-mono text-xs" id="${id}" type="password" name="secret_${esc(secret.key)}"
-      value="${esc(typed)}" autocomplete="off"
-      placeholder="${present ? "已設定（留空不變更）" : secret.required ? "尚未設定" : "選填"}" />
-    ${secret.description ? `<p class="text-xs text-base-content/50">${esc(secret.description)}</p>` : ""}
-    <p class="text-xs ${present ? "text-success" : "text-base-content/50"}">${present ? "✓ 已儲存（加密保存，不會回顯）" : "尚未儲存"}</p>
   </div>`;
 }
 
@@ -234,13 +227,13 @@ export function configFormFields(input: {
   const locks = input.locks ?? new Map();
   const present = new Set(presentSecrets);
 
-  if (doc.fields.length === 0 && doc.secrets.length === 0) {
+  if (doc.fields.length === 0) {
     return `<p class="text-sm text-base-content/50">這個 Cube 沒有可設定的項目。</p>`;
   }
 
   const fieldBlocks = groupFields(doc.fields).map((group) => {
     const inner = group.fields
-      .map((field) => renderField(field, values, optionsEndpoint, locks.get(field.key)))
+      .map((field) => renderField(field, values, optionsEndpoint, locks.get(field.key), present))
       .join("");
     const grid = `<div class="grid gap-4 sm:grid-cols-2">${inner}</div>`;
     if (!group.title) return grid;
@@ -251,21 +244,7 @@ export function configFormFields(input: {
       ${grid}
     </fieldset>`;
   });
-  const secretBlocks = doc.secrets.map((secret) =>
-    renderSecret(secret, present.has(secret.key), String(values[`secret_${secret.key}`] ?? "")),
-  );
-
-  const sections = [];
-  if (fieldBlocks.length > 0) {
-    sections.push(fieldBlocks.join(""));
-  }
-  if (secretBlocks.length > 0) {
-    sections.push(`<div class="flex flex-col gap-4 border-t border-base-300 pt-4">
-      <h3 class="text-xs font-semibold tracking-wide text-base-content/60 uppercase">金鑰</h3>
-      ${secretBlocks.join("")}
-    </div>`);
-  }
-  return sections.join("");
+  return fieldBlocks.join("");
 }
 
 /**

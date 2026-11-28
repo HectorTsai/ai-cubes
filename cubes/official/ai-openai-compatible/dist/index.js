@@ -1,6 +1,15 @@
 /**
  * Official OpenAI-compatible AI cube.
- * Runs inside a Bun Worker. The host injects ctx.config, ctx.secrets, ctx.fetch, ctx.log.
+ *
+ * 插槽 API（`packages/shared/src/slot-api.ts`）：
+ *   POST /api/ai-slot/chat    → `chat(req)`
+ *   POST /api/ai-slot/stream  → `stream(req, signal)`
+ *
+ * 設定也由這顆 Cube 自己宣告（`config.schema.json`）：端點、模型、金鑰都是它的
+ * 欄位，平台只負責畫表單、把 `writeOnly` 的值加密存起來、執行時放進
+ * `ctx.secrets`。宿主另外注入 `ctx.config` / `ctx.fetch` / `ctx.log`。
+ *
+ * Runs inside a Bun Worker.
  */
 export default {
   async create(ctx) {
@@ -26,40 +35,97 @@ export default {
         ? ctx.config.extraBody
         : {};
 
-    return {
-      async *streamChat(req, signal) {
-        const apiKey = ctx.secrets.OPENAI_API_KEY;
-        if (!apiKey) throw new Error("OPENAI_API_KEY 尚未設定");
+    const apiKey = String(ctx.secrets.apiKey ?? "").trim();
+    if (!apiKey) throw new Error("這顆 AI Cube 還沒有 API Key：請到「綁定與版本 → 設定」填上");
 
-        /**
-         * 工具規格 → OpenAI 的 `tools` 陣列。
-         *
-         * 平台送進來的是 `ToolSpec`（`name`／`description`／`parameters`），
-         * 這裡只做形狀轉換，不改內容：參數 schema 是平台寫的，這一層不該有
-         * 自己的意見。空陣列時**不送** `tools`（有些端點看到空陣列會回 400）。
-         */
-        const toolSpecs = Array.isArray(req.tools) ? req.tools : [];
-        const toolsPayload =
-          toolSpecs.length > 0
-            ? {
-                tools: toolSpecs.map((tool) => ({
-                  type: "function",
-                  function: {
-                    name: tool.name,
-                    description: tool.description,
-                    parameters: tool.parameters || { type: "object", properties: {} },
-                  },
-                })),
-                tool_choice: "auto",
+    const headers = {
+      "content-type": "application/json",
+      authorization: `Bearer ${apiKey}`,
+    };
+
+    /** 工具規格 → OpenAI 的 `tools` 陣列（`chat` 與 `stream` 共用）。 */
+    const toolsOf = (req) => {
+      const specs = Array.isArray(req.tools) ? req.tools : [];
+      if (specs.length === 0) return {};
+      return {
+        tools: specs.map((tool) => ({
+          type: "function",
+          function: {
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.parameters || { type: "object", properties: {} },
+          },
+        })),
+        tool_choice: "auto",
+      };
+    };
+
+    return {
+      /**
+       * POST /api/ai-slot/chat —— 一次回完。
+       *
+       * 回 `{ text, toolCalls, usage, finishReason }`，形狀跟 `stream` 最後組出來的
+       * 那份一致，所以 agent cube 兩條路都能用同一段程式接。
+       */
+      async chat(req, signal) {
+        const res = await ctx.fetch(`${baseUrl}/chat/completions`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            ...extraBody,
+            model: req.model || defaultModel,
+            messages: req.messages,
+            temperature: req.temperature ?? ctx.config.temperature ?? 0.7,
+            max_tokens: req.maxTokens ?? ctx.config.maxTokens ?? 4096,
+            stream: false,
+            ...toolsOf(req),
+          }),
+          signal,
+        });
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          throw new Error(`AI provider ${res.status}: ${text.slice(0, 300)}`);
+        }
+        const json = await res.json();
+        const choice = json.choices?.[0];
+        const text = typeof choice?.message?.content === "string" ? choice.message.content : "";
+        const toolCalls = Array.isArray(choice?.message?.tool_calls)
+          ? choice.message.tool_calls.map((call, index) => {
+              let args = {};
+              if (typeof call?.function?.arguments === "string" && call.function.arguments) {
+                try {
+                  args = JSON.parse(call.function.arguments);
+                } catch {
+                  args = { __raw: call.function.arguments };
+                }
               }
-            : {};
+              return {
+                type: "tool_call",
+                id: call?.id || `call-${index}`,
+                name: String(call?.function?.name ?? ""),
+                args,
+              };
+            })
+          : [];
+        return {
+          text,
+          toolCalls,
+          usage: {
+            promptTokens: json.usage?.prompt_tokens ?? 0,
+            completionTokens: json.usage?.completion_tokens ?? 0,
+          },
+          finishReason: String(choice?.finish_reason ?? "stop"),
+        };
+      },
+
+      /** POST /api/ai-slot/stream —— 逐段回（async generator）。 */
+      async *stream(req, signal) {
+        // 空陣列時**不送** `tools`（有些端點看到空陣列會回 400）。
+        const toolsPayload = toolsOf(req);
 
         const res = await ctx.fetch(`${baseUrl}/chat/completions`, {
           method: "POST",
-          headers: {
-            "content-type": "application/json",
-            authorization: `Bearer ${apiKey}`,
-          },
+          headers,
           body: JSON.stringify({
             ...extraBody,
             model: req.model || defaultModel,
@@ -182,5 +248,120 @@ export default {
         yield { type: "done", usage, finishReason: finishReason || "stop" };
       },
     };
+  },
+
+  /**
+   * 設定頁的「模型」下拉選單（`config.schema.json` 的 `x-options-source: "models"`）。
+   *
+   * 為什麼由 Cube 提供而不是平台：`GET /models` 是 OpenAI 的慣例，不是每個端點都有
+   * （Ollama 是 `/api/tags`，有些代理直接回陣列）。平台不該認識這些形狀；換一顆
+   * Cube 就換一份實作，平台一行都不用改。
+   */
+  async options(ctx, source) {
+    if (source !== "models") throw new Error(`這個 Cube 沒有「${source}」這種選項來源`);
+    const baseUrl = String(ctx.config?.baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
+    const apiKey = String(ctx.secrets?.apiKey ?? "").trim();
+    const headers = { accept: "application/json" };
+    if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+    const http = typeof ctx.fetch === "function" ? ctx.fetch : fetch;
+    const res = await http(`${baseUrl}/models`, {
+      headers,
+      signal: AbortSignal.timeout(10000),
+    });
+    const text = await res.text().catch(() => "");
+    if (!res.ok) {
+      const hint =
+        res.status === 401 || res.status === 403
+          ? "（金鑰被拒絕）"
+          : res.status === 404
+            ? "（這個端點沒有 /models；API 端點通常要指到 .../v1 這一層）"
+            : "";
+      throw new Error(`讀取模型清單失敗：HTTP ${res.status}${hint} ${text.slice(0, 200).trim()}`.trim());
+    }
+    let body = null;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      throw new Error("端點回應的不是 JSON，無法解析模型清單");
+    }
+    // 三種看過的形狀：OpenAI `{data:[{id}]}`、Ollama `{models:[{name}]}`、直接回陣列。
+    const list = Array.isArray(body)
+      ? body
+      : Array.isArray(body?.data)
+        ? body.data
+        : Array.isArray(body?.models)
+          ? body.models
+          : [];
+    const ids = list
+      .map((item) => {
+        if (typeof item === "string") return item.trim();
+        return String(item?.id ?? item?.name ?? item?.model ?? "").trim();
+      })
+      .filter((id) => id.length > 0);
+    const models = [...new Set(ids)].sort((a, b) => a.localeCompare(b)).slice(0, 500);
+    if (models.length === 0) throw new Error("端點沒有回報任何模型");
+    return models.map((id) => ({ value: id, label: id }));
+  },
+
+  /**
+   * 設定頁的「測試設定」：用表單上的值真的打一次（`max_tokens: 1`），不存任何東西。
+   *
+   * 只檢查格式沒有用 —— `https://api.openai.com/v1` 這種字串十個有九個打對了，
+   * 真正卡住人的是「金鑰過期」「模型名稱打錯」「代理要特別的 header」，那些只有
+   * 真的送一次才知道。
+   */
+  async probe(ctx) {
+    const config = ctx.config ?? {};
+    const baseUrl = String(config.baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
+    const model = String(config.model || "").trim();
+    const apiKey = String(ctx.secrets?.apiKey ?? "").trim();
+    if (!model) return { ok: false, reason: "還沒有填模型名稱" };
+    const extraBody =
+      config.extraBody && typeof config.extraBody === "object" && !Array.isArray(config.extraBody)
+        ? config.extraBody
+        : {};
+    const http = typeof ctx.fetch === "function" ? ctx.fetch : fetch;
+    const started = Date.now();
+    try {
+      const res = await http(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+        },
+        body: JSON.stringify({
+          ...extraBody,
+          model,
+          messages: [{ role: "user", content: "ping" }],
+          max_tokens: 1,
+          stream: false,
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const elapsed = Date.now() - started;
+      const text = await res.text().catch(() => "");
+      if (!res.ok) {
+        return { ok: false, reason: `端點回應 ${res.status}：${text.slice(0, 300).trim() || "（沒有內容）"}` };
+      }
+      let reply = "";
+      try {
+        reply = String(JSON.parse(text)?.choices?.[0]?.message?.content ?? "").trim();
+      } catch {
+        // 回的不是 JSON —— 對「連得上、認證過」這件事仍然算成功。
+      }
+      return {
+        ok: true,
+        message: `連線成功（${elapsed} ms）：${model} 可以正常回應`,
+        details: [
+          { label: "端點", value: baseUrl },
+          { label: "模型", value: model },
+          ...(reply ? [{ label: "回應", value: reply.slice(0, 40) }] : []),
+          { label: "耗時", value: `${elapsed} ms` },
+        ],
+      };
+    } catch (cause) {
+      const reason = cause?.name === "TimeoutError" ? "請求逾時（15 秒）" : cause?.message ?? String(cause);
+      return { ok: false, reason: `連不到端點：${reason}` };
+    }
   },
 };

@@ -20,12 +20,6 @@
     "net:https",
     "log:write"
   ],
-  "secrets": [
-    {
-      "key": "SYSTEMONE_API_KEY",
-      "required": false
-    }
-  ],
   "limits": {
     "timeoutMs": 20000,
     "maxConcurrency": 8,

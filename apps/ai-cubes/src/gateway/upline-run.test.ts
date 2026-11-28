@@ -395,7 +395,7 @@ describe("上線這一端：/api/upline/run", () => {
         await upsertInstallationSecret(
           store,
           installation.id,
-          "OPENAI_API_KEY",
+          "apiKey",
           encryptSecret("test-key", masterKey),
         );
       }

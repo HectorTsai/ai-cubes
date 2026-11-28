@@ -21,7 +21,8 @@ export default {
         const questions = Array.isArray(req?.questions) ? req.questions : [];
         if (questions.length === 0) return [];
         const headers = { "content-type": "application/json" };
-        const apiKey = ctx.secrets.SYSTEMONE_API_KEY;
+        // 選填的金鑰：名字由這顆 Cube 的 `config.schema.json` 宣告。
+        const apiKey = ctx.secrets.apiKey;
         if (apiKey) headers.authorization = `Bearer ${apiKey}`;
         const res = await ctx.fetch(`${baseUrl}/decide`, {
           method: "POST",

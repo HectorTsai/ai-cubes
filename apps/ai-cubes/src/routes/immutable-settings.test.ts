@@ -117,7 +117,7 @@ describe("x-immutable：存過一次就鎖住", () => {
       model: "text-embedding-3-small",
       dimensions: "1536",
       // 金鑰是必填：沒有它連「第一關」都過不了（會停在 configErrors，什麼都測不到）。
-      secret_OPENAI_API_KEY: "sk-test",
+      apiKey: "sk-test",
       ...patch,
     });
 

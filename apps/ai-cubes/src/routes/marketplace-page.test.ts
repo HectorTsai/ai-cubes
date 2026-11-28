@@ -145,7 +145,6 @@ describe("下線的市集頁走三階段", () => {
               provides: [],
               requires: [],
               permissions: [],
-              secrets: [],
               limits: { timeoutMs: 1000, maxConcurrency: 1, memoryMb: 16 },
               description: "只有上線才有的說明",
             }),

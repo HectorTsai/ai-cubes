@@ -352,7 +352,7 @@ describe("executeRun 執行路徑 e2e", () => {
     await upsertInstallationSecret(
       store,
       aiInstallationId,
-      "OPENAI_API_KEY",
+      "apiKey",
       encryptSecret("test-key", masterKey),
     );
 

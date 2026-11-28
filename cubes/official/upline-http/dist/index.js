@@ -139,7 +139,10 @@ export default {
     // `ctx.fetch` 是宿主給的（worker 執行時會檢查 net:https 白名單）；
     // 在 same-process 載入時沒有它，就用全域 fetch —— 兩條路行為一樣。
     const http = typeof ctx.fetch === "function" ? ctx.fetch : fetch;
-    const token = typeof ctx.secrets?.UPLINE_TOKEN === "string" ? ctx.secrets.UPLINE_TOKEN : "";
+    // 憑據有兩個來源：管理員自己貼（`uplineToken`，這顆 Cube 的 schema 欄位），
+    // 或上線同意後由平台寫入。舊安裝留下的是 `UPLINE_TOKEN` 這個鍵，照樣讀。
+    const rawToken = ctx.secrets?.uplineToken ?? ctx.secrets?.UPLINE_TOKEN;
+    const token = typeof rawToken === "string" ? rawToken : "";
     const sendToken = ctx.config.sendToken !== false && token.length > 0;
 
     /** 上線給的相對路徑 → 完整位址；不合法就丟錯（不讓它逃出 baseUrl）。 */

@@ -52,7 +52,6 @@ function installation(
         entry: input.entry ?? ENTRY,
         limits: { timeoutMs: input.timeoutMs ?? 5000, maxConcurrency: 1, memoryMb: 32 },
         permissions: [],
-        secrets: [],
         provides: [],
         requires: [],
       },

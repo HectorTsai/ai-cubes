@@ -40,7 +40,9 @@ export default {
          */
         const streamOnce = async function* (withTools) {
           const calls = [];
-          for await (const event of ctx.ai.streamChat({
+          // `ctx.ai` 就是 AI 插槽的 API 表：`stream` 對應
+          // `POST /api/ai-slot/stream`。見 packages/shared/src/slot-api.ts。
+          for await (const event of ctx.ai.stream({
             messages,
             model: ctx.config.model,
             temperature: ctx.config.temperature,

@@ -124,20 +124,11 @@ export interface ConfigField {
   immutable: boolean;
 }
 
-/** manifest.secrets 宣告的一把金鑰：值是另一個欄位（只寫不讀）。 */
-export interface ConfigSecretField {
-  key: string;
-  label: string;
-  description: string;
-  required: boolean;
-}
-
 export interface ConfigSchemaDoc {
   title: string;
   /** schema 頂層的說明：這是什麼、東西會存到哪裡。顯示在設定頁標題下。 */
   description: string;
   fields: ConfigField[];
-  secrets: ConfigSecretField[];
 }
 
 export type ConfigSchemaLoad =
@@ -231,8 +222,9 @@ function parseField(key: string, spec: unknown, required: boolean): ConfigField 
 /**
  * 把一份 `config.schema.json` 解析成欄位清單。
  *
- * `manifest` 一併傳進來，因為「要哪幾把金鑰」宣告在 manifest 而不是 schema ——
- * cube 的程式讀的是 `ctx.secrets.OPENAI_API_KEY`，那個名字屬於 manifest。
+ * 這是 Cube 宣告設定的**唯一**地方。平台不另外宣告任何「這顆 Cube 需要哪一把
+ * 金鑰」—— 只寫不讀的欄位就是 `writeOnly: true` 的普通欄位，名字由 Cube 自己
+ * 取（`apiKey`、`uplineToken`⋯⋯），平台照著存、照著注入 `ctx.secrets`。
  */
 export function parseConfigSchema(raw: unknown, manifest: CubeManifest): ConfigSchemaDoc {
   const root = isPlainObject(raw) ? raw : {};
@@ -247,28 +239,19 @@ export function parseConfigSchema(raw: unknown, manifest: CubeManifest): ConfigS
     if (field) fields.push(field);
   }
 
-  const secrets: ConfigSecretField[] = (manifest.secrets ?? []).map((secret) => ({
-    key: secret.key,
-    label: secret.key,
-    description: "",
-    required: secret.required,
-  }));
-
   return {
     title: text(root.title) || `${manifest.name} 設定`,
     description: text(root.description),
     fields,
-    secrets,
   };
 }
 
 /** 讀取某個已安裝版本的設定 schema（從安裝時解壓的目錄，不是 zip）。 */
 export function loadConfigSchema(paths: Paths, version: CubeVersionRecord): ConfigSchemaLoad {
   const manifest = version.manifest;
-  const secrets = parseConfigSchema({}, manifest).secrets;
   const file = manifest.configSchema;
   if (!file) {
-    return { ok: true, doc: { title: `${manifest.name} 設定`, description: "", fields: [], secrets } };
+    return { ok: true, doc: { title: `${manifest.name} 設定`, description: "", fields: [] } };
   }
   const path = join(paths.cubesDir, version.cubeId, version.version, file);
   if (!existsSync(path)) {
@@ -329,6 +312,8 @@ export function parseConfigValues(doc: ConfigSchemaDoc, input: ConfigParseInput)
   const errors: string[] = [];
   const config: Record<string, unknown> = { ...input.existing };
   const values: Record<string, unknown> = {};
+  /** 這次要寫進 `secrets` 表的值（只寫不讀的欄位）。 */
+  const secrets: Record<string, string> = {};
   const present = new Set(input.presentSecrets);
 
   for (const field of doc.fields) {
@@ -420,13 +405,37 @@ export function parseConfigValues(doc: ConfigSchemaDoc, input: ConfigParseInput)
       continue;
     }
 
-    // 文字類（text／url／password／textarea）
-    if (!stringValue) {
-      if (field.writeOnly && !isEmpty(input.existing[field.key])) {
-        // 只寫欄位留空 = 不變更。表單不回填，所以這裡也不能放進 values。
-        config[field.key] = input.existing[field.key];
+    // 只寫不讀（`writeOnly`）：值屬於 secrets，**不進** config_json。
+    // 它跟一般欄位只差在存放位置與回顯；驗證、必填、合併規則完全一樣。
+    if (field.writeOnly) {
+      delete config[field.key];
+      if (!stringValue) {
+        // 留空 = 不變更（表單本來就不回填，使用者沒重打就是不換）。
+        if (field.required && !present.has(field.key)) {
+          errors.push(`${labelOf(field)}必填`);
+        }
         continue;
       }
+      if (field.kind === "url") {
+        let url: URL | null = null;
+        try {
+          url = new URL(stringValue);
+        } catch {
+          url = null;
+        }
+        if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) {
+          errors.push(`${labelOf(field)}必須是 http(s) 網址`);
+          continue;
+        }
+      }
+      secrets[field.key] = stringValue;
+      // 回填用：測試連線會重畫整頁，不回填就等於把剛貼上的金鑰吃掉。
+      values[field.key] = stringValue;
+      continue;
+    }
+
+    // 文字類（text／url／password／textarea）
+    if (!stringValue) {
       if (field.required) errors.push(`${labelOf(field)}必填`);
       else delete config[field.key];
       continue;
@@ -444,20 +453,7 @@ export function parseConfigValues(doc: ConfigSchemaDoc, input: ConfigParseInput)
       }
     }
     config[field.key] = stringValue;
-    if (!field.writeOnly) values[field.key] = stringValue;
-  }
-
-  const secrets: Record<string, string> = {};
-  for (const secret of doc.secrets) {
-    const rawValue = input.raw[`secret_${secret.key}`];
-    const stringValue = typeof rawValue === "string" ? rawValue.trim() : "";
-    if (stringValue) {
-      secrets[secret.key] = stringValue;
-      continue;
-    }
-    if (secret.required && !present.has(secret.key)) {
-      errors.push(`${labelOf(secret)}尚未設定`);
-    }
+    values[field.key] = stringValue;
   }
 
   return { config, secrets, errors, values };
@@ -482,15 +478,17 @@ export function configReadiness(
 
   for (const field of doc.fields) {
     if (!field.required) continue;
+    // 只寫不讀的必填欄位（API Key 這種）不在 config 裡，要去 secrets 找。
+    if (field.writeOnly) {
+      if (!present.has(field.key)) missing.push(field.label);
+      continue;
+    }
     const value = config[field.key];
     if (isEmpty(value) || (typeof value === "number" && !Number.isFinite(value))) {
       missing.push(field.label);
     }
   }
-  for (const secret of doc.secrets) {
-    if (secret.required && !present.has(secret.key)) missing.push(secret.label);
-  }
 
-  const judgeable = doc.fields.some((field) => field.required) || doc.secrets.some((secret) => secret.required);
+  const judgeable = doc.fields.some((field) => field.required);
   return { judgeable, configured: missing.length === 0, missing };
 }

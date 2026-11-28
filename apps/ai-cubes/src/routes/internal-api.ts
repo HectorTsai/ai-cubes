@@ -28,8 +28,9 @@ export interface InternalRunRequest {
   token: string;
   plan?: ExecutionPlan;
   /**
-   * 要交給那顆 Cube 的金鑰：**名字由 Cube 的 manifest 宣告**，平台只負責把
-   * 值解開。以前這裡寫死 `aiApiKey` → `OPENAI_API_KEY`，等於平台偷偷規定
+   * 要交給那顆 Cube 的「只寫不讀」設定值（加密信封裡的密文）：**名字來自那顆
+   * Cube 自己的 `config.schema.json`**（`writeOnly` 欄位），平台只負責把值解開
+   * 放進 `ctx.secrets`。以前這裡寫死 `OPENAI_API_KEY`，等於平台偷偷規定
    * 「AI 插槽的金鑰一定叫這個名字」。
    */
   sealed?: { secrets?: Record<string, string> };

@@ -37,7 +37,6 @@ import type {
 } from "../services/marketplace";
 import { entryVersions, resourceUpdateState } from "../services/marketplace";
 import { compareVersions } from "@aicubes/shared";
-import { formatExtraBody } from "../services/ai-extra";
 import { listToolSpecs } from "../tools";
 
 /**
@@ -1345,108 +1344,6 @@ function slotTabs(current: SlotTab, slot: string): string {
 }
 
 /**
- * AI 插槽的設定表單：端點、模型、取樣參數與金鑰。
- *
- * 這幾個欄位是平台唯一「看得到名字」的設定 —— 其餘插槽的參數平台不猜，直接給
- * JSON。因為 `ai` 是每個人都會調的插槽（端點、模型名稱、金鑰），把 JSON 丟給
- * 系統管理員等於叫他去讀 manifest。
- *
- * 「測試設定」是同一個 `<form>` 的第二顆送出鈕：`formaction` 送到 `/test`，用表單
- * 上的值打一次真實請求（`max_tokens: 1`），不儲存。沒有 JavaScript 也能用。
- */
-function aiSettingsCard(input: {
-  values: Record<string, unknown>;
-  hasSecret: boolean;
-  /**
-   * 這一輪請求裡管理員剛貼上、但還沒存進去的金鑰。
-   *
-   * 「測試設定」會把整頁重畫一次（表單值以畫面上那份為準）；金鑰欄平常一律是空的
-   * （已存的值不回顯），不特別處理的話：貼金鑰 → 按測試 → 測試通過 → 按儲存，
-   * 送出的 apiKey 就是空的 → 存檔說「設定已儲存」，插槽卻永遠停在待設定。
-   * 所以測試／存檔失敗重畫時，把剛才那一格原樣放回去（同一個瀏覽器、同一個
-   * session，值本來就在它手上，不算額外洩漏）。
-   */
-  secretValue?: string | null;
-  probe?: { ok: boolean; message: string } | null;
-}): string {
-  const { values, hasSecret } = input;
-  const probe = input.probe ?? null;
-  const secretValue = input.secretValue ?? "";
-  // 存過的物件畫成縮排 JSON；重畫時還停在「使用者剛打的原文」就原樣放回去。
-  const extraText = formatExtraBody(values.extraBody);
-  return `<form method="post" action="/bindings/ai/settings" x-data="aiModelPicker()" class="card max-w-2xl border border-base-300 bg-base-100">
-    <div class="card-body gap-4">
-      <div class="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h2 class="font-semibold">端點、模型與金鑰</h2>
-          <p class="text-xs text-base-content/60">存檔後立即生效，不需要重啟服務。</p>
-        </div>
-        ${badge(hasSecret ? "金鑰已設定" : "金鑰未設定", hasSecret ? "success" : "warning")}
-      </div>
-      ${
-        probe
-          ? `<div class="alert ${probe.ok ? "alert-success" : "alert-error"} text-sm"><span>${esc(probe.message)}</span></div>`
-          : ""
-      }
-      <label class="form-control">
-        <span class="label-text">API 端點</span>
-        <input class="input input-bordered" name="baseUrl" required value="${esc(String(values.baseUrl ?? ""))}" placeholder="https://api.openai.com/v1" @input="onUrlChanged()" />
-        <span class="label-text-alt text-base-content/50">呼叫時會接上 /chat/completions。例：https://api.openai.com/v1、http://127.0.0.1:11434/v1</span>
-      </label>
-      <div class="form-control">
-        <span class="label-text">模型名稱</span>
-        <div class="flex items-start gap-2">
-          <input class="input input-bordered w-full font-mono text-xs" name="model" x-ref="modelInput" x-show="!list"
-            :disabled="list" required value="${esc(String(values.model ?? ""))}" placeholder="gpt-4.1-mini" />
-          <select class="select select-bordered w-full font-mono text-xs" name="model" x-ref="modelSelect"
-            x-show="list" style="display:none" :disabled="!list" disabled @change="syncFromSelect()"></select>
-          <button type="button" class="btn btn-outline btn-sm shrink-0" @click="load()" :disabled="loading">
-            <span x-text="loading ? '抓取中…' : '抓取模型'">抓取模型</span>
-          </button>
-        </div>
-        <span class="label-text-alt text-base-content/50" x-show="!list">原樣送給端點的 model 參數。貼好端點後按「抓取模型」，可直接從端點回報的清單挑。</span>
-        <span class="label-text-alt" x-show="status" :class="failed ? 'text-error' : 'text-base-content/50'" x-text="status"></span>
-        <button type="button" class="link text-primary self-start text-xs" x-show="list && !loading" @click="manual()">改為手動輸入</button>
-      </div>
-      <div class="grid gap-3 sm:grid-cols-2">
-        <label class="form-control">
-          <span class="label-text">Temperature</span>
-          <input class="input input-bordered" type="number" step="0.1" min="0" max="2" name="temperature" value="${esc(String(values.temperature ?? 0.7))}" />
-          <span class="label-text-alt text-base-content/50">0 = 幾乎固定輸出，2 = 最大隨機</span>
-        </label>
-        <label class="form-control">
-          <span class="label-text">最大輸出 Token</span>
-          <input class="input input-bordered" type="number" min="1" max="32768" name="maxTokens" value="${esc(String(values.maxTokens ?? 4096))}" />
-          <span class="label-text-alt text-base-content/50">單次回應上限，調高會增加成本與延遲</span>
-        </label>
-      </div>
-      <div class="form-control">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="label-text">額外請求參數（選填）</span>
-          <button type="button" class="btn btn-ghost btn-xs" @click="fillNoThinking()">填入「關閉 Qwen3 思考」</button>
-        </div>
-        <textarea class="textarea textarea-bordered w-full font-mono text-xs" name="extraBody" rows="4" spellcheck="false"
-          placeholder='{"chat_template_kwargs":{"enable_thinking":false}}'>${esc(extraText)}</textarea>
-        <span class="label-text-alt text-base-content/50">原樣併進 /chat/completions 的請求內容，用來送端點特有的開關（Qwen3 的思考、OpenAI 的 reasoning_effort、vLLM 的 top_k…）。<code>model</code>、<code>messages</code>、<code>stream</code>、<code>temperature</code>、<code>max_tokens</code> 由平台帶，寫在裡面會被擋下來。</span>
-      </div>
-      <label class="form-control">
-        <span class="label-text">OpenAI API Key</span>
-        <input class="input input-bordered" type="password" name="apiKey" autocomplete="new-password"
-          value="${esc(secretValue)}"
-          placeholder="${hasSecret ? "已設定，留空表示不變" : "尚未設定，貼上金鑰"}" />
-        <span class="label-text-alt text-base-content/50">金鑰只存在伺服器端，存檔後就不再顯示；要換金鑰直接貼新的。抓取模型與測試都會優先用這裡填的值；按過「測試設定」之後這一格會保留，接著按「儲存設定」就存得進去。</span>
-      </label>
-      <div class="flex flex-wrap items-center gap-2 border-t border-base-300 pt-4">
-        <button class="btn btn-primary btn-sm" type="submit">儲存設定</button>
-        <button class="btn btn-ghost btn-sm" type="submit" formaction="/bindings/ai/test">測試設定</button>
-        <span class="text-xs text-base-content/50">測試會用表單上的值真的打一次請求（1 個 token），不會儲存。</span>
-      </div>
-    </div>
-  </form>
-  ${AI_MODEL_PICKER_BOOT}`;
-}
-
-/**
  * Alpine 元件：AI 設定頁的「抓取模型」（上一版 `optionPicker` 的簡化版）。
  *
  * 為什麼是「按鈕」而不是自動抓：抓取會帶著使用者剛貼上的金鑰去打一個剛輸入的
@@ -1760,8 +1657,6 @@ export function adminSlotPage(input: {
    */
   notOnShelf?: string[];
   installation: InstallationView | null;
-  /** AI 插槽的 `OPENAI_API_KEY` 是否已存在。 */
-  hasSecret?: boolean;
   /** 表單要顯示的值；沒給就顯示已存的設定（測試失敗時是使用者剛送出的值）。 */
   values?: Record<string, unknown>;
   /** 「測試連線」的結果；有值就顯示在設定卡最上方。 */
@@ -1908,17 +1803,6 @@ export function adminSlotPage(input: {
           </div>
         </div>`;
 
-  // db 插槽換庫時要在這一頁填密碼：設定頁籤是同一個庫的設定，換版本走這裡。
-  // 併集所有候選版本的 secrets（換到哪一顆就要哪一顆的密碼），留空＝沿用已存密文。
-  const dbSecretKeys =
-    def.key === "db"
-      ? [
-          ...new Set(
-            candidates.flatMap((version) => (version.manifest.secrets ?? []).map((secret) => secret.key)),
-          ),
-        ]
-      : [];
-
   const bindCard = `<div class="card max-w-2xl border border-base-300 bg-base-100">
     <div class="card-body gap-4">
       <div class="flex flex-wrap items-start justify-between gap-2">
@@ -1963,16 +1847,6 @@ export function adminSlotPage(input: {
           }
         </label>
 
-        ${dbSecretKeys
-          .map(
-            (key) => `<label class="form-control">
-          <span class="label-text">${esc(key)}（換到需要密碼的資料庫時填；留空沿用已存的）</span>
-          <input class="input input-bordered" type="password" name="secret.${esc(key)}"
-                 autocomplete="new-password" />
-        </label>`,
-          )
-          .join("")}
-
 
         <div class="flex flex-wrap gap-2">
           <button class="btn btn-primary btn-sm" type="submit">儲存並驗證契約</button>
@@ -1997,11 +1871,7 @@ export function adminSlotPage(input: {
       }
 
       <p class="border-t border-base-300 pt-3 text-xs text-base-content/50">
-        ${esc(
-          def.key === "ai"
-            ? "選好 Cube 之後，到「設定」頁籤調端點、模型與金鑰。"
-            : "這顆 Cube 還有參數要填時，到「設定」頁籤調整。",
-        )}
+        ${esc("這顆 Cube 還有參數要填時，到「設定」頁籤調整。")}
       </p>
     </div>
   </div>`;
@@ -2014,14 +1884,7 @@ export function adminSlotPage(input: {
           <a class="btn btn-ghost btn-sm self-start" href="/bindings/${esc(def.key)}?tab=bind">前往綁定與版本</a>
         </div>
       </div>`
-    : def.key === "ai"
-      ? aiSettingsCard({
-          values: config,
-          hasSecret: Boolean(input.hasSecret),
-          secretValue: input.secretValue ?? null,
-          probe: input.probe,
-        })
-      : input.doc
+    : input.doc
         ? schemaConfigCard({
             slot: def.key,
             doc: input.doc,

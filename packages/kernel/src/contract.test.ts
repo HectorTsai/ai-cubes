@@ -142,7 +142,6 @@ function manifest(overrides: Partial<CubeManifest> = {}): CubeManifest {
     provides: [capability("agent.runtime", "1.0")],
     requires: [],
     permissions: [],
-    secrets: [],
     limits: { timeoutMs: 30000, maxConcurrency: 1, memoryMb: 64 },
     ...overrides,
   };

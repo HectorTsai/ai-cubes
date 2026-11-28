@@ -1,36 +1,53 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "OpenAI 相容模型設定",
+  "description": "支援任何 OpenAI Chat Completions 相容端點（OpenAI、Azure OpenAI、vLLM、Ollama、各家代理）。API Key 以平台主金鑰加密保存、存檔後不再回顯。",
   "type": "object",
   "properties": {
     "baseUrl": {
       "type": "string",
-      "format": "uri"
+      "format": "uri",
+      "title": "API 端點",
+      "description": "呼叫時會接上 /chat/completions。例：https://api.openai.com/v1、http://127.0.0.1:11434/v1"
+    },
+    "apiKey": {
+      "type": "string",
+      "format": "password",
+      "writeOnly": true,
+      "title": "API Key",
+      "description": "這顆 Cube 自己的金鑰：加密存放、表單不回顯，執行時由平台放進 ctx.secrets.apiKey。端點本身不驗證金鑰時（例如內網的 Ollama），隨便填一個非空值即可。"
     },
     "model": {
-      "type": "string"
+      "type": "string",
+      "title": "模型",
+      "description": "按旁邊的「抓取選項」會問端點的 /models，清單由這顆 Cube 自己產生（平台不認識那個路徑）。",
+      "x-options-source": "models"
     },
     "temperature": {
       "type": "number",
+      "title": "溫度",
+      "description": "每次執行若沒有另外指定就用這個值。0 最保守，2 最發散。",
       "minimum": 0,
-      "maximum": 2
+      "maximum": 2,
+      "default": 0.7
     },
     "maxTokens": {
       "type": "integer",
+      "title": "回覆長度上限",
+      "description": "單次回覆的 token 上限。太小會讓答案被截斷，太大會讓慢的模型更慢。",
       "minimum": 1,
-      "maximum": 32768
+      "maximum": 32768,
+      "default": 4096
     },
     "extraBody": {
       "type": "object",
       "title": "額外請求參數",
-      "description": "原樣併入 /chat/completions 請求內容的額外欄位，用來送端點特有的參數（例如 chat_template_kwargs）。model、messages、stream、stream_options、temperature、max_tokens 由平台帶，寫在這裡會被忽略。",
+      "description": "原樣併進 /chat/completions 請求內容的額外欄位，用來送端點特有的參數（Qwen3 的思考、OpenAI 的 reasoning_effort、vLLM 的 top_k⋯⋯）。model、messages、stream、temperature、max_tokens 由這顆 Cube 帶，寫在這裡會被忽略。",
+      "x-widget": "json-editor@1",
       "default": {},
       "additionalProperties": true
     }
   },
-  "required": [
-    "baseUrl",
-    "model"
-  ],
+  "required": ["baseUrl", "apiKey", "model"],
   "additionalProperties": false
 }

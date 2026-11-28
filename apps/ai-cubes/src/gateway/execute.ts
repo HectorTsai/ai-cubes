@@ -2,8 +2,8 @@ import { AppError, Errors, newId } from "@aicubes/shared";
 import type { EnvelopeClaims, ExecutionPlan, RunRequest, SessionUser } from "@aicubes/shared";
 import {
   finishRun,
-  getInstallationSecret,
   getBinding,
+  listInstallationSecrets,
   recordUsage,
   resolveAssistantForRun,
   resolveExecutionPlan,
@@ -320,17 +320,13 @@ async function executeInWorkspace(
   const aiDetail = await resolveSlotDetail(deps.store, "ai");
   const aiInstallation = aiDetail.installation;
   if (!aiInstallation) throw Errors.platformNotReady("平台尚未綁定人工智慧插槽");
-  // 金鑰的**名字**由那顆 Cube 的 manifest 宣告（`secrets[]`），平台不該認識
-  // `OPENAI_API_KEY` 這種實作細節：否則換一顆走別的端點、用別把金鑰的 ai-cube
-  // 就得改平台。宣告成 `required` 卻沒有值＝這一場跑不起來，先擋下來。
+  // 這顆 AI Cube 存過哪些「只寫不讀」的設定值，就把它們封好交給它 —— **平台不
+  // 知道也不問那些名字**（`apiKey`、`dashscopeKey`⋯⋯都是 Cube 自己取的）。
+  // 少一把會不會跑不動，是 Cube 在 `stream()` 裡自己判斷的事：它會丟一句看得懂
+  // 的錯，平台照原樣轉給使用者，比平台猜「哪一把是必要的」準確。
   const sealedSecrets: Record<string, string> = {};
-  for (const declared of aiInstallation.version.manifest.secrets ?? []) {
-    const secret = await getInstallationSecret(deps.store, aiInstallation.id, declared.key);
-    if (secret) {
-      sealedSecrets[declared.key] = secret.valueEnc;
-    } else if (declared.required) {
-      throw Errors.aiSecretMissing(declared.key);
-    }
+  for (const secret of await listInstallationSecrets(deps.store, aiInstallation.id)) {
+    sealedSecrets[secret.key] = secret.valueEnc;
   }
 
   const runId = plan.runId;

@@ -162,8 +162,15 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
     if (root) rmSync(root, { recursive: true, force: true });
   });
 
+  /**
+   * 存下來的金鑰。
+   *
+   * 鍵名是 `apiKey` —— 那是**這顆 Cube 自己的** `config.schema.json` 取的
+   * （`writeOnly: true`），平台只是照著存。以前平台寫死 `OPENAI_API_KEY`，
+   * 換一顆用別的鍵名的 Cube 就得改平台。
+   */
   async function storedApiKey(): Promise<string | null> {
-    const secret = await getInstallationSecret(store, installationId, "OPENAI_API_KEY");
+    const secret = await getInstallationSecret(store, installationId, "apiKey");
     return secret ? decryptSecret(secret.valueEnc, deps.config.masterKey) : null;
   }
 
@@ -221,9 +228,10 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
     expect(JSON.parse(config)).toMatchObject({ baseUrl, model: "mock-1", temperature: 0.5 });
   });
 
-  test("沒有金鑰就存檔：不可以回「設定已儲存」，要說插槽會一直是待設定", async () => {
+  test("沒有金鑰就存檔：不可以回「設定已儲存」，要說缺哪一個必填欄位", async () => {
     await store.run("DELETE FROM secrets WHERE owner_id = ?", installationId);
     expect(await storedApiKey()).toBeNull();
+    const before = await storedConfig();
 
     const res = await app.request("/bindings/ai/settings", {
       method: "POST",
@@ -237,16 +245,25 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
     });
     expect(res.status).toBe(200);
     const html = await res.text();
-    expect(html).toContain("alert-warning");
-    expect(html).toContain("還沒有 API Key");
-    expect(html).toContain("待設定");
+    // 必填由那顆 Cube 的 schema 決定（`apiKey` 在 `required` 裡），平台照著擋。
+    expect(html).toContain("必填");
+    expect(html).toContain("API Key");
     expect(await storedApiKey()).toBeNull();
-    // 端點與模型仍然存進去（只缺金鑰，不該把整份設定丟掉）。
-    const config = (await deps.store.get<{ config_json: string }>(
-      "SELECT config_json FROM cube_installations WHERE id = ?",
-      installationId,
-    ))!.config_json;
-    expect(JSON.parse(config)).toMatchObject({ baseUrl, model: "mock-1" });
+    // 驗證不過就整份不寫：不能留下半套設定。
+    expect(await storedConfig()).toEqual(before);
+  });
+
+  test("模型清單由那顆 Cube 提供（平台不認識 /models）", async () => {
+    const res = await app.request("/bindings/ai/config/options?source=models", {
+      method: "POST",
+      body: new URLSearchParams({ baseUrl, model: "mock-1", apiKey: "sk-list" }),
+    });
+    expect(res.status).toBe(200);
+    const payload = (await res.json()) as { options?: { value: string }[] };
+    // 端點是 OpenAI 的慣例，不是平台的知識：清單由 cube 的 `options()` 問回來。
+    expect(payload.options?.map((option) => option.value)).toEqual(["mock-1"]);
+    // 用表單上的金鑰去問（不是已存的那一把，也不必先存檔）。
+    expect(mock.seen.at(-1)?.authorization).toBe("Bearer sk-list");
   });
 
   test("存檔會把「額外請求參數」存成物件（不是一坨字串）", async () => {
@@ -289,24 +306,6 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
     expect(html).toContain("&quot;chat_template_kwargs&quot;");
     // 壞掉的設定不可以偷偷寫進去。
     expect(await storedConfig()).toEqual(before);
-  });
-
-  test("把平台自己帶的欄位寫進額外參數會被擋（寫了也不會生效）", async () => {
-    const res = await app.request("/bindings/ai/settings", {
-      method: "POST",
-      body: new URLSearchParams({
-        baseUrl,
-        model: "mock-1",
-        temperature: "0.7",
-        maxTokens: "4096",
-        apiKey: "",
-        extraBody: '{"temperature":0.1}',
-      }),
-    });
-    expect(res.status).toBe(200);
-    const html = await res.text();
-    expect(html).toContain("temperature");
-    expect(html).toContain("不會生效");
   });
 
   test("「測試設定」會把額外請求參數一起送出去（不然測的跟跑的是兩件事）", async () => {

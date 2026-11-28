@@ -25,7 +25,6 @@
     "log:write",
     "fs:data"
   ],
-  "secrets": [],
   "limits": {
     "timeoutMs": 30000,
     "maxConcurrency": 8,

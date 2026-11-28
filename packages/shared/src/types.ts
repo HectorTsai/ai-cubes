@@ -188,7 +188,17 @@ export interface CubeManifest {
    */
   requiresSlots?: string[];
   permissions: string[];
-  secrets: { key: string; required: boolean }[];
+  /*
+   * 這裡曾經有一個 `secrets: [{ key, required }]` 欄位，平台照著它去資料庫拿
+   * `OPENAI_API_KEY` 這種**寫死的名字**，再注入 `ctx.secrets`。那是平台在替
+   * Cube 決定「你的金鑰叫什麼」：換一顆吃 Azure、吃本地 vLLM、或叫
+   * `DASHSCOPE_KEY` 的 Cube 就得改平台。
+   *
+   * 現在只留一個宣告設定的地方：Cube 自己的 `config.schema.json`。欄位寫
+   * `"format": "password"` ＋ `"writeOnly": true` 就是「只寫不讀」——存放時
+   * 加密、表單不回顯、執行時注入 `ctx.secrets[欄位名]`。平台從頭到尾不知道
+   * 那個欄位是什麼，也不需要知道。
+   */
   limits: { timeoutMs: number; maxConcurrency: number; memoryMb: number };
   owner?: string;
   license?: string;

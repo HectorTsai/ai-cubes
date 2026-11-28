@@ -23,7 +23,8 @@ import {
   verifyAgainstScope,
   verifySlotCapability,
 } from "@aicubes/kernel";
-import type { InstalledSlot, InstallationView } from "@aicubes/kernel";
+import type { InstalledSlot, InstallationView, Paths } from "@aicubes/kernel";
+import { configReadiness, loadConfigSchema } from "@aicubes/cube-loader";
 import { loadShelfMarketplace, parseAssistantPayload, parseSkillPayload } from "./marketplace";
 import { installShelfEntries } from "./shelf-import";
 import type { ShelfBootstrapResult } from "./shelf-import";
@@ -186,10 +187,13 @@ async function findUpgradeTarget(
 /**
  * 插槽狀態：綁定 → 安裝 → 版本 → 必填設定，逐層降級。
  *
- * 只有 `ai` 有統一的必填判定（端點 + 金鑰）；其餘插槽的必填項由各自的 cube
- * 契約決定，平台這一層不猜，回 `configured: null`（不亮橘燈）。
+ * 「必填」由那顆 Cube 自己的 `config.schema.json` 決定（`required` 與
+ * `writeOnly`）。**平台不再為任何插槽寫死判定** —— 以前 `ai` 是特例，平台去
+ * 讀 `config.baseUrl` 與 `OPENAI_API_KEY`，等於平台規定「AI 的設定長這樣」，
+ * 換一顆 Cube 就失效。沒有 schema、或 schema 沒有任何必填欄位時回
+ * `configured: null`（不亮橘燈：沒有東西可以判定）。
  */
-export async function slotStatuses(store: PlatformStore): Promise<SlotStatus[]> {
+export async function slotStatuses(store: PlatformStore, paths: Paths): Promise<SlotStatus[]> {
   const installed = await listSlots(store);
   // 一次撈完已發佈版本：每個插槽各撈一次等於七倍查詢，而且結果都一樣。
   const published = await listCubeVersions(store, { status: "published" });
@@ -230,13 +234,17 @@ export async function slotStatuses(store: PlatformStore): Promise<SlotStatus[]> 
           if (installation.version.status !== "published") {
             // 版本被下架／標記棄用後，新請求就拿不到它了 —— 這比「待設定」嚴重。
             error = "綁定的 Cube 版本已下架";
-          } else if (slot === "ai") {
-            const config = installation.config as Record<string, unknown>;
-            const baseUrl = String(config.baseUrl ?? "").trim();
-            const hasSecret = Boolean(
-              await getInstallationSecret(store, installation.id, "OPENAI_API_KEY"),
-            );
-            configured = baseUrl.length > 0 && hasSecret;
+          } else {
+            // 這顆 Cube 的 schema 說必填哪些，就照它判斷；平台不猜欄位名稱。
+            const loaded = loadConfigSchema(paths, installation.version);
+            if (loaded.ok && loaded.doc.fields.some((field) => field.required)) {
+              const readiness = configReadiness(
+                loaded.doc,
+                installation.config,
+                (await listInstallationSecrets(store, installation.id)).map((secret) => secret.key),
+              );
+              configured = readiness.configured;
+            }
           }
           // 版本被下架時更該告訴管理員「有新版可用」，所以這個判斷不放在 else 裡。
           // 工作區範圍不算「一鍵更新」：那一頁是直接換版本下拉，沒有更新端點。
@@ -338,7 +346,7 @@ export async function applySlotUpdates(
   options: { slots?: string[] } = {},
 ): Promise<SlotUpdateResult[]> {
   const results: SlotUpdateResult[] = [];
-  for (const status of await slotStatuses(deps.store)) {
+  for (const status of await slotStatuses(deps.store, deps.config.paths)) {
     const update = status.update;
     if (!update) continue;
     if (options.slots && !options.slots.includes(status.slot)) continue;

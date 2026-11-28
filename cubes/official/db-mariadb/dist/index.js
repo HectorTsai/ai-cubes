@@ -242,7 +242,9 @@ function connectionOptions(config, secrets, overrides = {}) {
     hostname: host,
     port,
     username: user,
-    password: text(secrets && secrets.MARIADB_PASSWORD),
+    // 密碼是這顆 Cube **自己**宣告的設定欄位（`config.schema.json` 的
+    // `password` + `writeOnly`）：值由平台加密存放、執行時放進 `ctx.secrets`。
+    password: text(secrets && secrets.password),
     database,
     tls: config.ssl === true,
     connectionTimeout: 5,
