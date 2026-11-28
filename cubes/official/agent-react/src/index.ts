@@ -13,16 +13,77 @@
  * 走到步數上限時**再送最後一次、這次不帶工具**：使用者寧可拿到一句「查到的情況是…」，
  * 也不要看到工具呼叫完就斷掉。所以模型最多被呼叫 maxSteps + 1 次。
  */
+import type { CubeContext, CubeModule } from "@aicubes/cube-sdk";
+
+/** AI 插槽的串流事件（`packages/shared/src/slot-api.ts` 的 `stream`）。 */
+interface AiSlotEvent {
+  type?: unknown;
+  text?: unknown;
+  id?: unknown;
+  name?: unknown;
+  args?: unknown;
+  usage?: { promptTokens?: unknown; completionTokens?: unknown };
+}
+
+/** `ctx.ai`＝AI 插槽的 API 表（宿主接上）。 */
+interface AiSlot {
+  stream(input: {
+    messages: AgentMessage[];
+    model?: unknown;
+    temperature?: unknown;
+    maxTokens?: unknown;
+    tools: unknown[];
+  }): AsyncIterable<AiSlotEvent>;
+}
+
+/** 這次執行的一則訊息（送給模型的形狀）。 */
+export interface AgentMessage {
+  role: string;
+  content: unknown;
+  tool_calls?: unknown[];
+  tool_call_id?: string;
+}
+
+/** 模型的工具呼叫（宿主轉過來的事件）。 */
+interface ToolCall {
+  id: string;
+  name: string;
+  args?: Record<string, unknown>;
+}
+
+/** 工具執行結果（宿主回來的）。 */
+interface HostToolResult {
+  ok?: unknown;
+  content?: unknown;
+}
+
+/** agent cube 拿到的 ctx：比一般插槽多了 ai／skills／tools／callTool／limits。 */
+interface AgentContext extends CubeContext {
+  ai: AiSlot;
+  skills?: { content?: unknown }[];
+  tools?: unknown[];
+  callTool(name: string, args: unknown): Promise<HostToolResult>;
+  limits?: { maxSteps?: number };
+}
+
+/** 往外丟的事件（平台照這個畫畫面、記用量）。 */
+export type AgentEvent =
+  | { type: "message.delta"; delta: unknown }
+  | { type: "tool.call"; id: string; name: string }
+  | { type: "tool.result"; id: string; name: string; ok: boolean }
+  | { type: "usage"; promptTokens: number; completionTokens: number };
+
 export default {
-  async create(ctx) {
-    const configured = Number(ctx.limits?.maxSteps ?? 1);
+  async create(ctx: CubeContext) {
+    const agent = ctx as unknown as AgentContext;
+    const configured = Number(agent.limits?.maxSteps ?? 1);
     const maxSteps = Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : 1;
-    const tools = Array.isArray(ctx.tools) ? ctx.tools : [];
+    const tools = Array.isArray(agent.tools) ? agent.tools : [];
 
     return {
-      async *run(input) {
-        const messages = [];
-        for (const skill of ctx.skills || []) {
+      async *run(input: { messages?: AgentMessage[] }): AsyncGenerator<AgentEvent> {
+        const messages: AgentMessage[] = [];
+        for (const skill of agent.skills || []) {
           if (skill && skill.content) {
             messages.push({ role: "system", content: skill.content });
           }
@@ -38,11 +99,11 @@ export default {
          * 送一輪，把文字事件直接往外丟，回傳這一輪模型要求的工具呼叫。
          * `withTools` 為 false 時不帶工具 —— 用來逼模型在步數用完後給出答案。
          */
-        const streamOnce = async function* (withTools) {
-          const calls = [];
+        const streamOnce = async function* (withTools: boolean): AsyncGenerator<AgentEvent, ToolCall[]> {
+          const calls: ToolCall[] = [];
           // `ctx.ai` 就是 AI 插槽的 API 表：`stream` 對應
           // `POST /api/ai-slot/stream`。見 packages/shared/src/slot-api.ts。
-          for await (const event of ctx.ai.stream({
+          for await (const event of agent.ai.stream({
             messages,
             model: ctx.config.model,
             temperature: ctx.config.temperature,
@@ -52,10 +113,10 @@ export default {
             if (event.type === "delta") {
               yield { type: "message.delta", delta: event.text };
             } else if (event.type === "tool_call") {
-              calls.push(event);
+              calls.push(event as unknown as ToolCall);
             } else if (event.type === "done") {
-              promptTokens += event.usage?.promptTokens ?? 0;
-              completionTokens += event.usage?.completionTokens ?? 0;
+              promptTokens += Number(event.usage?.promptTokens ?? 0);
+              completionTokens += Number(event.usage?.completionTokens ?? 0);
             }
           }
           return calls;
@@ -91,15 +152,15 @@ export default {
 
           for (const call of calls) {
             yield { type: "tool.call", id: call.id, name: call.name };
-            let result;
+            let result: HostToolResult;
             try {
-              result = await ctx.callTool(call.name, call.args ?? {});
+              result = await agent.callTool(call.name, call.args ?? {});
             } catch (error) {
               // 橋接層的失敗（逾時、宿主沒回）也要變成模型看得到的結果，
               // 不然整場對話就停在一個沒有答案的工具呼叫上。
               result = {
                 ok: false,
-                content: `工具「${call.name}」沒有完成：${error?.message || error}`,
+                content: `工具「${call.name}」沒有完成：${(error as Error)?.message || error}`,
               };
             }
             yield { type: "tool.result", id: call.id, name: call.name, ok: Boolean(result.ok) };
@@ -129,4 +190,4 @@ export default {
       },
     };
   },
-};
+} satisfies CubeModule;

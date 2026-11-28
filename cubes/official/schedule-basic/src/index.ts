@@ -33,13 +33,44 @@
  *
  * @module
  */
+import type { CubeContext, CubeModule } from "@aicubes/cube-sdk";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** `HH:MM`（24 小時制，允許 9:05 這種不補零的寫法）。 */
 const AT = /^([01]?\d|2[0-3]):([0-5]\d)$/;
 
+/** 設定裡的一筆工作（schema 宣告的形狀）。 */
+interface JobConfig {
+  id?: unknown;
+  target?: unknown;
+  at?: unknown;
+  enabled?: unknown;
+}
+
+/** 整理過的一筆工作：`minutes` 是當天的第幾分鐘。 */
+export interface DailyJob {
+  id: string;
+  target: string;
+  minutes: number;
+  at: string;
+  enabled: boolean;
+}
+
+/** `due()` 的輸入。 */
+export interface DueInput {
+  now?: number;
+  since?: number | null;
+}
+
+/** `due()` 回的一筆：`scheduledFor` 是 epoch ms。 */
+export interface DueJob {
+  id: string;
+  target: string;
+  scheduledFor: number;
+}
+
 /** 把 `"9:05"` 變成當天第幾分鐘；格式不對回 `null`。 */
-function atMinutes(value) {
+function atMinutes(value: unknown): number | null {
   if (typeof value !== "string") return null;
   const match = AT.exec(value.trim());
   if (!match) return null;
@@ -47,11 +78,11 @@ function atMinutes(value) {
 }
 
 /** 每個工作一筆：`id`／`target` 不合法就丟掉，不要讓一個壞設定卡住整排。 */
-function normalizeJobs(raw) {
+function normalizeJobs(raw: unknown): DailyJob[] {
   if (!Array.isArray(raw)) return [];
-  const jobs = [];
-  const seen = new Set();
-  for (const item of raw) {
+  const jobs: DailyJob[] = [];
+  const seen = new Set<string>();
+  for (const item of raw as JobConfig[]) {
     if (!item || typeof item !== "object") continue;
     const id = typeof item.id === "string" ? item.id.trim() : "";
     const target = typeof item.target === "string" ? item.target.trim() : "";
@@ -63,7 +94,7 @@ function normalizeJobs(raw) {
       id,
       target,
       minutes,
-      at: item.at.trim(),
+      at: (item.at as string).trim(),
       enabled: item.enabled !== false,
     });
   }
@@ -71,27 +102,27 @@ function normalizeJobs(raw) {
 }
 
 /** 某一天的第 `minutes` 分鐘（本地時區），回 epoch ms。 */
-function atOfDay(now, minutes) {
+function atOfDay(now: number, minutes: number): number {
   const date = new Date(now);
   date.setHours(Math.floor(minutes / 60), minutes % 60, 0, 0);
   return date.getTime();
 }
 
 /** 顯示用的下一次時間（epoch ms）。 */
-function nextRun(now, minutes) {
+function nextRun(now: number, minutes: number): number {
   let at = atOfDay(now, minutes);
   if (at <= now) at += DAY_MS;
   return at;
 }
 
 export default {
-  async create(ctx) {
-    const config = ctx?.config ?? {};
+  async create(ctx: CubeContext) {
+    const config = ctx.config ?? {};
     const runOnStart = config.runOnStart !== false;
     const jobs = normalizeJobs(config.jobs);
 
     if (jobs.length === 0) {
-      (ctx?.log ?? console.log)("[schedule] 沒有任何合法的每日工作");
+      ctx.log("[schedule] 沒有任何合法的每日工作");
     }
 
     return {
@@ -119,10 +150,10 @@ export default {
        * 只看「最近一次」到期：如果平台停了三天，同一個工作也只回一次，
        * 不會一次補跑三次 —— 清理是多跑無害，但不是每個工作都能這樣假設。
        */
-      async due(input) {
+      async due(input: DueInput): Promise<DueJob[]> {
         const now = Number(input?.now ?? Date.now());
         const since = input?.since == null ? null : Number(input.since);
-        const dueJobs = [];
+        const dueJobs: DueJob[] = [];
         for (const job of jobs) {
           if (!job.enabled) continue;
           let at = atOfDay(now, job.minutes);
@@ -140,4 +171,4 @@ export default {
       },
     };
   },
-};
+} satisfies CubeModule;

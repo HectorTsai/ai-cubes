@@ -28,6 +28,21 @@
  * - 回 `null`：**明確拒絕**（平台回 401，叫對方去申請或檢查憑據）。
  * - 丟錯：門壞了（平台回 502，叫管理員修插槽）。兩者不能混。
  */
+import type { CubeContext, CubeModule } from "@aicubes/cube-sdk";
+
+/** 平台驗明正身之後交給閘門的對象。 */
+export interface DownstreamPeer {
+  id?: unknown;
+  label?: unknown;
+  scopes?: unknown;
+}
+
+/** 放行時給平台的授權。 */
+export interface DownstreamGrant {
+  peerId: string;
+  label: string;
+  scopes: string[];
+}
 
 /**
  * 逗號分隔的字串 → 清單（去空白、去空字串）。
@@ -37,7 +52,7 @@
  * 管理員找不到「只放行哪幾台」，還以為是這顆 Cube 沒那個功能。
  * 手寫 JSON 時給陣列也吃（`list()` 兩種都收）。
  */
-function list(value) {
+function list(value: unknown): string[] {
   if (Array.isArray(value)) return value.map((item) => String(item ?? "").trim()).filter(Boolean);
   return String(value ?? "")
     .split(",")
@@ -46,7 +61,7 @@ function list(value) {
 }
 
 export default {
-  async create(ctx) {
+  async create(ctx: CubeContext) {
     const enabled = ctx.config.enabled !== false;
     const allowed = list(ctx.config.allow);
     const scopes = list(ctx.config.scopes);
@@ -57,7 +72,7 @@ export default {
        * 驗得動的東西（HMAC、主金鑰）不在 Cube 手上，假裝驗一次只會讓人以為
        * 換一顆 Cube 就換得掉憑據。
        */
-      async authorize(peer) {
+      async authorize(peer: DownstreamPeer): Promise<DownstreamGrant | null> {
         if (!enabled) {
           ctx.log("門關著（enabled=false），拒絕所有下線");
           return null;
@@ -89,4 +104,4 @@ export default {
       },
     };
   },
-};
+} satisfies CubeModule;

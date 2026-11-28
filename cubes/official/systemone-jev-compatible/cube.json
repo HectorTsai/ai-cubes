@@ -3,11 +3,11 @@
   "id": "official.systemone.jev-compatible",
   "name": "Jev 相容決策模型",
   "nameEn": "jev-compatible-systemone-cube",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "systemone-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
-  "entry": "dist/index.js",
+  "entry": "src/index.ts",
   "configSchema": "config.schema.json",
   "provides": [
     {

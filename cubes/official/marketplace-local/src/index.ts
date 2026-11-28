@@ -33,9 +33,41 @@
  */
 import { readFileSync, existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
+import type { CubeContext, CubeModule } from "@aicubes/cube-sdk";
+
+/** 出貨授權宣告（只有 `redistributable: true` 才放行）。 */
+interface ShelfEntitlement {
+  redistributable?: unknown;
+  [key: string]: unknown;
+}
+
+/** `index.json` 裡的一個版本（歷史版本清單）。 */
+interface ShelfVersion {
+  version?: unknown;
+  file?: unknown;
+  sizeBytes?: unknown;
+  checksum?: unknown;
+}
+
+/** `index.json` 裡的一個條目（欄位照舊 registry，所以換目錄不用換格式）。 */
+interface ShelfEntry {
+  id?: unknown;
+  name?: unknown;
+  nameEn?: unknown;
+  version?: unknown;
+  type?: unknown;
+  kind?: unknown;
+  description?: unknown;
+  icon?: unknown;
+  sizeBytes?: unknown;
+  checksum?: unknown;
+  file?: unknown;
+  entitlement?: ShelfEntitlement | null;
+  versions?: ShelfVersion[];
+}
 
 export default {
-  async create(ctx) {
+  async create(ctx: CubeContext) {
     // `shelfDir` 是 2.0.0 的設定鍵；`registryDir` 只在「舊安裝留下的設定」裡還會出現
     // （設定是 `{...defaultConfig, ...installation.config}` 合的，舊的鍵不會被清掉），
     // 留著當退路，不要因為一個殘留的鍵就讓貨架整片空掉。
@@ -45,25 +77,25 @@ export default {
     const base = typeof ctx.paths?.root === "string" && ctx.paths.root ? ctx.paths.root : process.cwd();
     const dir = resolve(isAbsolute(configured) ? configured : join(base, configured));
 
-    function readIndex() {
+    function readIndex(): ShelfEntry[] {
       const indexPath = join(dir, "index.json");
       if (!existsSync(indexPath)) {
         ctx.log(`no index.json at ${indexPath}; shelf is empty`);
         return [];
       }
-      const parsed = JSON.parse(readFileSync(indexPath, "utf8"));
+      const parsed = JSON.parse(readFileSync(indexPath, "utf8")) as unknown;
       if (!Array.isArray(parsed)) throw new Error("index.json must be an array");
-      return parsed;
+      return parsed as ShelfEntry[];
     }
 
     /** 只有可出貨的貨才端出去：沒有授權宣告，或明確允許轉售。 */
-    function sellable(entry) {
+    function sellable(entry: ShelfEntry | null | undefined): boolean {
       const entitlement = entry && entry.entitlement;
       if (!entitlement) return true;
       return entitlement.redistributable === true;
     }
 
-    function findSellable(id) {
+    function findSellable(id: string): ShelfEntry | null {
       const entry = readIndex().find((item) => item && item.id === id);
       if (!entry) return null;
       if (!sellable(entry)) {
@@ -74,7 +106,7 @@ export default {
     }
 
     /** 貨架裡的相對路徑一律限制在 shelfDir 底下。 */
-    function resolveInside(file) {
+    function resolveInside(file: unknown): string {
       const target = resolve(dir, String(file));
       if (target !== dir && !target.startsWith(dir + "/")) {
         throw new Error("shelf entry escapes the shelf directory");
@@ -82,7 +114,7 @@ export default {
       return target;
     }
 
-    function versionList(entry) {
+    function versionList(entry: ShelfEntry) {
       const list = Array.isArray(entry.versions) ? entry.versions : [];
       return list
         .filter((item) => item && typeof item.version === "string")
@@ -95,7 +127,7 @@ export default {
     }
 
     /** 依版本找檔案：`versions` 有寫就用它，舊格式退回到 `<id>@<version>.<ext>`。 */
-    function fileOfVersion(entry, version) {
+    function fileOfVersion(entry: ShelfEntry, version: string): string {
       const found = versionList(entry).find((item) => item.version === version);
       if (found?.file) return found.file;
       if (version === String(entry.version)) {
@@ -128,7 +160,7 @@ export default {
           }));
       },
 
-      async fetchCube(id) {
+      async fetchCube(id: string) {
         const entry = findSellable(id);
         if (!entry) throw new Error(`cube not found on the shelf: ${id}`);
         const file = String(entry.file ?? `${id}@${entry.version}.zip`);
@@ -141,7 +173,7 @@ export default {
        * 指定版本下載。沒有實作它的市集，平台就只知道目前版本
        * （安裝舊版會拿到「這個市集不保留舊版」的錯誤）。
        */
-      async fetchCubeVersion(id, version) {
+      async fetchCubeVersion(id: string, version: string) {
         const entry = findSellable(id);
         if (!entry) throw new Error(`cube not found on the shelf: ${id}`);
         const file = fileOfVersion(entry, String(version));
@@ -156,7 +188,7 @@ export default {
        * 條目自己的圖示；沒宣告 `icon` 或檔案不見了就回 null（平台退回類型圖）。
        * 圖示是二進位，所以不放進 `listCubes()` 的清單裡，按需要才讀一次。
        */
-      async fetchIcon(id) {
+      async fetchIcon(id: string): Promise<Uint8Array | null> {
         const entry = findSellable(id);
         const file = entry && entry.icon ? String(entry.icon) : "";
         if (!file) return null;
@@ -169,4 +201,4 @@ export default {
       },
     };
   },
-};
+} satisfies CubeModule;

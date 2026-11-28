@@ -12,7 +12,7 @@
  * `setHours(24,0,0,0)` 一致，所以這裡也用本地時間算預期值。
  */
 import { describe, expect, test } from "bun:test";
-import cube from "../../../../cubes/official/schedule-basic/dist/index.js";
+import cube from "../../../../cubes/official/schedule-basic/src/index.ts";
 
 /** 組一個「今天或指定日」的本地時間 epoch。 */
 function at(dayOffset: number, hour: number, minute: number): number {
@@ -22,7 +22,7 @@ function at(dayOffset: number, hour: number, minute: number): number {
 }
 
 async function create(config: Record<string, unknown>) {
-  return cube.create({ config, log: () => {} });
+  return cube.create({ id: "official.schedule.basic", config, secrets: {}, log: () => {} });
 }
 
 const JOB = { id: "audit.purge", target: "audit.purge", at: "00:20", enabled: true };

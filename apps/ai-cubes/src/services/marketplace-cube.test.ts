@@ -26,8 +26,8 @@ const CUBE_ENTRY = join(
   "cubes",
   "official",
   "marketplace-local",
-  "dist",
-  "index.js",
+  "src",
+  "index.ts",
 );
 
 /** 用真的 cube 模組開一個貨架；`config` 給什麼就代表安裝時傳什麼進去。 */
