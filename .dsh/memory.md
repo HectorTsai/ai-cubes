@@ -7,11 +7,11 @@
 
 ## 目前狀態
 
-- 版本：平台規劃書 **v8.36**、應用層 **v1.72**、單節點架構規格 **v0.23**、系統資料庫規格 **v0.7**。
-- 驗證基線（2026-11-28）：`bun test` **685 pass / 0 fail（64 檔）**；`bunx tsc --noEmit` 乾淨。
+- 版本：平台規劃書 **v8.37**、應用層 **v1.73**、單節點架構規格 **v0.23**、系統資料庫規格 **v0.7**。
+- 驗證基線（2026-11-28）：`bun test` **704 pass / 0 fail（65 檔）**；`bunx tsc --noEmit` 乾淨；`.run/verify-ai-settings.ts` 13/13。
 - 架構：單節點＝一台部署＝一顆機器人＝一個擁有者。只有一個庫 `data/system.db`（`SYSTEM_SCHEMA_VERSION = 3`、**21 張表**；名單唯一來源 `packages/kernel/src/platform-tables.ts` 的 `PLATFORM_TABLES`）。**沒有 migration 鏈**：改 schema ＝ 刪庫重跑 setup，版本落後只補表並示警。
 - 六顆核心插槽（`core: true`）：`ai`(head)、`agent`(body)、`embedding`(handLeft)、`systemone`(handRight)、`policy`(footLeft)、`schedule`(footRight)；`db`／`store`／`auth`／`downstream`／`marketplace`／`audit`／`upline` 皆 `core: false`（rack 選配）。插槽定義共 13 份 `cubes/resources/official/slot.*.json`。
-- 服務現況（2026-11-28 22:5x）：**跑在 `:7000`**（`pid 473900`、PPID=1、內部 8788 只綁 127.0.0.1），`AICUBES_PUBLIC_URL=http://DUI-N303:7000`；**尚未 setup**，而且為了讓 15 顆 TS cube 乾淨落地，`data/system.db`（含 `-wal`／`-shm`，舊的種子版本）已移到 `/tmp/aicubes-db-before-ts-20261128/`、`data/shelf` 與 `data/cubes` 重建 → 現在是 15 筆 cube 版本（全部各一版）＋13 份插槽定義，`/setup` 200、`/` 與 `/login` → 302 `/setup`，setup 交由使用者自己跑。起法：`AICUBES_PORT=7000 AICUBES_PUBLIC_URL=http://DUI-N303:7000 setsid nohup bun apps/ai-cubes/src/index.ts >> data/logs/server.log 2>&1 < /dev/null &`。
+- 服務現況（2026-11-28 23:1x）：**跑在 `:7000`**（`pid 485687`、PPID=1、內部 8788 只綁 127.0.0.1），`AICUBES_PUBLIC_URL=http://DUI-N303:7000`；**尚未 setup**，而且為了讓 15 顆 TS cube 乾淨落地，`data/system.db`（含 `-wal`／`-shm`，舊的種子版本）已移到 `/tmp/aicubes-db-before-ts-20261128/`、`data/shelf` 與 `data/cubes` 重建 → 現在是 15 顆 cube ＋ 16 筆版本（`official.ai.openai-compatible` 有 2.1.0／2.2.0 兩版，貨架 index 的 `versions` 陣列兩版都留）＋13 份插槽定義，`/setup` 200、`/` 與 `/login` → 302 `/setup`，setup 交由使用者自己跑。起法：`AICUBES_PORT=7000 AICUBES_PUBLIC_URL=http://DUI-N303:7000 setsid nohup bun apps/ai-cubes/src/index.ts >> data/logs/server.log 2>&1 < /dev/null &`。
 
 ## 待辦
 
@@ -24,7 +24,7 @@
 - `requiresSlots` 執行期只注入 `db`（`services/audit-sink.ts` 的 `slotHandles()`），其餘插槽還沒做；宣告了未實作的插槽會丟錯→稽核停用。
 - 舊版 Cube 沒有「只留上一版」：`deleteVersion()` 只由手動刪除與背景清理候選觸發（三條件：逾齡 30 天＋舊版＋未綁定）。
 - `config_readiness` 另兩處（`services/bootstrap.ts`／`marketplace-update.ts`）仍直接讀 `installation.config`；改走 `loadSetting()` 等於每個安裝都載一次模組，成本不值得，**刻意不動**。
-- **cube 側的 `loadSetting()`／`saveSetting()` 還沒有人實作**：平台側早就做好、也有測試（`services/cube-runtime.ts`＋`routes/cube-save-setting.test.ts`），15 顆官方 cube 仍然全部靠「兩包直接合併／按 `writeOnly` 拆」的預設行為。真正的改進點是「存檔時就報錯」（例如 `ai` 現在要到 `create()` 才檢查 apiKey）。
+- **`loadSetting()`／`saveSetting()` 只有 `ai` 一顆實作**（`official.ai.openai-compatible` 2.2.0，是往後寫 cube 的參考範本：`cubes/official/ai-openai-compatible/src/index.ts`＋`settings.test.ts`）。其餘 14 顆仍是「兩包直接合併／按 `writeOnly` 拆」。下一個值得做的：`embedding`／`systemone`（端點一樣是貼進來的）與 `db.mariadb`（DSN 可以由 host／db 欄位組成，那正是 `loadSetting()` 的典型用途）。
 - `index.json` 舊格式要等所有下線更新才能拆；下線不回報版本、這裡量不到，只能一直標 `Deprecation: true`。
 - `cubes/official/marketplace-local/cube.json` 的 `description` 還寫「含授權就不上架」（實際可上架、只是不出貨），等它下次改版修。
 - 貼上端點不會自動拉模型清單，仍要按「抓取選項」（由 cube 的 `options()` 提供）。

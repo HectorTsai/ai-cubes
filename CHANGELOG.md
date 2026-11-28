@@ -8,6 +8,19 @@
 
 ## [Unreleased]
 
+### 第一顆實作 `loadSetting()`／`saveSetting()` 的官方 cube：`ai.openai-compatible` 2.2.0（平台 v8.37）
+
+`loadSetting()`／`saveSetting()` 是 v8.33 就進 SDK 的約定（`packages/cube-sdk/src/index.ts` 的 `CubeModule`），平台側（`services/cube-runtime.ts`、設定頁顯示、`probe()`／`options()`、每條執行請求）也早就接好了 —— 但**15 顆官方 cube 一顆都沒實作**。於是「之後寫 cube 的人要知道有這兩個可以用」只能靠讀 SDK，沒有實例可抄；而這顆最需要它的 cube 仍要等到 `create()` 才檢查金鑰，端點貼錯（`.../v1/chat/completions`、`.../v1?x=1`）也是執行時才 404。
+
+**這一版補上實例，並且只做 schema 說不出來的事**（型別、必填、`format: uri` 已由平台的 `parseConfigValues()` 擋掉）：
+
+- `loadSetting({ data, secrets })`：合併兩包 → **收斂**（端點去掉結尾斜線與誤貼的 `/chat/completions`；金鑰去掉從標頭複製來的 `Authorization:`／`Bearer ` 前綴；`extraBody` 若是舊版留下的 JSON 字串就解析成物件）→ 看不懂的值退回空物件並記一行 log。設定頁的「目前設定」、`probe()`、`options()`、每一條執行請求都吃這一份，所以**畫面上顯示的端點就是實際會呼叫的那一個**。
+- `saveSetting(攤平 JSON)`：擋 **schema 說不出來的三種錯** —— ①端點帶 `?query`／`#hash`（接上 `/chat/completions` 之後查詢字串會吃掉路徑）；②金鑰中間有空白或換行（複製到兩行）、或整格貼成網址（貼錯欄位）；③`extraBody` 寫了平台自己帶的欄位（`model`／`messages`／`stream`／`stream_options`／`temperature`／`max_tokens`／`tools`／`tool_choice`）—— 那些值執行時一定被蓋掉、畫面上一點效果都沒有。**一次列完所有問題**，回 `{ ok: false, errors }` 時平台整份不寫。回傳的 `data` 是完整狀態，`apiKey` 只進 `secrets`。
+
+**收斂函式只有一份**（`normalizeBaseUrl()`／`normalizeApiKey()`／`readExtraBody()`），`create()`／`probe()`／`options()` 也改用它們 —— 三個地方原本各寫一次端點去斜線、金鑰 trim、`extraBody` 型別判斷。行為差異只有「端點多貼的路徑也一併收掉」與「金鑰不會變成 `Bearer Bearer sk-...`」這兩件本來就是 bug 的事。
+
+驗證：cube 自己的 `settings.test.ts` **19 個案例**（含 round trip：`saveSetting()` 的輸出再交給 `loadSetting()`、`create()` 真的用收斂後的值組 URL 與標頭）；`.run/verify-ai-settings.ts` 把真的 cube 裝進 repo 外的暫存 root，走平台那三段程式碼（`composedSettingValues()` → `runCubeSaveSetting()` → `decodeCubeSettings()`）跑一次存檔往返，**13/13 PASS**；`bun test` **704 pass／0 fail**、`bunx tsc --noEmit` 乾淨。
+
 ### 官方 Cube 全部改成 TypeScript 原始碼（應用層 v1.73）
 
 15 顆官方 cube 原本是手寫的 `cubes/official/<name>/dist/index.js`，而 `tsconfig.json` 把那個目錄整個 `exclude` 掉 —— 3,935 行 cube 程式碼從來沒被 typecheck 過。
