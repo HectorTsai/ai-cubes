@@ -17,7 +17,6 @@ export interface Paths {
    * 是唯一還逛得動的東西。刪掉只是變慢（下次重新抓），不影響任何資料。
    */
   uplineCacheDir: string;
-  sharedDb: string;
   masterKeyFile: string;
   jwtPublicPem: string;
 }
@@ -32,7 +31,6 @@ export function resolvePaths(root = process.env.AICUBES_ROOT || process.cwd()): 
     packagesDir: join(dataDir, "cubes", "packages"),
     shelfDir: join(dataDir, "shelf"),
     uplineCacheDir: join(dataDir, "cache", "upline"),
-    sharedDb: join(dataDir, "shared.db"),
     masterKeyFile: join(dataDir, "master.key"),
     jwtPublicPem: join(dataDir, "jwt-public.pem"),
   };

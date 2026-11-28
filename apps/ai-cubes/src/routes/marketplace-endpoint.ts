@@ -143,6 +143,7 @@ import type { MarketplaceCubeEntry } from "@aicubes/shared";
 import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { entryVersions, loadOutboundMarketplace, MARKETPLACE_SLOT } from "../services/marketplace";
+import { loadUplineAccess } from "../services/upline-access";
 import type { LoadedMarketplace } from "../services/marketplace";
 import {
   currentDownlineReview,
@@ -250,12 +251,17 @@ function etagMatches(header: string | undefined, etag: string): boolean {
  * 304 一樣要**先過認證**（呼叫端都在 `withOutbound()` 裡算這一份）：沒憑據的人
  * 不能從「304 還是 401」反推這台有沒有這個 id。
  */
-function respondJson(c: Context<AppEnv>, payload: unknown): Response {
+function respondJson(
+  c: Context<AppEnv>,
+  payload: unknown,
+  extraHeaders: Record<string, string> = {},
+): Response {
   const etag = etagOf(payload);
   const headers = {
     etag,
     "cache-control": "private, no-cache",
     vary: "authorization",
+    ...extraHeaders,
   };
   if (etagMatches(c.req.header("if-none-match"), etag)) {
     // 304 不帶 body（RFC 9110 §15.4.5）：帶了只是讓「省下來的」又傳一次。
@@ -338,12 +344,20 @@ export function marketplaceEndpointRoutes(deps: Deps) {
 /**
  * 這台現在真的拿得出哪幾顆核心插槽（給下線的 `upline.provides`）。
  *
- * 只列**本機解析得到**的那三顆：上線繼承不疊加（B 拿到的是「可安裝」，不是
- * 「可再授權」）。沒綁的那顆就不廣告 —— 對外說的必須等於真的給得出來的。
+ * 兩個條件都要成立才廣告：
+ *
+ * 1. **本機真的綁了**（`detail.installation`）—— 沒綁就沒有東西可以給。
+ * 2. **管理員沒有說不給**（`upline.access.<slot>` ≠ `off`）—— 那是「我有，但我不借」，
+ *    對外就當作沒有。這一句同時是代執行的開關（`ai`／`agent` 都給才會廣告
+ *    `upline.execution`）：廣告了卻借不到，下線會等到一個「眼睛綠、送出去就失敗」。
+ *
+ * 上線繼承不疊加：下線拿到的是「可安裝」，不是「可再授權」。
  */
 async function providedSlots(deps: Deps): Promise<string[]> {
+  const access = await loadUplineAccess(deps.store);
   const out: string[] = [];
   for (const slot of UPLINE_SLOTS) {
+    if (access[slot] === "off") continue;
     const detail = await resolveSlotDetail(deps.store, slot);
     if (detail.installation) out.push(slot);
   }
@@ -395,7 +409,9 @@ async function providedSlots(deps: Deps): Promise<string[]> {
           endpoint: MARKETPLACE_ENDPOINT,
           auth: "bearer",
           // 三階段（api 1.2）：清單只給 id 與版本，明細才給完整資訊，檔案另外抓。
-          // 舊的 `indexUrl` 留著：它與「list ＋ detail」是同一份資料的兩種取法。
+          // 舊的 `indexUrl` **棄用中**（那條回應帶 `Deprecation: true`）：它與
+          // 「list ＋ detail」是同一份資料的兩種取法。留著是給還沒升級的下線與
+          // 外面自己寫的抓取程式；新程式請用上面的 `listUrl`／`detailUrl`。
           listUrl: `${MARKETPLACE_ENDPOINT}/list.json`,
           detailUrl: `${MARKETPLACE_ENDPOINT}/detail/{id}.json`,
           fileUrl: `${MARKETPLACE_ENDPOINT}/files/{id}@{version}.zip`,
@@ -662,17 +678,23 @@ async function providedSlots(deps: Deps): Promise<string[]> {
   });
 
   /**
-   * 舊版的整份目錄（`index.json`）。
+   * 舊版的整份目錄（`index.json`）——**已標記棄用**（`Deprecation: true`，RFC 9745）。
    *
-   * **留著**：還沒升級的下線（`official.upline.http` 1.1.x 以前）與外面自己寫的
-   * 抓取程式讀的是這一份。它與「`list.json` ＋ `detail`」給的是同一份資料，只是
-   * 擠在一起。新程式請走前三階段。
+   * **還沒拆**：`official.upline.http` 1.4 之前的下線（以及外面自己寫的抓取
+   * 程式）讀的是這一份，拆掉等於讓沒升級的節點拿不到貨。它與「`list.json` ＋
+   * `detail`」給的是同一份資料，只是擠在一起。
+   *
+   * 拆的條件是「所有下線都 ≥ 1.4」——**這件事這台量不到**（下線不會回報自己的
+   * 版本）。所以先做能做的：回應帶棄用標頭，新程式走前三階段。真的拆的那一天，
+   * 要接受「還沒升級的下線會拿到 404」（那顆 Cube 會退成空清單，不是崩潰）。
    */
   router.get(`${MARKETPLACE_ENDPOINT}/index.json`, async (c) =>
     withOutbound(c, async (loaded) => {
       const entries = await loaded.cube.listCubes();
       const withIcons = typeof loaded.cube.fetchIcon === "function";
-      return respondJson(c, entries.map((entry) => wireEntry(entry, withIcons)));
+      return respondJson(c, entries.map((entry) => wireEntry(entry, withIcons)), {
+        deprecation: "true",
+      });
     }),
   );
 

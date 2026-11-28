@@ -8,6 +8,27 @@
 
 ## [Unreleased]
 
+### 上線可以選擇不借插槽；代執行先過本機政策（平台 v8.31／應用層 v1.68／單節點 v0.23）
+
+使用者：「下線沒綁定時轉用上線的，但是上線應該可以在 slot 設定要不要給下線用吧！」
+
+**`upline.access.<slot>`（`off`／`fallback`，預設 `fallback`）**：上線那一台在 `/bindings/<slot>` 的設定頁籤多一張「給下線用」卡。`off` ＝「我有，但我不借」——那顆插槽不會進對外的 `upline.provides`，下線解析到的結果與「上線沒綁」相同（未就緒，得自己綁）；`ai`／`agent` 任一顆不借時，`upline.execution` 也不廣告，**`POST /api/upline/run` 也回 403**（下線手上的 `provides` 是快照，只擋廣告等於沒擋）。存在 `settings` 而不是 `bindings` 欄位：這個專案沒有 migration 鏈，`CREATE TABLE IF NOT EXISTS` 不會替既有的庫補欄位。
+
+**舊 SaaS 的第三態 `only` 不做**：那三個值是「本機」的解析政策（`developer_access`），已隨多租戶刪除；這裡的下線是另一台端點、有它自己的管理員，「一律用我的、你自綁不算」等於硬蓋別人的決定，而且要等快照才會生效。要統一大家用同一顆，講清楚「我不借」比偷偷覆蓋誠實。
+
+**代執行先過本機 policy**：`gateway/upline-run.ts` 轉發前跑 `evaluatePolicy()`（政策 cube 在本行程內，不是模型呼叫），`deny` 就**不轉、不開 run**，稽核 `run.policy_denied` 帶 `proxied: true`；**只擋不改寫**——`rewrite` 留給上線那一側（本機看不到上線的助手設定）。
+
+**`index.json` 標記棄用**（`Deprecation: true`）：拆的條件是「所有下線 ≥ 1.4」，而這件事這台量不到（下線不回報版本），所以先標記、不拆。
+
+**清掉多工作區時代的死碼**：`packages/kernel/src/workspaces.ts`（`provisionSharedDb`／`seedSharedData`，零呼叫端）與 `Paths.sharedDb`（`data/shared.db` 從未產生）刪除，順手改掉 `routes/admin.ts` 一句還在講 `workspaces.db` 的舊註解。**單節點之後任何 `JOIN workspaces` 都是殘留**——這次全 repo 掃過，零。
+
+驗證：`bun test` **675 pass／0 fail**（62 檔）、`bunx tsc --noEmit` 乾淨。
+
+### （補記）上線代執行、`x-immutable` 真的會擋、ETag 與單一商品詳細頁（平台 v8.30／應用層 v1.67／單節點 v0.22）
+
+上一版漏記，這裡補上。① **上線代執行（`upline.execution ^1.0`）**：本機沒有 `ai`／`agent`（由上線提供）時，`/v1/runs` 把整場 run 轉給上線（`POST /api/upline/run`，新範圍 `run:execute`，與 `marketplace:read` 分開），串流原樣傳回；轉發前拔掉 `assistant`／`skill`（本機 slug 到上線沒有意義），`page`／`pageModel` 留著；本機照記 `runs`／`usage`／稽核（`proxied: true`）；`binding_mode = none` **不代打**（「我不要」不是「我沒有」）。② **`x-immutable` 真的會擋**：存檔前比對 `immutable_settings`，不符就 **409 整份不寫**；存成功才記鎖，欄位畫成唯讀，解除鎖定是獨立 POST（寫稽核）。③ **ETag**：`list.json`／`detail`／`index.json` 帶**內容雜湊**的強 ETag 與 `cache-control: private, no-cache` ＋ `vary: authorization`，`If-None-Match` 命中回 304（沒有 body，但**先驗憑據**）。④ **單一商品詳細頁** `GET /marketplace/<id>`：一筆明細、404 誠實說找不到；「貨架上有」與「已安裝」分開講。
+
+
 ### 對下線的取貨拆三階段：清單（只有 id 與版本）→ 明細 → 檔案（平台 v8.29／應用層 v1.66／單節點 v0.21）
 
 使用者：「市集 連線抓取資訊不用分頁但可以改3階段，第一種list傳回所有商品的id+版本，一個json搞定，第二種 detail 要給id傳回該id的資訊，第三種file，傳回該商品的zip檔」「這樣一個簡單的json下線就可以知道有沒有新商品/有沒有更新的商品」「當下線的市集，分頁切到新商品/更新的商品，再利用detail取得詳細資訊，需要下載再用file取得，這樣應該可以減少大量的資訊傳送」。

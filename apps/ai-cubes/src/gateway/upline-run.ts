@@ -17,10 +17,11 @@
  * 頁面（`page`）與頁面資料（`pageModel`）留著 —— 那描述的是「使用者眼前這一頁」，
  * 對上線的助手一樣有用。
  *
- * 反過來說：**本機的 policy 不套**（policy 是「這台自己的決定」，但它需要看得到
- * 提示，而提示的解析在上線那一側）。上線的 policy 照樣會套 —— 它才是呼叫模型的
- * 那一台。「本機也擋一次」留給未來：那需要把提示先送到本機 policy cube，等於
- * 多一次模型呼叫。
+ * **本機的 policy 先擋一次**（`evaluatePolicy()`）：policy 是「這台自己的決定」，
+ * 代執行不代表可以把本機的規矩跳過。它與模型呼叫無關（政策 cube 在本行程內跑），
+ * 所以這道檢查很便宜。**只擋不改寫**：`rewrite` 要動請求內容，而本機看不到上線的
+ * 助手設定與系統提示，照著一半的資訊改寫反而危險 —— `rewrite` 記進稽核，改寫留給
+ * 上線那一側的 policy。上線的 policy 照樣會套：它才是呼叫模型的那一台。
  *
  * ## 記帳仍然在本機
  *
@@ -33,6 +34,7 @@ import type { RunRequest } from "@aicubes/shared";
 import { finishRun, recordUsage, startRun, writeAudit } from "@aicubes/kernel";
 import type { Deps } from "../config";
 import { loadSlotCube } from "../services/slot-cube";
+import { evaluatePolicy } from "./policy";
 import { loadUplineState, UPLINE_SLOT } from "../services/upline";
 import type { UplineState } from "../services/upline";
 import { resolveSlotDetail } from "@aicubes/kernel";
@@ -130,6 +132,34 @@ export async function executeOnUpline(
   actor: { apiKeyId: string | null; actorType: "api_key" | "user" | "downstream"; actorId: string },
   target: { upline: UplineState; slots: string[] },
 ): Promise<ExecuteResult> {
+  const workspaceId = "local";
+
+  // **本機 policy 先擋一次**：代執行不是「換一台機器就不必守本機的規矩」。政策
+  // cube 載入與判斷都在本行程內（不是模型呼叫），所以這道檢查很便宜。
+  //
+  // 只擋不改寫：`rewrite` 要動的是**請求內容**，而本機看不到上線的助手設定與
+  // 系統提示（那些在上線那一側），照著只看到一半的資訊改寫反而危險。`rewrite`
+  // 記進稽核，改寫留給上線的 policy 做。
+  const localPolicy = await evaluatePolicy(deps, input.request.input);
+  if (localPolicy.decision === "deny") {
+    await writeAudit(deps.store, {
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      workspaceId,
+      action: "run.policy_denied",
+      result: "deny",
+      detail: {
+        decision: "deny",
+        reasonCount: localPolicy.reasons.length,
+        // 這一場本來要交給上線：稽核要分得出是「上線擋的」還是「本機擋的」。
+        proxied: true,
+        upline: `${target.upline.cubeId}@${target.upline.version}`,
+        providedSlots: target.slots.join(","),
+      },
+    });
+    throw Errors.policy("請求未通過內容政策檢查", localPolicy.reasons);
+  }
+
   const handle = await loadSlotCube(deps, UPLINE_SLOT);
   const relay = handle?.instance?.relayRun;
   if (!handle || typeof relay !== "function") {
@@ -140,7 +170,6 @@ export async function executeOnUpline(
   }
 
   const runId = newId("run");
-  const workspaceId = "local";
   const startedAt = Date.now();
   const request = uplineRequestOf(input.request, {
     allowPageModel: Boolean(input.allowPageModel),
@@ -167,6 +196,8 @@ export async function executeOnUpline(
       upline: `${target.upline.cubeId}@${target.upline.version}`,
       providedSlots: target.slots.join(","),
       apiKeyId: actor.apiKeyId,
+      // 本機 policy 看過這一場（`allow`／`rewrite`）；`deny` 在上面就回頭了。
+      localPolicy: localPolicy.decision,
     },
   });
 

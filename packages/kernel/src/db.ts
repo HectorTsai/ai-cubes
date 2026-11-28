@@ -127,7 +127,7 @@ export async function openSystemStore(path: string): Promise<PlatformStore> {
   return openStore(path);
 }
 
-/** 開一個不跑平台 migration 的 store（例如示範用的 shared.db）。 */
+/** 開一個不跑平台 migration 的 store（測試用的 `:memory:`、或工具自己帶的庫）。 */
 export function openRawStore(path: string): PlatformStore {
   mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path, { create: true });

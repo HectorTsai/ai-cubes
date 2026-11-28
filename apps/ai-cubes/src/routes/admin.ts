@@ -56,6 +56,7 @@ import {
   setSkillEnabled,
   updateAssistant,
   updateSkill,
+  UPLINE_SLOTS,
   upsertInstallationSecret,
   verifyAgainstScope,
   verifyBoundScope,
@@ -113,6 +114,7 @@ import type {
   MarketplaceListingState,
 } from "../services/marketplace";
 import { loadUplineState, UPLINE_SLOT } from "../services/upline";
+import { isUplineAccess, saveUplineAccess, uplineAccessFor } from "../services/upline-access";
 import {
   applyForUpline,
   checkUplineApplication,
@@ -173,6 +175,7 @@ import {
 } from "../views/admin";
 import { downlinePage } from "../views/downline";
 import { uplineApplicationCard } from "../views/upline-application";
+import { uplineShareCard } from "../views/upline-share";
 import { shelfPage } from "../views/shelf";
 import { adminSkeletonPage } from "../views/skeleton";
 import type { SkeletonForcePrompt, SkeletonSlot } from "../views/skeleton";
@@ -860,9 +863,12 @@ export function adminRoutes(deps: Deps) {
     // 剛綁定、還沒存過設定時，先顯示那顆 Cube 在 manifest 宣告的預設值（畫面才有
     // 東西可以參考，而不是一堆空白）；已存的值一律優先。
     //
-    // db 插槽的「目前設定」以系統庫 `workspaces.db` 為準，不看 `installation.config`：
-    // 改設定／改綁之後，新值在系統庫那一列，這個 process 手上的連線快取還是舊的。
-    // 照著舊值畫表單，管理員會看到自己剛存的設定沒生效、再存一次就把它改回去了。
+    // 「目前設定」一律來自那一份安裝（`installation.config`）。單節點只有一個庫
+    // （`data/system.db`），沒有第二份 `workspaces.db` 可以對照 —— 舊版多工作區
+    // 時代留下的說法。
+    //
+    // 重畫表單（存檔失敗、按下測試）時 `extra.values` 優先：那是使用者剛打的內容，
+    // 用舊設定畫回去，他接著再存一次就等於把剛剛的輸入丟掉。
     const savedConfig = installation?.config;
     const values =
       extra.values ??
@@ -953,7 +959,34 @@ export function adminRoutes(deps: Deps) {
       error: extra.error ?? null,
       warn: extra.warn ?? null,
       secretValue: extra.secretValue ?? null,
-      slotPanel: extra.slotPanel ?? (slot === "upline" ? await uplinePanel() : null),
+      slotPanel: extra.slotPanel ?? (await defaultSlotPanel(slot, installation)),
+    });
+  }
+
+  /**
+   * 設定頁籤下方的平台面板（由路由算好 HTML —— 它讀的是**平台**狀態，不是那顆
+   * Cube 的設定，所以不能塞進 Cube 的 schema 表單）。
+   *
+   * - `upline`：向誰申請（`uplineApplicationCard`）。
+   * - `ai`／`agent`／`systemone`：這一顆**給不給下線用**（`uplineShareCard`）。
+   */
+  async function defaultSlotPanel(
+    slot: string,
+    installation: InstallationView | null,
+  ): Promise<string | null> {
+    if (slot === UPLINE_SLOT) return uplinePanel();
+    if (!UPLINE_SLOTS.includes(slot)) return null;
+    const [mode, market, door] = await Promise.all([
+      uplineAccessFor(deps.store, slot),
+      getBinding(deps.store, MARKETPLACE_SLOT),
+      getBinding(deps.store, DOWNSTREAM_SLOT),
+    ]);
+    return uplineShareCard({
+      slot,
+      mode,
+      bound: Boolean(installation),
+      // 沒有門或沒有貨就沒有下線：這個設定現在不會被任何人看到。
+      serving: Boolean(market?.installation_id) && Boolean(door?.installation_id),
     });
   }
 
@@ -1723,6 +1756,47 @@ export function adminRoutes(deps: Deps) {
         ? `設定已儲存；${newlyLocked.join("、")} 從此鎖住（${newlyLocked.length} 個欄位，存過一次就不能再改，要換得先解除鎖定）`
         : "設定已儲存";
     return c.redirect(`/bindings/${slot}?tab=config&ok=${encodeURIComponent(saved)}`);
+  });
+
+  /**
+   * 上線插槽「給不給下線用」（出向，`services/upline-access.ts`）。
+   *
+   * 與 `/bindings/:slot/settings` 分開：那條寫的是**這顆 Cube 的設定**
+   * （`config_json`），這條寫的是**平台對下線的態度**（`settings`）。
+   * 混在一起會讓「存 Cube 設定」順手改到對外政策。
+   *
+   * 只影響對外廣告的 `upline.provides`，不影響這一台自己用哪一顆。
+   */
+  router.post("/bindings/:slot/upline-access", async (c) => {
+    const user = requireOwner(c);
+    const slot = c.req.param("slot");
+    if (!UPLINE_SLOTS.includes(slot)) {
+      throw Errors.notFound(
+        `${slot} 不是可以給下線的插槽（只有 ${UPLINE_SLOTS.join("／")}）`,
+      );
+    }
+    const body = await c.req.parseBody();
+    const mode = String(body.mode ?? "");
+    if (!isUplineAccess(mode)) {
+      throw Errors.badRequest("「給下線用」只有兩種：給（fallback）、不給（off）");
+    }
+    const before = await uplineAccessFor(deps.store, slot);
+    await saveUplineAccess(deps.store, slot, mode);
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "upline.access",
+      resource: slot,
+      result: "ok",
+      // 稽核只收白名單欄位（`sanitizeDetail`）：`enabled` ＝「給不給」。
+      // 舊值不必寫 —— 每一筆記的都是「改完之後的狀態」，照時間排就看得出翻過幾次。
+      detail: { slot, enabled: mode !== "off" },
+    });
+    const message =
+      before === mode
+        ? `沒有改變（${mode}）`
+        : `已改成「${mode === "off" ? "不給" : "給"}下線用」`;
+    return c.redirect(`/bindings/${slot}?tab=config&ok=${encodeURIComponent(message)}`);
   });
 
   // 測試設定：用表單上的值真的打一次請求（不儲存），結果直接畫回同一頁。

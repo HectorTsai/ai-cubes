@@ -175,6 +175,8 @@ describe("對下線的市集端點", () => {
   test("清單：帶憑據就真的拿到貨架的貨（含 file／versions／icon 路徑）", async () => {
     const res = await app.request("/api/marketplace/index.json", { headers: auth(token) });
     expect(res.status).toBe(200);
+    // 舊路徑已棄用：回應要說得出來（新程式該走 list.json ＋ detail）。
+    expect(res.headers.get("deprecation")).toBe("true");
     const entries = (await res.json()) as Array<Record<string, unknown>>;
     expect(entries.length).toBeGreaterThanOrEqual(20);
 

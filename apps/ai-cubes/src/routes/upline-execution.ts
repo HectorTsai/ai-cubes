@@ -13,6 +13,11 @@
  * | --- | --- | --- |
  * | 門 | 這台能不能進來 | `downstream` 插槽（名冊＋政策） |
  * | 範圍 | 能不能叫我跑模型 | 憑據的 `run:execute`（門只會再收窄） |
+ * | 借不借 | 我願不願意把 `ai`／`agent` 借出去 | `upline.access`（v8.31） |
+ *
+ * **「借不借」也要在這一端擋**（v8.31）：下線那一台的 `provides` 是**快照**
+ * （開機、逛市集、開綁定頁才刷新），所以我把 `ai` 改成「不給」之後，它手上的舊
+ * 清單還會繼續把整場 run 送進來。只靠自我介紹不廣告是不夠的 —— 那是通知，不是門。
  *
  * `run:execute` 與 `marketplace:read` **刻意分開**：拿一份檔案跟燒我的模型額度
  * 不是同一件事，發憑據的人要能只給其中一種。
@@ -35,6 +40,7 @@ import type { Deps } from "../config";
 import { executeRun } from "../gateway/execute";
 import type { AppEnv } from "../middleware/session";
 import { openDownstream } from "../services/downstream";
+import { loadUplineAccess } from "../services/upline-access";
 
 /** 代執行的路徑。自我介紹會廣告它（沒有的話下線那顆 Cube 會給一個看得懂的錯）。 */
 export const UPLINE_RUN_ENDPOINT = "/api/upline/run";
@@ -46,6 +52,15 @@ export function uplineExecutionRoutes(deps: Deps) {
     // 門：誰能進來（憑據在平台驗，政策在那顆 Cube）。
     const opened = await openDownstream(deps, c.req.header("authorization"));
     try {
+      // 插槽借不借：代執行**必然**用到這一台的 ai ＋ agent（整場 run 在這一台跑），
+      // 所以兩顆有一顆是「不給」就不能跑。少了這道，下線手上的舊快照會讓它繼續送。
+      const access = await loadUplineAccess(deps.store);
+      if (access.ai === "off" || access.agent === "off") {
+        const closed = access.ai === "off" ? "ai" : "agent";
+        throw Errors.forbidden(
+          `這台沒有把 ${closed} 插槽借給下線（「給下線用」＝不給），所以代執行不能用：請上線的管理員在 /bindings/${closed} 的設定頁把它改回「給」`,
+        );
+      }
       if (!opened.grant.scopes.includes(DOWNSTREAM_RUN_SCOPE)) {
         throw Errors.forbidden(
           `這台下線（${opened.peer.label}）的憑據沒有代執行權（${DOWNSTREAM_RUN_SCOPE}）：請上線的管理員在「下線」頁換發一支含這個範圍的憑據，並在門的設定裡把它列進 scopes`,

@@ -18,6 +18,5 @@ export * from "./contract";
 export * from "./resource-source";
 export * from "./skills";
 export * from "./assistants";
-export * from "./workspaces";
 export * from "./runs";
 export type { Paths } from "./config";
