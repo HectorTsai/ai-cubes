@@ -222,4 +222,20 @@ describe("setup 精靈：完成時直接簽發 session", () => {
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe("/login");
   });
+
+  /**
+   * 改版前的整頁表單送 `POST /setup`；拆成五步之後那條路由不存在了，舊分頁
+   * 按下去會撞 404（實際發生過一次）。留一個導回入口，至少回到 `/setup` 重來。
+   */
+  test("舊版分頁送 POST /setup 不是 404", async () => {
+    const res = await post("/setup", { siteName: "舊分頁" });
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/setup");
+  });
+
+  test("直接打 /setup/step/N（重整或書籤）導回同一步，不是 404", async () => {
+    const res = await app.request("/setup/step/2");
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/setup?step=2");
+  });
 });

@@ -8,6 +8,25 @@
 
 ## [Unreleased]
 
+### setup 路徑的舊分頁撞 404：補兩個導回入口（應用層 v1.76）
+
+「按下一步就 404」的真因不是資料、也不是名稱，是**分頁比程式舊**：拆五步時表單從 `POST /setup`
+改成 `POST /setup/step/N`，改版前開著的分頁按下去就是 POST 一個不存在的路徑，而 404 頁面只說
+「找不到這個頁面」，看不出是版本落差。三件事分開：
+
+- **不是 bug 的部分**：完成後 `/setup` 一律 302 `/login` 是設計（判定看 `meta.setup_completed`），
+  與第 1 步填了什麼名稱無關。當下那個直覺（「名稱寫進去就被以為有資料、setup 被關閉」）不成立。
+- **補的路徑**：`POST /setup` → 302 `/setup`（不接手舊欄位、不寫任何東西）；`GET /setup/step/:n` →
+  302 `/setup?step=n`（重整、書籤、直接打網址都不是 404）。
+- **診斷**：`app.notFound` 現在把 `method path referer` 寫進 `server.log`，404 先看那一行再猜。
+
+順帶把應用層規劃書 §3 路由總表與 §6 的 setup 路由表校正回程式碼：302 的落點一直是
+`/setup?step=N`（舊表寫成 `/setup/step/N`）、`/setup/step/1` 早就在寫 `settings.site.name`（不再
+只是 hidden 欄位）、`/setup/complete` 導 `/overview`、`GET /setup` 不推算進度。
+
+驗證：`bun test` **810 pass / 0 fail（73 檔）**、`bunx tsc --noEmit` 乾淨；真瀏覽器（chromium）
+在隔離庫走完 0→4，並對 `:7000` 實測新入口的 302 落點。
+
 ### Setup 精靈換版型：分組步驟列（HyperUI Steps）＋ 卡片抬頭統一（應用層 v1.75）
 
 `/setup` 是全站第一印象，也是唯一在「還沒有任何帳號」時就看得到的頁面。原本的進度條是自製的

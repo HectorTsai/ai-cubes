@@ -175,6 +175,11 @@ export function createApp(deps: Deps) {
   app.route("/", publicApiRoutes(deps));
 
   app.notFound((c) => {
+    // 留一行在 server.log：setup 精靈全靠表單 POST／302，畫面只會說「找不到頁面」，
+    // 分不出是「路徑不存在」還是「那一步被關掉了」。method＋path＋referer 就夠定位。
+    console.warn(
+      `[ai-cubes] 404 ${c.req.method} ${c.req.path} referer=${c.req.header("referer") ?? "-"}`,
+    );
     if (c.req.header("accept")?.includes("text/html")) {
       return errorPage(404, "找不到這個頁面");
     }

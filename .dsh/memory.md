@@ -7,12 +7,12 @@
 
 ## 目前狀態
 
-- 版本：平台規劃書 **v8.38**、應用層 **v1.75**、單節點架構規格 **v0.23**、系統資料庫規格 **v0.7**。
-- 驗證基線（2026-11-28）：`bun test` **808 pass / 0 fail（73 檔）**；`bunx tsc --noEmit` 乾淨；`.run/verify-ai-settings.ts` 13/13、`.run/verify-cube-settings.ts` 34/34。
+- 版本：平台規劃書 **v8.38**、應用層 **v1.76**、單節點架構規格 **v0.23**、系統資料庫規格 **v0.7**。
+- 驗證基線（2026-11-29）：`bun test` **810 pass / 0 fail（73 檔）**；`bunx tsc --noEmit` 乾淨；`.run/verify-ai-settings.ts` 13/13、`.run/verify-cube-settings.ts` 34/34。
 - 架構：單節點＝一台部署＝一顆機器人＝一個擁有者。只有一個庫 `data/system.db`（`SYSTEM_SCHEMA_VERSION = 3`、**21 張表**；名單唯一來源 `packages/kernel/src/platform-tables.ts` 的 `PLATFORM_TABLES`）。**沒有 migration 鏈**：改 schema ＝ 刪庫重跑 setup，版本落後只補表並示警。
 - **cube 的相對路徑一律接 `ctx.paths.root`（＝`AICUBES_ROOT`），不是 `process.cwd()`**：`marketplace.local` 2.0.1、`store.local` 1.3.1 修的都是這個（換過資料目錄之後，前者對外回空清單、後者把檔案寫到別的地方）。`loadSetting()` 拿不到 `paths`（`CubeSettingContext` 只有 `id`／`version`／`log`），所以這種修法只能在 `create()`。
 - 六顆核心插槽（`core: true`）：`ai`(head)、`agent`(body)、`embedding`(handLeft)、`systemone`(handRight)、`policy`(footLeft)、`schedule`(footRight)；`db`／`store`／`auth`／`downstream`／`marketplace`／`audit`／`upline` 皆 `core: false`（rack 選配）。插槽定義共 13 份 `cubes/resources/official/slot.*.json`。
-- 服務現況（2026-11-29 00:0x）：**跑在 `:7000`**（`pid 514324`、PPID=1、內部 8788 只綁 127.0.0.1），`AICUBES_PUBLIC_URL=http://DUI-N303:7000`；**尚未 setup**，而且為了讓 15 顆 TS cube 乾淨落地，`data/system.db`（含 `-wal`／`-shm`，舊的種子版本）已移到 `/tmp/aicubes-db-before-ts-20261128/`、`data/shelf` 與 `data/cubes` 重建 → 現在是 15 顆 cube ＋ **22 筆版本**（`ai.openai-compatible`、`db.mariadb`、`embedding.openai-compatible`、`downstream.basic`、`schedule.basic`、`store.local`、`systemone.jev-compatible` 各有新舊兩版，貨架 index 的 `versions` 陣列兩版都留）＋13 份插槽定義，`/setup` 200、`/` 與 `/login` → 302 `/setup`，setup 交由使用者自己跑。起法：`AICUBES_PORT=7000 AICUBES_PUBLIC_URL=http://DUI-N303:7000 setsid nohup bun apps/ai-cubes/src/index.ts >> data/logs/server.log 2>&1 < /dev/null &`（開機日誌要看到 `seeded 6 official cube(s) into the library`）。
+- 服務現況（2026-11-29 00:25）：**跑在 `:7000`**（`pid 522829`、PPID=1、內部 8788 只綁 127.0.0.1），`AICUBES_PUBLIC_URL=http://DUI-N303:7000`；**setup 已完成**（00:14，擁有者 `hector@dui.com.tw`／`Hector`、站台名稱 `Ai-Cubes`、`meta.setup_completed=1`），**六顆核心都還沒綁**（`bindings` 空）→ `/overview` 會是九宮格全灰。`/setup` → 302 `/login`、`/` 與 `/login` 200、未登入 `/overview` 401。資料：15 顆 cube ＋ **22 筆版本**（`ai.openai-compatible`、`db.mariadb`、`embedding.openai-compatible`、`downstream.basic`、`schedule.basic`、`store.local`、`systemone.jev-compatible` 各有新舊兩版，貨架 index 的 `versions` 陣列兩版都留）＋13 份插槽定義。起法：`AICUBES_PORT=7000 AICUBES_PUBLIC_URL=http://DUI-N303:7000 setsid nohup bun apps/ai-cubes/src/index.ts >> data/logs/server.log 2>&1 < /dev/null &`（開機日誌要看到 `seeded 6 official cube(s) into the library`）。
 
 ## 待辦
 
@@ -30,6 +30,7 @@
 - **`writeOnly` 一定要原樣交回 `secrets`**：表單留空＝不變更，平台交給 `saveSetting()` 的是**舊值**；只回 `data` 不回 `secrets` 會把金鑰／密碼清掉（`ai`／`embedding`／`systemone` 的 API Key、`db.mariadb` 的 `password` 都靠這條）。
 - `index.json` 舊格式要等所有下線更新才能拆；下線不回報版本、這裡量不到，只能一直標 `Deprecation: true`。
 - `cubes/official/marketplace-local/cube.json` 的 `description` 還寫「含授權就不上架」（實際可上架、只是不出貨），等它下次改版修。
+- **改 setup 的路徑＝會讓「停在舊分頁」的人撞 404**，而 404 頁面只說「找不到這個頁面」，看不出是版本落差（2026-11-29 真的發生一次：使用者開著改版前的 `/setup`，按「下一步」送 `POST /setup`，新路由沒了 → 404）。已留導回入口（見〈setup 契約〉）。**往後動 `/setup*` 的路徑或欄位，同一個入口要跟著改，並補一條「舊路徑不是 404」的測試**。
 - **第 3 步的申請結果沒有回寫畫面**：`applyForUpline()` 回 `{ id, status }`，但 `routes/setup.ts`
   只 `redirect('/setup?step=4')`，`SetupViewState.notice` 只在失敗時走錯誤提示。所以規劃書 §6 說的
   「`approved`＝已接通／`pending`＝等對方同意」兩種字**目前看不到**（要接就在 route 設 `notice`，不必改 view）。
@@ -85,6 +86,7 @@
 - 一台 Ai-Cubes＝一個部署＝一顆機器人＝一個庫。`users.role` 的 CHECK 只有 `'owner'`（欄位留著供未來擴充）；`requireOwner()` 是唯一的身分守衛，`VIRTUAL_ADMIN`／`requireDeveloper`／`requireWorkspaceUser`／`developer_access`／插槽繼承全部不存在。
 - 身分三層：操作者（密碼，`requireOwner()`）／應用（`api_keys`）／終端使用者（`auth-cube` 選配）。`guest` 不是角色，是「沒帶 key 的請求」。
 - setup 0→4：歡迎／端點名稱／擁有者帳號／申請上線／完成。第 3 步裝 `official.upline.http` → 綁 `upline`（`baseUrl` 預設 `https://www.aicubes.net`）→ `POST /api/downline/apply`；按「略過」什麼都不寫。
+- **表單路徑是 `/setup/init` ＋ `/setup/step/1..3` ＋ `/setup/complete`**（`6d1c3a0` 拆五步時改的；在那之前整頁只有一張表單送 `POST /setup`）。兩個相容入口保留下來，不要刪：`POST /setup` → 302 `/setup`（停在舊分頁的人按「下一步」不再撞 404），`GET /setup/step/:n` → 302 `/setup?step=n`（重整／書籤）。`app.notFound` 會把 `method path referer` 寫進 `server.log`，404 一律先看那一行再猜。
 - `ensureJwtKey()` 原本只跑在開機路徑 → 第一次 setup 後對話 500 `JWT key not initialized`；現由 `routes/setup.ts`（step1 與完成）補呼叫。
 
 ### 路由與頁面

@@ -70,6 +70,27 @@ export function setupRoutes(deps: Deps) {
   });
 
   /**
+   * 舊版分頁的落點。
+   *
+   * 五步拆開之前，整頁只有一張表單、送去 `/setup`。改版後那條路由變成
+   * `/setup/step/1..3`／`/setup/init`／`/setup/complete`，舊分頁按下「下一步」
+   * 就是 POST 一個不存在的路徑 —— 瀏覽器只會說「找不到這個頁面」，看不出是
+   * 版本落差（實際發生過一次）。這裡導回 `/setup` 讓人重來一次：**不接手舊
+   * 欄位**（端點名稱／擁有者／上線現在分屬三步，語意不同），也不寫任何東西。
+   */
+  router.post("/setup", (c) => c.redirect("/setup"));
+
+  /**
+   * 步數真正的入口是 `/setup?step=N`；直接打 `/setup/step/N`（重整、書籤、
+   * 上一頁之後的網址）給 404 沒有意義，導回同一步。
+   */
+  router.get("/setup/step/:step", (c) => {
+    const raw = Number(c.req.param("step"));
+    const step = Number.isFinite(raw) ? Math.max(0, Math.min(4, Math.trunc(raw))) : 0;
+    return c.redirect(`/setup?step=${step}`);
+  });
+
+  /**
    * 第 0 步：初始化（冪等）。
    *
    * 建庫本身是 `openSystemStore()` 做的（開機就跑過 `ensureSystemSchema()`）；
