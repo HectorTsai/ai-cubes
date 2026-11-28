@@ -8,6 +8,66 @@
 
 ## [Unreleased]
 
+### 另外五顆官方 cube 補上 `loadSetting()`／`saveSetting()`，順手修掉 `store.local` 的路徑 bug（平台 v8.38）
+
+上一版只做了 `ai.openai-compatible`（當範本）。這一版把「**schema 說不出來的錯**」在
+剩下的官方 cube 裡一次補齊 —— 前提是平台只認 `required`／型別／`format`／`enum`／
+`minimum`／`maximum`／`x-immutable`／`writeOnly`，**不支援 `pattern`、`minLength`**
+（`packages/cube-loader/src/config-schema.ts` 只讀 `minimum`／`maximum`），而
+`x-widget` 的值只驗「是物件或陣列」（`widgets.ts`，`items` 底下的 schema 一個字都不看）。
+所以「字串的形狀」與「陣列的內容」在平台那層**根本沒有地方可以表達**，只能由 cube 自己說。
+
+**`schedule.basic` 1.1.0 → 1.2.0（最該修的一顆）**：`jobs` 是 `x-widget: json-editor@1`，
+存檔時只驗「是陣列」。一筆把 `at` 打成 `930` 的工作存得進去，`normalizeJobs()` 再默默
+`continue` 掉它 —— 檔案裡有、時間表上沒有、`due()` 永遠不執行，而**存檔時一句話都沒有**。
+現在 `saveSetting()` 逐筆驗形狀（物件、`id` 非空且不重複、`target` 是 `<插槽>.<動作>`、
+`at` 是 `HH:MM`、`enabled` 是布林）並**一次列完**（「第 2 筆（清理版本）的時間「9-30」不是
+HH:MM」）；`loadSetting()` 收斂收得掉的貼法（全形數字／冒號、`9:05` 補零、缺 `enabled`
+補 `true`），看不懂的**原樣留著不丟**（在 `loadSetting()` 丟掉它等於讓管理員永遠看不到）。
+判定規則跟 `create()` 用的一致（`AT`、平台 `splitTarget()` 的點規則），所以「存得進去」
+與「跑得起來」是同一件事。
+
+**`db.mariadb` 2.1.0 → 2.2.0**：`tablePrefix` 的「只能英數字與底線、最多 20 字元」原本被抄了
+三份，而三份的反應不一樣 —— `resolveTable()` 丟錯，`options("tables")` 與 `probe()` 靜默
+降級成空前綴。於是填 `vec-` 的人按「測試設定」得到**綠燈**（probe 用空前綴建暫存表）、
+資料表選單列出沒有前綴的名字，等到第一次 `select()` 才炸。三處收成一個 `tablePrefixOf()`，
+並由 `saveSetting()` 在存檔時就擋。同時擋 `host` 的貼法錯誤（`mysql://…`／`…:3306`／
+`…/db`／`…@host`）—— 那些值平台驗得過，但會變成 DNS 失敗，而**錯誤訊息裡會出現整串字**
+（連貼進來的密碼一起印在設定頁與 log 上）。`password` 是 `writeOnly`：表單留空＝不變更，
+平台交給 `saveSetting()` 的是舊值，所以它被原樣放回 `secrets`（少了這一步，存任何欄位都會
+把密碼清掉）。
+
+**`embedding.openai-compatible` 2.1.0 → 2.2.0、`systemone.jev-compatible` 1.1.0 → 1.2.0**：
+跟 `ai` 同一組貼法（端點多帶 `…/embeddings`／`…/decide`、金鑰多帶 `Bearer `），收斂函式照
+`ai` 那顆搬過來，只把路徑尾巴換掉。`x-immutable` 的 `model`／`dimensions` 原樣留著不動。
+`systemone` 的端點**不補預設**：它的 `defaultConfig` 是 Jev 自己的 hosted 端點，使用者可能
+故意清空來表示「還沒決定」。
+
+**`downstream.basic` 1.1.0 → 1.2.0**：`allow`／`scopes` 是逗號分隔的字串，而中文輸入法的
+全形逗號會讓整串變成**一個** token —— 白名單非空卻誰都不 match，所有下線一律 401，log 只說
+「不在白名單裡」。`loadSetting()` 收斂全形逗號／頓號／分號／換行並去重（舊版手寫 JSON 的
+陣列也變成字串，文字框才畫得出來），`saveSetting()` 擋「用空白分隔」與「開著門卻一個範圍
+都不核准」（後者等於每個下線 401，要關門請用上面的開關）。範圍名稱**不列白名單** —— 平台
+多一種範圍不該被這顆 cube 擋掉。
+
+**`store.local` 1.3.0 → 1.3.1（不是這兩個 hook 的事，是順手查到的真 bug）**：`baseDir` 走
+`resolve(config.baseDir)`，接的是 **`process.cwd()`**；平台的資料目錄是 `AICUBES_ROOT`
+（`paths.root`）。兩者在「資料目錄搬家」（Docker 只掛資料目錄、`WorkingDirectory` 還是程式
+目錄）之後不是同一個地方，而 store 是**寫入**的那一邊 —— 使用者上傳的檔案會寫到一個上層
+備份不會備到、換機器就消失的目錄，而 `describe()` 還會顯示那個錯的路徑（看起來一切正常）。
+改成接 `ctx.paths.root`（沒有 `ctx.paths` 才退回 cwd，與 1.3.0 相同），跟
+`marketplace.local` 2.0.1 修的是同一個病。`loadSetting()` 修不到這個（`CubeSettingContext`
+只有 `id`／`version`／`log`，沒有 `paths`）。
+
+**驗證**：每個 cube 都有自己的 `settings.test.ts`（`paths.test.ts`），新增 **84 個案例** ——
+`bun test` **788 pass／0 fail（71 檔）**、`bunx tsc --noEmit` 乾淨。另外
+`.run/verify-cube-settings.ts` 把六顆真的 cube 裝進 repo 外的暫存 root，走平台自己的
+`parseConfigValues()` → `composedSettingValues()` → `runCubeSaveSetting()` →
+`decodeCubeSettings()` 跑一次存檔往返（`store.local` 則直接用平台給的 `paths` 建實例看
+`describe()`），**34/34 PASS**。實例已重啟：`seeded 6 official cube(s) into the library`，
+貨架六組新舊兩版並存（`official.schedule.basic@1.2.0.zip` 等），zip 仍只含
+`cube.json`／`config.schema.json`／`icon.png`／`src/index.ts`。
+
 ### 第一顆實作 `loadSetting()`／`saveSetting()` 的官方 cube：`ai.openai-compatible` 2.2.0（平台 v8.37）
 
 `loadSetting()`／`saveSetting()` 是 v8.33 就進 SDK 的約定（`packages/cube-sdk/src/index.ts` 的 `CubeModule`），平台側（`services/cube-runtime.ts`、設定頁顯示、`probe()`／`options()`、每條執行請求）也早就接好了 —— 但**15 顆官方 cube 一顆都沒實作**。於是「之後寫 cube 的人要知道有這兩個可以用」只能靠讀 SDK，沒有實例可抄；而這顆最需要它的 cube 仍要等到 `create()` 才檢查金鑰，端點貼錯（`.../v1/chat/completions`、`.../v1?x=1`）也是執行時才 404。
