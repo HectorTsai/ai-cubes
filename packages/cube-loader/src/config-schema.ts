@@ -15,7 +15,10 @@
  * - 輸入型態：`format: "uri"` → url、`format: "password"` → 密碼、
  *   `format: "textarea"` → 多行（後者是平台約定，不是 JSON Schema 標準）
  * - 中文選項標籤：`x-enum-labels`（平台擴充；沒有就用值本身）
- * - 只寫不讀：`writeOnly: true`（標準關鍵字）→ 值存得起來、表單不回顯
+ * - 寫得進去、讀不出來（`writeOnly: true`，JSON Schema draft-07 的標準關鍵字）：
+ *   平台給它兩個後果，第二個是平台自己的約定（標準只規定「不要出現在回應裡」）
+ *   —— ① 表單不回填，只顯示「已設定／留空不變更」；② 值不進 `config_json`，改
+ *   存進加密的 `secrets` 表，執行時注入 `ctx.secrets[欄位名]`
  * - 動態選項：`x-options-source: "<name>"`（平台擴充）→ 值的候選清單由 cube 自己
  *   提供（見下節）
  *
@@ -103,7 +106,19 @@ export interface ConfigField {
   widget: string | null;
   /** `x-widget` 有沒有寫成合法的 `name@版本`。`false` 時只會顯示錯誤。 */
   widgetValid: boolean;
-  /** 值寫得進去、但不回顯（API key、token 這類）。 */
+  /**
+   * `writeOnly`（JSON Schema draft-07 的標準關鍵字）：**寫得進去、讀不出來**。
+   *
+   * 平台給它兩個後果：
+   *
+   * 1. 表單不回填這個值，只顯示「已設定（留空不變更）」
+   * 2. 值不進 `config_json`，改存進加密的 `secrets` 表，執行時放進
+   *    `ctx.secrets[key]`
+   *
+   * 第 2 點是平台的約定 —— 標準只規定「這個值不要出現在回應裡」，加密存放是
+   * 我們多做的。典型用法是 API key、token、密碼：`"format": "password"` ＋
+   * `"writeOnly": true`。
+   */
   writeOnly: boolean;
   /**
    * 表單上的分段標題（`x-group`）。空字串 = 不分段。
@@ -223,8 +238,8 @@ function parseField(key: string, spec: unknown, required: boolean): ConfigField 
  * 把一份 `config.schema.json` 解析成欄位清單。
  *
  * 這是 Cube 宣告設定的**唯一**地方。平台不另外宣告任何「這顆 Cube 需要哪一把
- * 金鑰」—— 只寫不讀的欄位就是 `writeOnly: true` 的普通欄位，名字由 Cube 自己
- * 取（`apiKey`、`uplineToken`⋯⋯），平台照著存、照著注入 `ctx.secrets`。
+ * 金鑰」—— 寫得進去、讀不出來的欄位（`writeOnly: true`）就是普通欄位，名字由
+ * Cube 自己取（`apiKey`、`uplineToken`⋯⋯），平台照著存、照著注入 `ctx.secrets`。
  */
 export function parseConfigSchema(raw: unknown, manifest: CubeManifest): ConfigSchemaDoc {
   const root = isPlainObject(raw) ? raw : {};
@@ -307,14 +322,79 @@ function labelOf(field: { label: string }): string {
  * 起點是既有的 config，schema 只覆蓋它宣告的欄位、清空它宣告的欄位。
  * 這樣「schema 沒宣告的鍵」不會在每次存檔時被靜默清掉 —— 舊版本留下的鍵、
  * cube 自己寫進去的鍵都還在。整份換掉的時機只有一個：切換版本（新安裝）。
+ *
+ * ### 存放位置跟型別無關
+ *
+ * `writeOnly` 決定值去 `secrets` 還是 `config_json`，**跟欄位型別無關**：純文字
+ * 的 token、多行的 PEM、`number` 的 PIN、`enum` 的租戶代號、`x-widget` 的憑據
+ * JSON，只要宣告了 `writeOnly` 就一律進加密那一包（值字串化；物件用 JSON）。
+ *
+ * 這件事以前只對字串類成立（`number`／`select`／`boolean`／`x-widget` 會被型別
+ * 分支先接走、寫進明文的 `config_json`，而且**不報錯**），於是出現「表單顯示已
+ * 設定（看起來加密了）、實際上是明文」這種畫面上看不出來的錯。驗證與必填規則
+ * 完全照舊，只有落點不同。
  */
 export function parseConfigValues(doc: ConfigSchemaDoc, input: ConfigParseInput): ConfigParseResult {
   const errors: string[] = [];
   const config: Record<string, unknown> = { ...input.existing };
   const values: Record<string, unknown> = {};
-  /** 這次要寫進 `secrets` 表的值（只寫不讀的欄位）。 */
+  /** 這次要寫進 `secrets` 表的值（schema 宣告寫得進去、讀不出來的欄位）。 */
   const secrets: Record<string, string> = {};
   const present = new Set(input.presentSecrets);
+
+  /**
+   * 值要放哪裡：`writeOnly` → 加密的 `secrets`（一律字串化），其餘 → `config`。
+   *
+   * **存放位置是唯一的差別** —— 驗證、必填、`values` 回填都在呼叫端照舊跑。所以
+   * `number`／`integer`／`select`／`boolean`／`x-widget` 這些非字串欄位宣告了
+   * `writeOnly` 時也會進 secrets，不會默默留在 `config_json` 的明文裡（那會變成
+   * 「表單顯示已設定、實際卻沒加密」——畫面上看不出來的錯）。
+   */
+  function assign(field: ConfigField, value: unknown): void {
+    if (!field.writeOnly) {
+      config[field.key] = value;
+      return;
+    }
+    delete config[field.key];
+    // `ctx.secrets` 是 `Record<string, string>`（而且要能被加密成文字），所以值一律
+    // 字串化；物件（`x-widget` 的值）用 JSON，不是 `[object Object]`。
+    const text =
+      typeof value === "string"
+        ? value
+        : typeof value === "object" && value !== null
+          ? JSON.stringify(value)
+          : String(value);
+    if (text.trim() === "") return;
+    secrets[field.key] = text;
+    // 回填用：測試連線會重畫整頁，不回填就等於把剛貼上的金鑰吃掉。
+    values[field.key] = value;
+  }
+
+  /**
+   * 空值的處理：`writeOnly` 留空＝**不變更**（表單本來就不回填，已存過就不算缺），
+   * 其他欄位留空＝清掉。
+   */
+  function handleEmpty(field: ConfigField): void {
+    if (field.writeOnly) {
+      delete config[field.key];
+      if (field.required && !present.has(field.key)) errors.push(`${labelOf(field)}必填`);
+      return;
+    }
+    if (field.required) errors.push(`${labelOf(field)}必填`);
+    else delete config[field.key];
+  }
+
+  /** `format: "uri"` 的欄位只能是 http(s) 網址；合法時回 `null`。 */
+  function urlProblemOf(value: string): string | null {
+    let url: URL | null = null;
+    try {
+      url = new URL(value);
+    } catch {
+      url = null;
+    }
+    if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return "必須是 http(s) 網址";
+    return null;
+  }
 
   for (const field of doc.fields) {
     const rawValue = input.raw[field.key];
@@ -333,8 +413,8 @@ export function parseConfigValues(doc: ConfigSchemaDoc, input: ConfigParseInput)
 
     if (field.kind === "boolean") {
       const checked = rawValue === "1" || rawValue === "on" || rawValue === "true";
-      config[field.key] = checked;
       values[field.key] = checked;
+      assign(field, checked);
       continue;
     }
 
@@ -343,8 +423,7 @@ export function parseConfigValues(doc: ConfigSchemaDoc, input: ConfigParseInput)
     // 自訂元件：值是 JSON 文字，解析後**原樣**存（不猜型別、不塞回字串）。
     if (field.kind === "widget" && widget) {
       if (!stringValue) {
-        if (field.required) errors.push(`${labelOf(field)}必填`);
-        else delete config[field.key];
+        handleEmpty(field);
         continue;
       }
       let parsed: unknown;
@@ -359,14 +438,13 @@ export function parseConfigValues(doc: ConfigSchemaDoc, input: ConfigParseInput)
         errors.push(`${labelOf(field)}${problem}`);
         continue;
       }
-      config[field.key] = parsed;
+      assign(field, parsed);
       continue;
     }
 
     if (field.kind === "number" || field.kind === "integer") {
       if (!stringValue) {
-        if (field.required) errors.push(`${labelOf(field)}必填`);
-        else delete config[field.key];
+        handleEmpty(field);
         continue;
       }
       const number = Number(stringValue);
@@ -386,14 +464,13 @@ export function parseConfigValues(doc: ConfigSchemaDoc, input: ConfigParseInput)
         errors.push(`${labelOf(field)}不能大於 ${field.max}`);
         continue;
       }
-      config[field.key] = number;
+      assign(field, number);
       continue;
     }
 
     if (field.kind === "select") {
       if (!stringValue) {
-        if (field.required) errors.push(`${labelOf(field)}必填`);
-        else delete config[field.key];
+        handleEmpty(field);
         continue;
       }
       if (!field.options.some((option) => option.value === stringValue)) {
@@ -401,58 +478,22 @@ export function parseConfigValues(doc: ConfigSchemaDoc, input: ConfigParseInput)
         errors.push(`${labelOf(field)}必須是 ${allowed} 其中一個`);
         continue;
       }
-      config[field.key] = stringValue;
+      assign(field, stringValue);
       continue;
     }
 
-    // 只寫不讀（`writeOnly`）：值屬於 secrets，**不進** config_json。
-    // 它跟一般欄位只差在存放位置與回顯；驗證、必填、合併規則完全一樣。
-    if (field.writeOnly) {
-      delete config[field.key];
-      if (!stringValue) {
-        // 留空 = 不變更（表單本來就不回填，使用者沒重打就是不換）。
-        if (field.required && !present.has(field.key)) {
-          errors.push(`${labelOf(field)}必填`);
-        }
-        continue;
-      }
-      if (field.kind === "url") {
-        let url: URL | null = null;
-        try {
-          url = new URL(stringValue);
-        } catch {
-          url = null;
-        }
-        if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) {
-          errors.push(`${labelOf(field)}必須是 http(s) 網址`);
-          continue;
-        }
-      }
-      secrets[field.key] = stringValue;
-      // 回填用：測試連線會重畫整頁，不回填就等於把剛貼上的金鑰吃掉。
-      values[field.key] = stringValue;
-      continue;
-    }
-
-    // 文字類（text／url／password／textarea）
+    // 文字類（text／url／password／textarea）。寫得進去、讀不出來（`writeOnly`）
+    // 的欄位走同一條路：驗證完全一樣，只差在 `assign()` 把值放進加密的 secrets。
     if (!stringValue) {
-      if (field.required) errors.push(`${labelOf(field)}必填`);
-      else delete config[field.key];
+      handleEmpty(field);
       continue;
     }
-    if (field.kind === "url") {
-      let url: URL | null = null;
-      try {
-        url = new URL(stringValue);
-      } catch {
-        url = null;
-      }
-      if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) {
-        errors.push(`${labelOf(field)}必須是 http(s) 網址`);
-        continue;
-      }
+    const urlProblem = field.kind === "url" ? urlProblemOf(stringValue) : null;
+    if (urlProblem) {
+      errors.push(`${labelOf(field)}${urlProblem}`);
+      continue;
     }
-    config[field.key] = stringValue;
+    assign(field, stringValue);
     values[field.key] = stringValue;
   }
 
@@ -478,7 +519,7 @@ export function configReadiness(
 
   for (const field of doc.fields) {
     if (!field.required) continue;
-    // 只寫不讀的必填欄位（API Key 這種）不在 config 裡，要去 secrets 找。
+    // 寫得進去、讀不出來的必填欄位（API Key 這種）不在 config 裡，要去 secrets 找。
     if (field.writeOnly) {
       if (!present.has(field.key)) missing.push(field.label);
       continue;

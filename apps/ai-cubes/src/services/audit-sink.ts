@@ -26,7 +26,6 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import {
   activeAuditSink,
   configureAuditSink,
@@ -44,6 +43,7 @@ import type { AuditResult, AuditRow, AuditSink, PlatformStore } from "@aicubes/k
 import type { CubeManifest, CubeVersionRecord } from "@aicubes/shared";
 import type { Deps } from "../config";
 import { ensureSystemInstallation } from "./bootstrap";
+import { resolveCubeRuntime } from "./cube-runtime";
 import { DOWNSTREAM_SLOT, loadDownstreamState } from "./downstream";
 import { reloadScheduleSource, SCHEDULE_SLOT } from "./schedule-source";
 import { loadUplineState, UPLINE_SLOT } from "./upline";
@@ -64,11 +64,6 @@ function cubeDirCandidates(deps: Deps, cubeId: string, version: string): string[
 
 function readManifest(dir: string): CubeManifest {
   return JSON.parse(readFileSync(join(dir, "cube.json"), "utf8")) as CubeManifest;
-}
-
-/** 稽核只寫平台自己的資料，沒有祕密；保留參數是為了跟 db 的載入器形狀一致。 */
-function secretsFor(): Record<string, string> {
-  return {};
 }
 
 /**
@@ -411,21 +406,16 @@ export async function openAuditSink(deps: Deps): Promise<OpenedAuditSink | null>
   }
 
   try {
-    const entry = join(resolved.dir, version.manifest.entry ?? "dist/index.js");
-    if (!existsSync(entry)) throw new Error(`入口不存在：${entry}`);
-    const mod = (await import(pathToFileURL(entry).href)) as {
-      default?: { create?: (ctx: unknown) => Promise<unknown> };
-      create?: (ctx: unknown) => Promise<unknown>;
-    };
-    const factory = mod.default ?? mod;
-    if (typeof factory.create !== "function") {
-      throw new Error(`${version.cubeId} 沒有匯出 create(ctx)`);
+    // 入口載入與設定解讀走共用的兩支（見 `cube-runtime.ts`）。
+    const runtime = await resolveCubeRuntime(deps, installation);
+    if (!runtime.module || typeof runtime.module.create !== "function") {
+      throw new Error(`${version.cubeId} 沒有匯出 create(ctx)${runtime.error ? `（${runtime.error}）` : ""}`);
     }
-    const cube = (await factory.create({
+    const cube = (await runtime.module.create({
       id: version.cubeId,
       version: version.version,
-      config: { ...(version.manifest.defaultConfig ?? {}), ...installation.config },
-      secrets: secretsFor(),
+      config: runtime.config,
+      secrets: runtime.secrets,
       // `requiresSlots` 的執行期 handle（目前只有 db → 平台 store）。
       slots: slotHandles(deps, version.manifest),
       log: (...args: unknown[]) => console.log(`[audit:${version.cubeId}]`, ...args),

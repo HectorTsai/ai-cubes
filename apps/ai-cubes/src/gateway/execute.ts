@@ -21,6 +21,7 @@ import { isPlatformReady } from "../services/bootstrap";
 import { listToolSpecs } from "../tools";
 import { findApiKey } from "../services/api-key-auth";
 import { evaluatePolicy } from "./policy";
+import { resolveCubeRuntime } from "../services/cube-runtime";
 import { executeOnUpline, uplineProvidedSlots } from "./upline-run";
 
 export interface ExecuteInput {
@@ -320,7 +321,7 @@ async function executeInWorkspace(
   const aiDetail = await resolveSlotDetail(deps.store, "ai");
   const aiInstallation = aiDetail.installation;
   if (!aiInstallation) throw Errors.platformNotReady("平台尚未綁定人工智慧插槽");
-  // 這顆 AI Cube 存過哪些「只寫不讀」的設定值，就把它們封好交給它 —— **平台不
+  // 這顆 AI Cube 存過哪些「寫得進去、讀不出來」的設定值，就把它們封好交給它 —— **平台不
   // 知道也不問那些名字**（`apiKey`、`dashscopeKey`⋯⋯都是 Cube 自己取的）。
   // 少一把會不會跑不動，是 Cube 在 `stream()` 裡自己判斷的事：它會丟一句看得懂
   // 的錯，平台照原樣轉給使用者，比平台猜「哪一把是必要的」準確。
@@ -328,6 +329,11 @@ async function executeInWorkspace(
   for (const secret of await listInstallationSecrets(deps.store, aiInstallation.id)) {
     sealedSecrets[secret.key] = secret.valueEnc;
   }
+
+  // 這顆 AI cube 的設定要在這裡就定案：`loadSetting()` 決定它看到的形狀，而且
+  // 必須和設定頁的「測試連線」走同一支 —— 不然就是「測得過、跑起來不對」。
+  // 解出來的明文只交給行程內的 `handleInternalRun`（不進信封、不進稽核）。
+  const aiRuntime = await resolveCubeRuntime(deps, aiInstallation);
 
   const runId = plan.runId;
   const model = String(plan.ai.config.model ?? "unknown");
@@ -396,6 +402,7 @@ async function executeInWorkspace(
       token,
       plan,
       sealed: { secrets: sealedSecrets },
+      settings: { config: aiRuntime.config, secrets: aiRuntime.secrets },
       input: input.request.input,
     });
   } catch (error) {

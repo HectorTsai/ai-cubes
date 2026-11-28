@@ -28,12 +28,22 @@ export interface InternalRunRequest {
   token: string;
   plan?: ExecutionPlan;
   /**
-   * 要交給那顆 Cube 的「只寫不讀」設定值（加密信封裡的密文）：**名字來自那顆
+   * 要交給那顆 Cube 的「寫得進去、讀不出來」設定值（加密信封裡的密文）：**名字來自那顆
    * Cube 自己的 `config.schema.json`**（`writeOnly` 欄位），平台只負責把值解開
    * 放進 `ctx.secrets`。以前這裡寫死 `OPENAI_API_KEY`，等於平台偷偷規定
    * 「AI 插槽的金鑰一定叫這個名字」。
    */
   sealed?: { secrets?: Record<string, string> };
+  /**
+   * 已經解讀好的設定（**行程內專用**，不會被序列化到任何地方）。
+   *
+   * 為什麼要有它：cube 的 `loadSetting()` 決定它看到的形狀（把 host/port 組成
+   * DSN、把 `UPLINE_TOKEN` 對上 `uplineToken`⋯⋯）。那件事只能做一次，而且要和
+   * 設定頁、測試連線用同一支（`services/cube-runtime.ts`），否則就又出現
+   * 「測得過、跑起來不對」。`sealed` 留著是給「真的走 HTTP 的呼叫端」用的
+   * 舊格式：沒有 `settings` 時照樣解密 `sealed.secrets`。
+   */
+  settings?: { config: Record<string, unknown>; secrets: Record<string, string> };
   input?: { messages: InternalMessage[] };
 }
 
@@ -166,14 +176,18 @@ export async function handleInternalRun(
     return jsonError(429, "internal.busy", "internal concurrency limit reached");
   }
 
-  const aiSecrets: Record<string, string> = {};
-  for (const [key, encrypted] of Object.entries(sealed?.secrets ?? {})) {
-    try {
-      aiSecrets[key] = decryptSecret(encrypted, config.masterKey);
-    } catch {
-      return jsonError(500, "internal.secret_error", `cannot decrypt AI secret: ${key}`);
+  const aiSecrets: Record<string, string> = { ...(req.settings?.secrets ?? {}) };
+  if (!req.settings) {
+    for (const [key, encrypted] of Object.entries(sealed?.secrets ?? {})) {
+      try {
+        aiSecrets[key] = decryptSecret(encrypted, config.masterKey);
+      } catch {
+        return jsonError(500, "internal.secret_error", `cannot decrypt AI secret: ${key}`);
+      }
     }
   }
+  // `ctx.config` 同理：呼叫端若已經過 `loadSetting()`，就用那一份（見 `settings`）。
+  const aiConfig = req.settings?.config ?? plan.ai.config;
 
   const agentDir = cubeDirFor(config.paths, plan.agent.id, plan.agent.version);
   const aiDir = cubeDirFor(config.paths, plan.ai.id, plan.ai.version);
@@ -356,7 +370,7 @@ export async function handleInternalRun(
           ai: {
             id: plan.ai.id,
             entry: aiEntry,
-            config: plan.ai.config,
+            config: aiConfig,
             secrets: aiSecrets,
           },
           // Assistant 的 system prompt 放在所有 system 訊息最前面（領域守門優先）。

@@ -90,7 +90,7 @@ const DOC: ConfigSchemaDoc = {
     field({ key: "port", label: "連接埠", kind: "integer", default: 3306 }),
     field({ key: "password", label: "密碼", kind: "password", writeOnly: true }),
   ],
-  // 只寫不讀的欄位（以前是 manifest 宣告的 secrets）現在就是一個 writeOnly 的普通欄位。
+  // 寫得進去、讀不出來的欄位（以前是 manifest 宣告的 secrets）現在就是一個 writeOnly 的普通欄位。
   // 金鑰這種東西沒有專屬欄位型別，平台也不會多知道一個字。
 };
 
@@ -438,7 +438,7 @@ describe("插槽綁定頁：缺必要插槽的版本", () => {
 /**
  * 「貼金鑰 → 按測試 → 按儲存」這條路上，畫面上那一格不能自己消失。
  *
- * 金鑰欄平常一律空的（已存的值不回顯），但**這一輪剛打的那個**要留在畫面上：
+ * 金鑰欄平常一律空的（已存的值不回填），但**這一輪剛打的那個**要留在畫面上：
  * 測試會把整頁重畫一次，不留就等於使用者接著按儲存時送出空白 —— 設定存進去了、
  * 金鑰沒存，插槽永遠停在待設定。
  *
@@ -446,7 +446,7 @@ describe("插槽綁定頁：缺必要插槽的版本", () => {
  * 走的就是同一條路（以前 AI 有一份平台自己寫死的表單，現在沒有了）。
  */
 describe("插槽設定頁：金鑰欄的回填與「存了但沒完成」的提醒", () => {
-  test("回填剛打的金鑰，已存的那個不回顯（只有提示）", () => {
+  test("回填剛打的金鑰，已存的那個不回填（只有提示）", () => {
     const typed = page({ doc: DOC, values: { host: "db.local", port: 3306, password: "p@ss" } });
     expect(typed).toContain('name="password"');
     expect(typed).toContain('value="p@ss"');

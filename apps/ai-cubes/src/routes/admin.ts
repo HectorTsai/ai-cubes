@@ -69,6 +69,12 @@ import {
   loadConfigSchema,
   parseConfigValues,
 } from "@aicubes/cube-loader";
+import {
+  composedSettingValues,
+  displayValuesOf,
+  resolveCubeRuntime,
+  runCubeSaveSetting,
+} from "../services/cube-runtime";
 import type { ConfigSchemaDoc } from "@aicubes/cube-loader";
 import type { InstallationView, InstalledSlot, SqlParam } from "@aicubes/kernel";
 import type { SessionUser } from "@aicubes/shared";
@@ -861,15 +867,13 @@ export function adminRoutes(deps: Deps) {
     //
     // 重畫表單（存檔失敗、按下測試）時 `extra.values` 優先：那是使用者剛打的內容，
     // 用舊設定畫回去，他接著再存一次就等於把剛剛的輸入丟掉。
-    const savedConfig = installation?.config;
-    const values =
-      extra.values ??
-      (installation
-        ? {
-            ...((installation.version.manifest.defaultConfig as Record<string, unknown> | undefined) ?? {}),
-            ...savedConfig,
-          }
-        : undefined);
+    // 「目前設定」＝這顆 cube 自己解讀過的結果（`loadSetting()`），不是資料庫原值。
+    // 起點是資料庫那兩包，但顯示什麼由 cube 決定 —— 和執行時拿到的形狀同一份。
+    // `writeOnly` 的值不會出現在 `values`（只回一個「已設定」的提示），那是
+    // `displayValuesOf()` 在擋的：金鑰不能印進 `<input value="...">`。
+    const runtime = installation ? await resolveCubeRuntime(deps, installation) : null;
+    const displayed = runtime ? displayValuesOf(runtime) : null;
+    const values = extra.values ?? displayed?.values;
 
     // 有安裝就嘗試載入 cube 自帶的設定 schema（失敗會回傳 error 訊息，不爆 500）。
     let doc = null;
@@ -938,7 +942,9 @@ export function adminRoutes(deps: Deps) {
       probe: extra.probe,
       doc,
       schemaError,
-      presentSecrets: installation ? await _listSecretNames(deps.store, installation.id) : [],
+      presentSecrets:
+        displayed?.presentSecrets ??
+        (installation ? await _listSecretNames(deps.store, installation.id) : []),
       // `x-immutable` 鎖住的欄位：畫成唯讀，並在表單上方列一張「已鎖定的設定」。
       locks: installation ? await listImmutableSettings(deps.store, installation.id) : undefined,
       configErrors: extra.configErrors,
@@ -1056,7 +1062,7 @@ export function adminRoutes(deps: Deps) {
     });
     const typedSecrets: Record<string, string> = { ...parsed.secrets };
     const secrets: Record<string, string> = { ...typedSecrets };
-    // 只寫不讀的欄位（`writeOnly`）留空＝不變更，所以要把它**已存的值**補進來，
+    // 寫得進去、讀不出來的欄位（`writeOnly`）留空＝不變更，所以要把它**已存的值**補進來，
     // 否則「測試連線」會在沒有金鑰的狀態下連出去。哪些欄位是 writeOnly 由 Cube
     // 的 schema 說了算，平台照著列。
     for (const field of doc.fields) {
@@ -1065,7 +1071,7 @@ export function adminRoutes(deps: Deps) {
       if (stored) secrets[field.key] = decryptSecret(stored.valueEnc, deps.config.masterKey);
     }
     // `secrets` 是「這次要交給 cube 的」（含已存的）；`typedSecrets` 只有使用者剛
-    // 打的那幾個 —— 重畫表單時只能回填後者，已存的金鑰永遠不回顯。
+    // 打的那幾個 —— 重畫表單時只能回填後者，已存的金鑰永遠不回填。
     return { ...parsed, secrets, typedSecrets };
   }
 
@@ -1110,7 +1116,7 @@ export function adminRoutes(deps: Deps) {
     const body = await c.req.parseBody();
     const parsed = await candidateSettings(installation, doc, body);
 
-    // 重畫表單時把剛貼的金鑰一起放回去：已存的不回顯，但要讓「測試通過 → 存檔」
+    // 重畫表單時把剛貼的金鑰一起放回去：已存的不回填，但要讓「測試通過 → 存檔」
     // 這一串不用重打。`no-store` 是因為回應裡可能帶著使用者剛打的密碼。
     const rerender = async (input: Parameters<typeof slotPageHtml>[2]): Promise<Response> =>
       c.html(await slotPageHtml(user, slot, input), 200, { "cache-control": "no-store" });
@@ -1554,6 +1560,8 @@ export function adminRoutes(deps: Deps) {
     const secretsToWrite: Record<string, string> = {};
     let configErrors: string[] = [];
     let formValues: Record<string, unknown> = installation.config;
+    /** 這一輪的解析結果（存檔被 cube 拒絕時要拿它把表單畫回去）。 */
+    let lastParse: { values: Record<string, unknown>; secrets: Record<string, string> } | null = null;
     /**
      * 這顆 Cube 的設定 schema。
      *
@@ -1564,7 +1572,7 @@ export function adminRoutes(deps: Deps) {
 
     // 所有插槽走同一條路：欄位由那顆 Cube 的 `config.schema.json` 決定，
     // 平台**沒有**任何一個寫死的設定表單（`ai` 以前是例外，所以換一顆吃 Azure
-    // 或本地 vLLM 的 Cube 就得改平台）。只寫不讀的欄位由 schema 的
+    // 或本地 vLLM 的 Cube 就得改平台）。寫得進去、讀不出來的欄位由 schema 的
     // `writeOnly` 標記，值寫進加密的 secrets 表。
     const schemaResult = loadConfigSchema(deps.config.paths, installation.version);
     if (!schemaResult.ok) {
@@ -1580,6 +1588,8 @@ export function adminRoutes(deps: Deps) {
         existing: installation.config,
         presentSecrets: await _listSecretNames(deps.store, installation.id),
       });
+      // 存檔被 cube 拒絕時要能把「使用者剛打的字」畫回去（含剛貼的金鑰）。
+      lastParse = parseResult;
       configErrors = parseResult.errors;
       formValues = formValuesWithSecrets(parseResult.values, parseResult.secrets);
       config = parseResult.config;
@@ -1635,6 +1645,36 @@ export function adminRoutes(deps: Deps) {
         }),
         409,
       );
+    }
+
+    // 到這裡表單值已經驗證完、鎖也檢查過了，才輪到 cube 決定「這份設定怎麼存」。
+    // `saveSetting()` 收的是**整份表單狀態**（沒提交的欄位沿用原值），回的是要
+    // 落庫的兩包；沒實作就維持平台按 schema 切的那一份（既有 cube 不用改）。
+    const saveRuntime = await resolveCubeRuntime(deps, installation);
+    const saveOutcome = await runCubeSaveSetting(
+      installation,
+      saveRuntime.module,
+      composedSettingValues(saveRuntime.flat, configDoc, { config, secrets: secretsToWrite }),
+      saveRuntime.secretKeys,
+    );
+    if (!saveOutcome.ok) {
+      if (lastParse) formValues = formValuesWithSecrets(lastParse.values, lastParse.secrets);
+      return c.html(
+        await slotPageHtml(user, slot, {
+          tab: "config",
+          values: formValues,
+          configErrors: saveOutcome.errors,
+          canTest: await canTest(slot),
+        }),
+        400,
+      );
+    }
+    if (saveOutcome.data) config = saveOutcome.data;
+    // `undefined` ＝ cube 沒有要覆寫（它沒實作 `saveSetting`，或只回了 data）：
+    // 那就沿用平台按 schema 切出來的 `secretsToWrite`，不是「清空」。
+    if (saveOutcome.secrets) {
+      for (const key of Object.keys(secretsToWrite)) delete secretsToWrite[key];
+      for (const [key, value] of Object.entries(saveOutcome.secrets)) secretsToWrite[key] = value;
     }
 
     await deps.store.run(

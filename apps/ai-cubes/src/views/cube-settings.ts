@@ -45,6 +45,30 @@ function currentValue(values: Record<string, unknown>, field: ConfigField): unkn
 }
 
 /**
+ * 這個 `writeOnly` 欄位是不是已經存過值了。
+ *
+ * 跟型別無關，所以不能寫在各個型別分支裡（以前就是這樣漏掉 `select`／`boolean`／
+ * `x-widget` 的提示）。判斷只看 `presentSecrets`，**不看 `values`**：`writeOnly`
+ * 的值永遠不會從資料庫回填，`values` 裡有的只會是「這一輪剛打的」——那是使用者
+ * 眼前看得到的值，不該被講成「已設定」。
+ */
+function isStored(field: ConfigField, presentSecrets?: ReadonlySet<string>): boolean {
+  return field.writeOnly && presentSecrets?.has(field.key) === true;
+}
+
+/**
+ * 必填要不要標在 HTML 上。
+ *
+ * `writeOnly` ＋ 已經存過的欄位留空＝不變更（伺服器端就是這樣判定的），所以不能
+ * 標 `required` —— 瀏覽器會擋下這次送出，跟旁邊「留空不變更」的提示互相矛盾。
+ * 必填仍由 `parseConfigValues()` 檢查（沒存過時照樣報錯），這裡只是不要讓瀏覽器
+ * 搶先一步說「請填寫這個欄位」。
+ */
+function requiredAttr(field: ConfigField, stored: boolean): string {
+  return field.required && !(field.writeOnly && stored) ? "required" : "";
+}
+
+/**
  * 把參數塞進 `x-data="..."`。
  *
  * JSON 本身就是合法的 JS 運算式，所以不用自己拼字串；只要處理 HTML 跳脫
@@ -62,13 +86,24 @@ function alpineArgs(value: unknown): string {
  * 能填能存。載入之後，兩個控制項共用同一個 `name`，靠 `disabled` 互斥 ——
  * 被 disable 的表單欄位不會送出，所以永遠只會有一個值進 `FormData`。
  */
-function renderDynamicField(input: { field: ConfigField; value: unknown; endpoint: string }): string {
-  const { field, value, endpoint } = input;
+function renderDynamicField(input: {
+  field: ConfigField;
+  value: unknown;
+  endpoint: string;
+  /** 已經存過值的 `writeOnly` 欄位（值本身不在 `values` 裡）。 */
+  stored?: boolean;
+}): string {
+  const { field, value, endpoint, stored = false } = input;
   const id = `cfg-${field.key}`;
   const shown = String(value ?? "");
-  const placeholder =
-    field.default !== undefined && field.default !== null ? String(field.default) : "尚未設定";
-  const required = field.required ? "required" : "";
+  const placeholder = field.writeOnly
+    ? stored
+      ? "已設定（留空不變更）"
+      : "尚未設定"
+    : field.default !== undefined && field.default !== null
+      ? String(field.default)
+      : "尚未設定";
+  const required = requiredAttr(field, stored);
   const describedBy = field.description ? `aria-describedby="${id}-hint"` : "";
   const args = alpineArgs({
     key: field.key,
@@ -121,19 +156,23 @@ function renderField(
       <p class="text-xs text-warning" id="${id}-locked">🔒 ${esc(when)} 鎖定為「${esc(shown)}」。這個值一改，用舊值產生的資料就對不上了 —— 要換請先按上面的「解除鎖定」。</p>
     </div>`;
   }
+  // 「這一格有沒有值」要在進入型別分支**之前**算好：`select`／`boolean`／
+  // `x-widget` 各有各的畫法，但「上次設過了嗎」是同一件事。
+  const stored = isStored(field, presentSecrets);
+
   // 指名了平台元件（`x-widget`）的欄位交給那一支畫：它的值是物件／陣列，
   // 這裡的純量邏輯套不上去。
   if (field.kind === "widget") {
-    return renderWidgetField(field, currentValue(values, field));
+    return renderWidgetField(field, currentValue(values, field), { stored });
   }
 
   if (field.optionsFrom) {
-    return renderDynamicField({ field, value: currentValue(values, field), endpoint: optionsEndpoint });
+    return renderDynamicField({ field, value: currentValue(values, field), endpoint: optionsEndpoint, stored });
   }
 
   const id = `cfg-${field.key}`;
   const value = currentValue(values, field);
-  const required = field.required ? "required" : "";
+  const required = requiredAttr(field, stored);
   const describedBy = field.description ? `aria-describedby="${id}-hint"` : "";
 
   // 只有一個選項的選項欄位：畫成下拉框會讓人以為「這裡可以選」。
@@ -153,17 +192,30 @@ function renderField(
     const checked = value === true || value === "true" ? "checked" : "";
     // 不要為了「沒勾也送 0」再加一個同名 hidden：表單會送出兩個值，伺服器收到
     // 陣列、把欄位當成沒填，勾了也存不起來。「沒勾 = 名字不在表單裡」就是 false。
+    //
+    // 勾選框沒有「留空」這種狀態：值不回填時它一定是「未勾」，而存檔時**沒勾就是
+    // 明確的 false**（伺服器端也不會因為 `writeOnly` 就當成不變更）。所以這一格
+    // 不能跟著其他欄位寫「留空不變更」——那會讓管理員以為不勾就維持原值。
+    const storedNote =
+      field.writeOnly && stored
+        ? `<p class="pl-6 text-xs text-warning" id="${id}-stored">已設定過（值不回填，所以勾選框一律從未勾開始）。存檔時以你現在勾的狀態為準，不勾＝關閉。</p>`
+        : "";
     return `<div class="flex flex-col gap-1.5">
       <label class="flex cursor-pointer items-center gap-2 text-sm" for="${id}">
         <input class="${CHECKBOX}" id="${id}" type="checkbox" name="${esc(field.key)}" value="1" ${checked} />
         <span class="font-medium">${esc(field.label)}${field.required ? `<span class="ml-0.5 text-error" aria-hidden="true">*</span>` : ""}</span>
       </label>
       ${field.description ? `<p class="pl-6 text-xs text-base-content/50" id="${id}-hint">${esc(field.description)}</p>` : ""}
+      ${storedNote}
     </div>`;
   }
 
   if (field.kind === "select") {
-    const options = [`<option value="">— 未設定 —</option>`]
+    // 沒有「目前值」可以標 `selected`（`writeOnly` 的值不回填），所以「這一格是空
+    // 的」不代表沒設定過 —— 空選項的標籤要說清楚，不然管理員會以為沒設過，選了
+    // 別的選項還以為只是補上。
+    const emptyLabel = field.writeOnly && stored ? "— 已設定（留空不變更）—" : "— 未設定 —";
+    const options = [`<option value="">${esc(emptyLabel)}</option>`]
       .concat(
         field.options.map(
           (option) =>
@@ -173,7 +225,10 @@ function renderField(
       .join("");
     control = `<select class="select select-bordered" id="${id}" name="${esc(field.key)}" ${required} ${describedBy}>${options}</select>`;
   } else if (field.kind === "textarea") {
-    control = `<textarea class="textarea textarea-bordered h-auto py-2" id="${id}" name="${esc(field.key)}" rows="4" ${required} ${describedBy}>${esc(String(value ?? ""))}</textarea>`;
+    // `<textarea>` 的內容就是值，本來沒有「預設文字」可言；但已存過的 `writeOnly`
+    // 欄位是空的，沒有這行 placeholder 就完全看不出存過了（其他型別都有得講）。
+    const placeholder = field.writeOnly && stored ? `placeholder="已設定（留空不變更）"` : "";
+    control = `<textarea class="textarea textarea-bordered h-auto py-2" id="${id}" name="${esc(field.key)}" rows="4" ${placeholder} ${required} ${describedBy}>${esc(String(value ?? ""))}</textarea>`;
   } else {
     const type =
       field.kind === "password" ? "password" : field.kind === "url" ? "url" : field.kind === "number" || field.kind === "integer" ? "number" : "text";
@@ -183,10 +238,6 @@ function renderField(
     // 只有「這一輪剛打的」會出現在 `values`：已存的金鑰值永遠不從 DB 回填到
     // 表單（只回一個「已設定」的提示），所以這裡照樣顯示就好，不會洩漏。
     const shown = String(value ?? "");
-    // 只寫不讀的欄位：值不在 `values`（它存在加密的 secrets 表），所以「有沒有
-    // 設定過」只能問 `presentSecrets` —— 否則填過 API Key 之後畫面永遠寫「尚未設定」。
-    const stored =
-      presentSecrets?.has(field.key) || (value !== undefined && value !== null && value !== "");
     const placeholder = field.writeOnly
       ? stored
         ? "已設定（留空不變更）"
@@ -212,7 +263,7 @@ function renderField(
  * `values` 是「現在要顯示的值」：正常情況是安裝的 config，驗證失敗時是使用者
  * 剛剛輸入的內容 —— 讓他把錯的那一格改掉，而不是重打其他三格。
  *
- * 金鑰欄例外：已存的值永遠不回顯，只有 `secret_<key>`（這一輪剛貼上的）會回填。
+ * 金鑰欄例外：已存的值永遠不回填，只有 `secret_<key>`（這一輪剛貼上的）會回填。
  */
 export function configFormFields(input: {
   doc: ConfigSchemaDoc;

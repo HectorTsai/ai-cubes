@@ -44,14 +44,9 @@
  * 回 `null`。工作註記「插槽未綁定，略過」，不是失敗：選配插槽本來就可能沒綁，
  * 而排程不該因為一個沒裝的東西整天報錯。
  */
-import { pathToFileURL } from "node:url";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import {
-  decryptSecret,
   getInstallation,
   getBinding,
-  listInstallationSecrets,
   getSlot,
   verifySlotCapability,
 } from "@aicubes/kernel";
@@ -59,6 +54,7 @@ import type { CubeManifest } from "@aicubes/shared";
 import type { InstallationView } from "@aicubes/kernel";
 import type { Deps } from "../config";
 import { resolveCubeDir } from "./cube-files";
+import { resolveCubeRuntime } from "./cube-runtime";
 
 /** cube 的執行期物件。只有排程相關的欄位有型別，其餘照原樣保存。 */
 export interface SlotCubeInstance {
@@ -119,30 +115,18 @@ export async function loadSlotCube(deps: Deps, slot: string): Promise<SlotCubeHa
     return null;
   }
 
-  const entry = join(resolved.dir, version.manifest.entry ?? "dist/index.js");
-  if (!existsSync(entry)) {
-    console.warn(`[slot:${slot}] 入口不存在：${entry}`);
-    return null;
-  }
-
   try {
-    const mod = (await import(pathToFileURL(entry).href)) as {
-      default?: { create?: (ctx: unknown) => Promise<unknown> };
-      create?: (ctx: unknown) => Promise<unknown>;
-    };
-    const factory = mod.default ?? mod;
-    if (typeof factory.create !== "function") {
-      throw new Error(`${version.cubeId} 沒有匯出 create(ctx)`);
+    // 入口載入與設定解讀都走共用那兩支：以前這裡自己驗路徑、自己合併
+    // defaultConfig、自己解密金鑰，跟其他五個地方各寫一套。
+    const runtime = await resolveCubeRuntime(deps, installation);
+    if (!runtime.module || typeof runtime.module.create !== "function") {
+      throw new Error(`${version.cubeId} 沒有匯出 create(ctx)${runtime.error ? `（${runtime.error}）` : ""}`);
     }
-    const instance = (await factory.create({
+    const instance = (await runtime.module.create({
       id: version.cubeId,
       version: version.version,
-      // 預設值與安裝時存的值合併：沒存過的欄位用新版 manifest 的預設值。
-      config: { ...(version.manifest.defaultConfig ?? {}), ...installation.config },
-      // 金鑰照 manifest 宣告的 `secrets` 解出來（上線憑據、API token 都在這裡）。
-      // 以前這裡固定給 `{}`：那時只有排程在用這支，而排程 cube 沒有金鑰；
-      // 上線插槽要靠它拿上線憑據，留空的「安全預設」只會變成「永遠 401」。
-      secrets: await secretsFor(deps, installation.id, version.manifest),
+      config: runtime.config,
+      secrets: runtime.secrets,
       // 實際的資料目錄（cube 的相對路徑設定要接在 `root` 後面，不是 `process.cwd()`）。
       paths: {
         root: deps.config.paths.root,
@@ -180,32 +164,4 @@ export function supportsScheduledActions(handle: SlotCubeHandle): boolean {
   return typeof handle.instance.run === "function";
 }
 
-/**
- * 把安裝上存的**金鑰**解出來，交給 Cube 的 `ctx.secrets`。
- *
- * 只給 manifest 宣告過的那幾把（`secrets[].key`）：cube 說它要什麼，平台才給什麼，
- * 不會因為「反正都在一起」就把整份金鑰倒過去。
- *
- * 解不開的單一把跳過並記一行：一把壞掉不該讓整個插槽載不起來（上線連不上比整頁
- * 500 好），而 cube 自己會因為缺少必要金鑰而回一個看得懂的錯。
- */
-async function secretsFor(
-  deps: Deps,
-  installationId: string,
-  manifest: CubeManifest,
-): Promise<Record<string, string>> {
-  // **不查 manifest**：要哪幾把金鑰是 Cube 自己的事（`config.schema.json` 的
-  // `writeOnly` 欄位），平台這裡只負責「這個安裝存過的全部值，解開交給它」。
-  const out: Record<string, string> = {};
-  for (const stored of await listInstallationSecrets(deps.store, installationId)) {
-    try {
-      out[stored.key] = decryptSecret(stored.valueEnc, deps.config.masterKey);
-    } catch (error) {
-      console.warn(
-        `[slot-cube] ${manifest.id} 的金鑰 ${stored.key} 解不開（主金鑰換過？）：${(error as Error).message}`,
-      );
-    }
-  }
-  return out;
-}
 

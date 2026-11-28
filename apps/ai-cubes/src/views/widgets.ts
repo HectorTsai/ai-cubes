@@ -94,7 +94,20 @@ export function widgetProblem(field: ConfigField): string | null {
  * 元件不存在時畫成警告卡片、**不畫 input**：表單裡沒有這個名字，存檔時
  * `parseConfigValues()` 就會保留既有值（見那邊的註解）。
  */
-export function renderWidgetField(field: ConfigField, value: unknown): string {
+export function renderWidgetField(
+  field: ConfigField,
+  value: unknown,
+  options?: {
+    /**
+     * 這個欄位已經存過值。
+     *
+     * 只對 `writeOnly` 有意義：它的值不回填（`value` 是空的），編輯器看起來像
+     * 從沒設定過。物件／陣列沒有「已設定」這種排版可以塞進編輯器，所以另加一行
+     * 說明 —— 不然管理員會以為整組設定不見了。
+     */
+    stored?: boolean;
+  },
+): string {
   const id = `cfg-${field.key}`;
   const problem = widgetProblem(field);
 
@@ -106,10 +119,18 @@ export function renderWidgetField(field: ConfigField, value: unknown): string {
     </div>`;
   }
 
+  const storedNote =
+    field.writeOnly && options?.stored
+      ? `<p class="text-xs text-warning" id="${id}-stored">已設定過：值不會回填到這個編輯器，留空＝不變更。</p>`
+      : "";
+
   const render = WIDGET_RENDERERS[field.widget as string];
+  // 已存過的 `writeOnly` 欄位留空＝不變更，不能標 `required`（瀏覽器會擋下送出）。
+  const shown = field.writeOnly && options?.stored ? { ...field, required: false } : field;
   return `<div class="flex flex-col gap-1.5 sm:col-span-2">
     <label class="text-sm font-medium" for="${esc(id)}">${esc(field.label)}${field.required ? `<span class="ml-0.5 text-error" aria-hidden="true">*</span>` : ""}</label>
-    ${render({ field, value, id })}
+    ${render({ field: shown, value, id })}
     ${field.description ? `<p class="text-xs text-base-content/50" id="${hintId(id)}">${esc(field.description)}</p>` : ""}
+    ${storedNote}
   </div>`;
 }

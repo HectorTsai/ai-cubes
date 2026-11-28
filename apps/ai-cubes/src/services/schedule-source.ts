@@ -18,9 +18,6 @@
  * 工作就不做事。這不是「降級」：核心插槽沒綁定時 `isPlatformReady()` 已經是
  * false，整個平台本來就開不起來。
  */
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import {
   activeScheduleSource,
   configureScheduleSource,
@@ -34,6 +31,7 @@ import type { PlatformStore, ScheduleJob, ScheduleSource } from "@aicubes/kernel
 import type { CubeManifest, CubeVersionRecord } from "@aicubes/shared";
 import type { Deps } from "../config";
 import { resolveCubeDir, shippedCubeVersion } from "./cube-files";
+import { resolveCubeRuntime } from "./cube-runtime";
 
 export const SCHEDULE_SLOT = "schedule";
 export const DEFAULT_SCHEDULE_CUBE = "official.schedule.basic";
@@ -154,22 +152,16 @@ export async function openScheduleSource(deps: Deps): Promise<ScheduleSource | n
   }
 
   try {
-    const entry = join(resolved.dir, version.manifest.entry ?? "dist/index.js");
-    if (!existsSync(entry)) throw new Error(`入口不存在：${entry}`);
-    const mod = (await import(pathToFileURL(entry).href)) as {
-      default?: { create?: (ctx: unknown) => Promise<unknown> };
-      create?: (ctx: unknown) => Promise<unknown>;
-    };
-    const factory = mod.default ?? mod;
-    if (typeof factory.create !== "function") {
-      throw new Error(`${version.cubeId} 沒有匯出 create(ctx)`);
+    // 入口載入與設定解讀走共用的兩支（見 `cube-runtime.ts`）。
+    const runtime = await resolveCubeRuntime(deps, installation);
+    if (!runtime.module || typeof runtime.module.create !== "function") {
+      throw new Error(`${version.cubeId} 沒有匯出 create(ctx)${runtime.error ? `（${runtime.error}）` : ""}`);
     }
-    const cube = (await factory.create({
+    const cube = (await runtime.module.create({
       id: version.cubeId,
       version: version.version,
-      // 預設值與安裝時存的值合併：沒存過的欄位用新版 manifest 的預設值。
-      config: { ...(version.manifest.defaultConfig ?? {}), ...installation.config },
-      secrets: {},
+      config: runtime.config,
+      secrets: runtime.secrets,
       slots: {},
       log: (...args: unknown[]) => console.log(`[schedule:${version.cubeId}]`, ...args),
     })) as ScheduleCubeInstance;

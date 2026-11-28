@@ -5,6 +5,7 @@
   "type": "module",
   "main": "src/index.ts",
   "dependencies": {
+    "@aicubes/cube-sdk": "workspace:*",
     "@aicubes/kernel": "workspace:*",
     "@aicubes/shared": "workspace:*",
     "fflate": "^0.8.2"

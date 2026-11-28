@@ -15,12 +15,11 @@
  * @module
  */
 
-import { existsSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
-import { cubeDirFor } from "@aicubes/cube-loader";
+import { loadCubeModule } from "@aicubes/cube-loader";
+import type { CubeModule } from "@aicubes/cube-sdk";
 import type { InstallationView } from "@aicubes/kernel";
 import type { Deps } from "../config";
+import { decodeCubeSettings } from "./cube-runtime";
 
 /** `probe()` 回傳的一列「測到什麼」。 */
 export interface ProbeDetail {
@@ -69,11 +68,8 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 /** 就算 manifest 宣告更久，設定頁的按鈕也不等超過這個。 */
 const MAX_TIMEOUT_MS = 60_000;
 
-/** cube 入口的形狀（只取這裡用得到的部分）。 */
-interface SettingsCube {
-  probe?: (ctx: Record<string, unknown>) => unknown;
-  options?: (ctx: Record<string, unknown>, source: string) => unknown;
-}
+/** cube 入口的形狀由 SDK 定義（`CubeModule`），這裡只留別名方便閱讀。 */
+type SettingsCube = CubeModule;
 
 function messageOf(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
@@ -109,15 +105,9 @@ async function withTimeout<T>(work: Promise<T>, ms: number, label: string): Prom
  * 這裡用「resolve 後必須在 cube 目錄底下」的寫法，而不是比對字串前綴。
  */
 async function loadSettingsCube(deps: Deps, installation: InstallationView): Promise<SettingsCube> {
-  const version = installation.version;
-  const entry = version.manifest.entry;
-  if (!entry) throw new Error("這顆 Cube 沒有宣告入口檔案（manifest.entry），無法測試");
-  const dir = cubeDirFor(deps.config.paths, version.cubeId, version.version);
-  const file = resolve(join(dir, entry));
-  if (!file.startsWith(resolve(dir) + sep)) throw new Error("Cube 入口路徑不合法（跑到版本目錄外面）");
-  if (!existsSync(file)) throw new Error(`找不到 Cube 的入口檔案（${entry}）：這個版本可能沒匯入完整`);
-  const mod = (await import(pathToFileURL(file).href)) as { default?: unknown };
-  return (mod.default ?? mod) as SettingsCube;
+  // 驗路徑／找檔案／取 default 都在 `loadCubeModule()` 裡：這一個動作以前在七個
+  // 地方各寫一次，每份的路徑檢查還不太一樣。
+  return loadCubeModule(deps.config.paths, installation.version);
 }
 
 /**
@@ -193,10 +183,16 @@ export async function runCubeProbe(
     if (typeof cube.probe !== "function") {
       return { ok: false, message: "這顆 Cube 沒有提供設定測試（probe），不能從這裡測", details: [], followUp: null };
     }
+    // 交給 cube 的值要先過一次 `loadSetting()`：使用者「按測試」時看到的設定，
+    // 必須和存檔後執行時拿到的是同一種形狀，否則測得過不代表跑得動。
+    const decoded = await decodeCubeSettings(deps, installation, cube, {
+      data: input.config,
+      secrets: input.secrets,
+    });
     const ctx = {
       id: installation.version.cubeId,
-      config: input.config,
-      secrets: input.secrets,
+      config: decoded.config,
+      secrets: decoded.secrets,
       confirm: input.confirm ?? null,
       log: (...args: unknown[]) => console.log("[cube-settings]", ...args),
     };
@@ -234,10 +230,14 @@ export async function runCubeOptions(
     if (typeof cube.options !== "function") {
       return { ok: false, message: "這顆 Cube 沒有提供動態選項（options），請直接手動輸入" };
     }
+    const decoded = await decodeCubeSettings(deps, installation, cube, {
+      data: input.config,
+      secrets: input.secrets,
+    });
     const ctx = {
       id: installation.version.cubeId,
-      config: input.config,
-      secrets: input.secrets,
+      config: decoded.config,
+      secrets: decoded.secrets,
       log: (...args: unknown[]) => console.log("[cube-settings]", ...args),
     };
     const raw = await withTimeout(

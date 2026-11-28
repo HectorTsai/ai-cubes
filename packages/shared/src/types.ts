@@ -195,9 +195,9 @@ export interface CubeManifest {
    * `DASHSCOPE_KEY` 的 Cube 就得改平台。
    *
    * 現在只留一個宣告設定的地方：Cube 自己的 `config.schema.json`。欄位寫
-   * `"format": "password"` ＋ `"writeOnly": true` 就是「只寫不讀」——存放時
-   * 加密、表單不回顯、執行時注入 `ctx.secrets[欄位名]`。平台從頭到尾不知道
-   * 那個欄位是什麼，也不需要知道。
+   * `"format": "password"` ＋ `"writeOnly": true` 就是「寫得進去、讀不出來」
+   * ——存放時加密、表單不回填、執行時注入 `ctx.secrets[欄位名]`。平台從頭到尾
+   * 不知道那個欄位是什麼，也不需要知道。
    */
   limits: { timeoutMs: number; maxConcurrency: number; memoryMb: number };
   owner?: string;

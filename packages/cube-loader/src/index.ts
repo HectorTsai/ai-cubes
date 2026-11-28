@@ -293,6 +293,9 @@ import type {
 } from "./config-schema";
 import type { WidgetRef, ServerWidget } from "./widgets";
 
+// 載入 cube 模組的唯一入口（驗路徑 → import → 取 default）。見 `module.ts`。
+export { loadCubeModule, cubeEntryPath, DEFAULT_CUBE_ENTRY } from "./module";
+
 export {
   parseConfigSchema,
   loadConfigSchema,

@@ -1,9 +1,6 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { cubeDirFor } from "@aicubes/cube-loader";
 import type { Deps } from "../config";
 import { resolveSlot } from "@aicubes/kernel";
+import { resolveCubeRuntime } from "../services/cube-runtime";
 
 interface PolicyResult {
   decision: "allow" | "rewrite" | "deny";
@@ -38,22 +35,23 @@ async function loadPolicy(deps: Deps) {
   const cached = cache.get(key);
   if (cached) return cached;
 
-  const entry = installation.version.manifest.entry;
-  if (!entry) return null;
-  const dir = cubeDirFor(deps.config.paths, installation.version.cubeId, installation.version.version);
-  const entryPath = join(dir, entry);
-  if (!existsSync(entryPath)) return null;
+  // 設定一律由 `resolveCubeRuntime()` 解讀（cube 的 `loadSetting()`），不在這裡
+  // 自己合併 defaultConfig／解密金鑰 —— 那些規則只有一份。
+  const runtime = await resolveCubeRuntime(deps, installation);
+  if (!runtime.module || typeof runtime.module.create !== "function") return null;
 
-  const mod = await import(pathToFileURL(entryPath).href);
-  const factory = mod.default ?? mod;
-  const cube = await factory.create({
+  const cube = (await runtime.module.create({
     id: installation.version.cubeId,
-    config: { ...(installation.version.manifest.defaultConfig ?? {}), ...installation.config },
+    version: installation.version.version,
+    config: runtime.config,
+    secrets: runtime.secrets,
     log: (...args: unknown[]) => console.log("[policy]", ...args),
-  });
-  if (typeof cube.evaluate !== "function") return null;
-  cache.set(key, cube);
-  return cube;
+  })) as { evaluate?(input: unknown): PolicyResult };
+  const evaluate = cube.evaluate;
+  if (typeof evaluate !== "function") return null;
+  const ready = { evaluate: evaluate.bind(cube) };
+  cache.set(key, ready);
+  return ready;
 }
 
 export async function evaluatePolicy(

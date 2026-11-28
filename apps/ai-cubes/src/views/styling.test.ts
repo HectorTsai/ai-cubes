@@ -108,7 +108,7 @@ const DOC: ConfigSchemaDoc = {
     field({ key: "extra", label: "額外設定", kind: "widget", widget: "json-editor@1" }),
     field({ key: "broken", label: "壞掉的元件", kind: "widget", widget: "nope@1" }),
     field({ key: "pinned", label: "鎖定的值", immutable: true }),
-    // 只寫不讀的欄位就是一般的 password 欄位：值存進加密的 secrets 表，不回顯。
+    // 寫得進去、讀不出來的欄位就是一般的 password 欄位：值存進加密的 secrets 表，不回填。
     field({ key: "password", label: "密碼", kind: "password", writeOnly: true, required: true }),
     field({ key: "extraToken", label: "額外金鑰", kind: "password", writeOnly: true }),
   ],
