@@ -46,6 +46,9 @@ const THEME_CSS = `
      略亮的藍灰，才不會把「透明」變成「更暗」。 */
   --c-shell-bg:rgb(255 255 255 / .78);
   --c-shell-shadow:-12px 0 34px -22px rgb(15 23 42 / .45);
+  /* setup 精靈「現在這一步」的底色。**實色、不是半透明**：步驟列的箭頭切角要
+     跟格子同一個顏色，半透明疊兩層會加倍（理由見 SETUP_CSS）。 */
+  --c-setup-current:#eaf1fe;
 }
 .dark{
   color-scheme:dark;
@@ -79,6 +82,7 @@ const THEME_CSS = `
   --c-table-hover:rgba(255,255,255,.03);
   --c-shell-bg:rgb(26 34 47 / .82);
   --c-shell-shadow:-12px 0 34px -22px rgb(0 0 0 / .8);
+  --c-setup-current:#1b2b45;
 }
 `;
 
@@ -180,24 +184,6 @@ const ROBOT_CSS = `
  * 版本頁腳一律是面板的最後一個子元素（`margin-top:auto` 只有在直接掛在面板底下才貼得到
  * 底），刪除鈕插在它前面。兩者共用一條分隔線，否則兩條 1px 細線只隔幾 px 會像畫壞。
  */
-/**
- * setup 精靈的進度條（`views/setup.ts` 的 `.steps`／`.step`）。
- *
- * 這幾個 class 不是 DaisyUI 的（這個專案沒有掛 daisyui，只掛 `presetWind4`），
- * 是我們自己寫的：一條橫線＋圓點，走過的是實心、還沒到的是空心。
- */
-const SETUP_CSS = `
-.steps{display:flex;width:100%;list-style:none;margin:0;padding:0;counter-reset:step}
-.step{position:relative;flex:1 1 0%;display:flex;align-items:center;gap:.375rem;font-size:.75rem;
-  color:color-mix(in srgb,currentColor 60%,transparent)}
-.step::before{content:"";width:.625rem;height:.625rem;border-radius:9999px;flex:none;
-  border:2px solid color-mix(in srgb,currentColor 45%,transparent);background:transparent}
-.step:not(:last-child)::after{content:"";position:absolute;left:calc(.625rem + .25rem);right:0;top:50%;
-  height:2px;background:color-mix(in srgb,currentColor 20%,transparent);z-index:-1}
-.step-primary{color:var(--c-primary)}
-.step-primary::before{border-color:var(--c-primary);background:var(--c-primary)}
-`;
-
 const RACK_CSS = `
 .rack-chip{--rack:var(--c-neutral);--rack-strong:var(--c-neutral-strong);position:relative;display:flex;width:132px;min-height:176px;padding:1.5px;background:var(--rack);clip-path:polygon(0 0,calc(100% - 17px) 0,100% 17px,100% 100%,17px 100%,0 calc(100% - 17px));transition:background .18s ease,transform .18s ease}
 .rack-chip[data-state="ok"]{--rack:var(--c-success);--rack-strong:var(--c-success-strong)}
@@ -225,6 +211,72 @@ const RACK_CSS = `
 .rack-chip-pin{position:absolute;left:8px;top:8px;width:16px;height:16px}
 .rack-chip-pin circle{fill:var(--c-info);stroke:var(--c-base-100);stroke-width:2.2}
 .rack-chip-pin path{fill:none;stroke:var(--c-base-100);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+`;
+
+/**
+ * setup 精靈的步驟列（`views/setup.ts` 的 `.setup-steps`／`.setup-step`）。
+ *
+ * 版型取自 HyperUI 的 Steps「Grouped with title and description, with highlighted
+ * current step」（MIT，`hyperui.dev/components/application/steps`）：每格一個圖示
+ * ＋標題＋一行說明，當前那格上底色並往右伸一個箭頭切角。這裡只重畫**顏色與尺寸**，
+ * 幾何照原版：
+ *
+ * 1. **5 步而不是 3 步**（0 初始化 → 4 完成），一欄只剩約 120px（卡片內容寬 640 ÷ 5），
+ *    所以圖示縮到 18px、說明 11px、左右留白 12px。`minmax(0,1fr)` 是必要的：純 `1fr` 的最小值
+ *    跟著內容走，中文標題一長就把欄撐開、整列溢出卡片。
+ * 2. **深色模式不寫 `dark:`**：本站主題是 `.dark` 祖先 ＋ CSS 變數（§4.7），
+ *    兩套混用會出現「淺色對、深色某幾格還是淺色」。這裡只用 `--c-*` token。
+ * 3. **當前格底色是實色 token**（`--c-setup-current`），不是半透明混合：右邊那個
+ *    箭頭要跟格子**同一個顏色**，半透明疊兩層會加倍，箭頭就會浮出一塊更深的三角形。
+ *
+ * 箭頭是一顆 12px 的正方形轉 45°，跨在分隔線上、左右各伸出 6px（對角約 17px）。左半邊填**前一格的
+ * 底色**（卡片面）、只留上右兩條框線，看起來就是「前一格咬進來一個缺口」；右半邊填
+ * **當前格的底色**，看起來是「這格往右伸一個箭頭」。容器 `overflow:hidden` 只在
+ * 外框裁切，所以**第一格不畫左箭頭、最後一格不畫右箭頭**（`:first-child`／
+ * `:last-child`），否則會在外框切出半個三角形。
+ *
+ * 狀態寫成 `.is-current`／`.is-done`（特異性 0-2-0），不靠 UnoCSS 的產出順序 ——
+ * 跟 `SHELL_CSS` 的 `.shell-chat.is-open` 是同一個理由（見那裡）。
+ */
+const SETUP_CSS = `
+.setup-steps{display:grid;grid-template-columns:minmax(0,1fr);margin:0;padding:0;list-style:none;
+  overflow:hidden;border:1px solid var(--c-base-300);border-radius:12px;background:var(--c-base-100)}
+.setup-step{position:relative;display:flex;align-items:center;gap:.5rem;margin:0;padding:.6rem .75rem;
+  border-top:1px solid var(--c-base-300);font-size:.75rem;line-height:1.25;
+  color:color-mix(in srgb,var(--c-base-content) 42%,transparent);
+  transition:background .16s ease,color .16s ease}
+.setup-step:first-child{border-top:0}
+.setup-step-icon{display:flex;flex:none;width:1.125rem;height:1.125rem}
+.setup-step-icon svg{display:block;width:100%;height:100%}
+/* 手機上是「圖示｜標題 說明」一行：五列直排各塞兩行的話，380px 的螢幕光步驟列就吃掉
+   260px，表單被推到第一屏外面。40rem 以上才改成圖示在左、標題與說明上下疊。 */
+.setup-step-text{display:flex;min-width:0;flex-direction:row;align-items:baseline;gap:.375rem}
+.setup-step-title{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:.8125rem;font-weight:600}
+.setup-step-desc{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:.6875rem}
+/* 讀螢幕的人聽得到的「已完成」：只靠顏色深淺的話，「走過」與「還沒到」聽起來一樣。
+   用 clip 的經典寫法，不為了四個字多掛一個 sr-only 工具類。 */
+.setup-step-flag{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.setup-step.is-done{color:color-mix(in srgb,var(--c-base-content) 68%,transparent)}
+.setup-step.is-current{color:var(--c-primary-strong);background:var(--c-setup-current)}
+/* 當前格的說明壓淡一級：標題與說明同一個強度時，「擁有者」與「帳號與密碼」讀起來
+   一樣重，小字反而比大字搶眼。 */
+.setup-step.is-current .setup-step-desc{color:color-mix(in srgb,var(--c-primary-strong) 70%,transparent)}
+@media (min-width:40rem){
+  .setup-steps{grid-template-columns:repeat(5,minmax(0,1fr))}
+  .setup-step{justify-content:center;gap:.375rem;padding:.7rem .75rem;border-top:0;border-left:1px solid var(--c-base-300)}
+  .setup-step:first-child{border-left:0}
+  .setup-step-text{flex-direction:column;align-items:center;gap:0}
+  .setup-step-desc{margin-top:.125rem}
+  /* 箭頭 12px（對角約 17px）：格子只有 54px 高，16px 的原版尺寸在我們這裡佔到四成，
+     遠看是一排鋸齒。12px 剛好看得出是箭頭、又不吃掉標題。 */
+  .setup-step.is-current::before,.setup-step.is-current::after{content:"";position:absolute;top:50%;width:.75rem;height:.75rem;
+    transform:translateY(-50%) rotate(45deg);background:var(--c-base-100);
+    border:1px solid var(--c-base-300);border-left:0;border-bottom:0}
+  .setup-step.is-current::before{left:-.375rem}
+  .setup-step.is-current::after{right:-.375rem;background:var(--c-setup-current)}
+  .setup-step.is-current:first-child::before,.setup-step.is-current:last-child::after{display:none}
+}
+.setup-kicker{margin:0;font-size:.6875rem;font-weight:600;color:color-mix(in srgb,var(--c-base-content) 40%,transparent)}
 `;
 
 /**
