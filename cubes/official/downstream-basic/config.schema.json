@@ -12,13 +12,13 @@
     "allow": {
       "type": "string",
       "title": "只放行這幾台（空白＝名冊上全部都放行）",
-      "description": "逗號分隔；填名冊上的名字或 id 都可以。",
+      "description": "逗號分隔（全形逗號也認）；填名冊上的名字或 id 都可以。空白＝名冊上全部都放行。",
       "default": ""
     },
     "scopes": {
       "type": "string",
       "title": "核准的範圍（逗號分隔）",
-      "description": "門會再收窄一次：這裡列出、而且憑據本身也有的範圍才給。預設 marketplace:read（拿貨）。",
+      "description": "逗號分隔（全形逗號也認）。門會再收窄一次：這裡列出、而且憑據本身也有的範圍才給。預設 marketplace:read（拿貨）。開關開著時至少要留一項，否則每個下線都會被拒絕。",
       "default": "marketplace:read"
     }
   },

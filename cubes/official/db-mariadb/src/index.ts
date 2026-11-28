@@ -33,7 +33,13 @@
 
 import { SQL } from "bun";
 import type { ReservedSQL } from "bun";
-import type { CubeContext, CubeModule } from "@aicubes/cube-sdk";
+import type {
+  CubeContext,
+  CubeModule,
+  CubeSaveResult,
+  CubeSettingContext,
+  CubeSettingValues,
+} from "@aicubes/cube-sdk";
 
 /**
  * 一列結果：欄位名 → 值。
@@ -362,6 +368,51 @@ async function closeQuietly(sql: SQL | null): Promise<void> {
 }
 
 /**
+ * 資料表前綴的形狀：英數字與底線，最多 20 字元（**空字串合法**＝不加前綴）。
+ *
+ * 這條規則只有這一份。以前它被抄了三份（`resolveTable()`、`options("tables")`、
+ * `probe()`），而且三份的**反應不一樣**：`resolveTable()` 丟錯，另外兩個靜默降級成
+ * 空前綴。於是填 `vec-` 的人按「測試設定」得到綠燈（probe 用空前綴建暫存表）、
+ * 資料表選單列出沒有前綴的名字，等到第一次 `select()` 才炸 —— 錯的時間點離設定的
+ * 時間點差了很遠。現在三處共用 `tablePrefixOf()`，並由 `saveSetting()` 在存檔時就擋。
+ */
+const TABLE_PREFIX = /^[A-Za-z0-9_]{0,20}$/;
+
+/**
+ * 設定裡的資料表前綴 → 實際會用的前綴。
+ *
+ * 不合法回 `null`，由呼叫端決定要丟錯（查詢路徑）還是降級（設定頁的探測與選單，
+ * 那裡要讓管理員看得到畫面，而不是整個頁面 500）。
+ */
+function tablePrefixOf(config: Record<string, unknown>): string | null {
+  const prefix = text(config.tablePrefix);
+  return TABLE_PREFIX.test(prefix) ? prefix : null;
+}
+
+/**
+ * 主機位址的形狀：回一句「哪裡不對」，`null` ＝沒問題。
+ *
+ * 這幾種貼法平台都驗得過（`host` 就是一個自由字串），但 `connectionOptions()` 會
+ * 原樣把它當 `hostname` 送出去，結果是 DNS 查詢失敗 —— 而**錯誤訊息裡會出現整串字**，
+ * 貼進來的那串連密碼一起被印在設定頁與 log 上。所以在存檔這一關就擋。
+ *
+ * IPv6 位址（`::1`）例外：它本來就有冒號，不能當成「位址黏了連接埠」。
+ */
+function hostProblemOf(host: string): string | null {
+  if (!host) return null; // 必填由平台的 schema 負責
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(host)) {
+    return "「主機位址」只填主機名稱或 IP，不要帶 mysql:// 這種開頭（帳號、密碼填下面兩格）";
+  }
+  if (host.includes("@")) return "「主機位址」不要帶 @：帳號與密碼填在下面兩格";
+  if (host.includes("/")) return "「主機位址」不要帶 /：資料庫名稱填在「資料庫」那一格";
+  if (/\s/.test(host)) return "「主機位址」中間有空白或換行：可能是複製到兩行";
+  if (!host.includes("::") && /:\d+$/.test(host)) {
+    return `「主機位址」不要帶連接埠：主機填 ${host.replace(/:\d+$/, "")}、連接埠填 ${host.slice(host.lastIndexOf(":") + 1)}`;
+  }
+  return null;
+}
+
+/**
  * 資料表全名：前綴 ＋ 名稱。
  *
  * 名稱已經帶前綴時不重複加 —— 呼叫端從 `describe()` 拿到的是全名，再拿回來用
@@ -373,9 +424,11 @@ function resolveTable(
 ): { full: string; quoted: string } {
   const raw = text(name);
   if (!raw) throw new CubeError("沒有指定資料表名稱");
-  const prefix = text(config.tablePrefix);
-  if (prefix && !/^[A-Za-z0-9_]{0,20}$/.test(prefix)) {
-    throw new CubeError("資料表前綴只能用英數字與底線（最多 20 字元）");
+  const prefix = tablePrefixOf(config);
+  if (prefix === null) {
+    throw new CubeError(
+      `資料表前綴「${text(config.tablePrefix)}」不合法：只能用英數字與底線，最多 20 字元`,
+    );
   }
   const full = prefix && !raw.startsWith(prefix) ? `${prefix}${raw}` : raw;
   if (!IDENT.test(full)) {
@@ -1015,9 +1068,7 @@ export default {
         // 助手頁的「可以碰哪些表」。回傳的是**邏輯名稱**（拿掉前綴），因為
         // `select({table})` 收的就是邏輯名稱；label 保留全名，管理員才認得出
         // 是哪一張表。
-        const prefix = /^[A-Za-z0-9_]{0,20}$/.test(text(config.tablePrefix))
-          ? text(config.tablePrefix)
-          : "";
+        const prefix = tablePrefixOf(config) ?? "";
         const rows = await sql.unsafe<Row[]>(
           `SELECT table_name AS name FROM information_schema.tables
             WHERE table_schema = DATABASE() ORDER BY table_name`,
@@ -1084,7 +1135,7 @@ export default {
         if (await hasFunction(sql, fn)) metrics.push(metric);
       }
 
-      const prefix = /^[A-Za-z0-9_]{0,20}$/.test(text(config.tablePrefix)) ? text(config.tablePrefix) : "";
+      const prefix = tablePrefixOf(config) ?? "";
       probeTable = `${prefix}vec_probe_${Math.random().toString(36).slice(2, 8)}`;
       let vector: VectorProbe = { supported: false, metrics, indexUsed: false, reason: null };
 
@@ -1163,5 +1214,53 @@ export default {
       }
       await closeQuietly(sql);
     }
+  },
+
+  /**
+   * 「表單上剛填的值」→ 要落庫的兩包（`CubeModule.saveSetting`）。
+   *
+   * 平台那層（`parseConfigValues()`）驗的是 schema 說得出來的：型別、必填、
+   * `minimum`／`maximum`（連接埠 1–65535 就是它擋的）。擋不了的是**字串的形狀**
+   * —— 平台不支援 JSON Schema 的 `pattern`（`packages/cube-loader/src/config-schema.ts`
+   * 只讀 `minimum`／`maximum`），所以「只能英數字與底線」這句話寫得進 description、
+   * 進不了驗證器。於是：
+   *
+   * - **資料表前綴**填 `vec-`：存得進去 → 按「測試設定」得到**綠燈**（`probe()` 用
+   *   空前綴建暫存表）→ 資料表選單列出沒有前綴的名字 → 第一次 `select()` 才炸
+   *   「資料表前綴只能用英數字與底線」。錯的時間點離設定差了很遠，這是這顆 Cube
+   *   最難查的一種錯。
+   * - **主機位址**貼成 `mysql://root:密碼@10.0.0.5/db`：連線只會回一個 DNS 錯誤，
+   *   而錯誤訊息裡**帶著那串密碼**（DNS 查不到的主機名稱就是整串字）。所以這裡
+   *   直接擋，並說出「主機只填名稱或 IP、帳密填下面兩格、連接埠填連接埠那一格」。
+   *
+   * 兩件都只擋**平台驗不過、或驗得過但一定連不上**的值；能連上的設定一律不動。
+   * `password` 是 `writeOnly`：表單留空＝不變更，平台交給這裡的是**舊值**，所以
+   * 一定要原樣放回 `secrets` —— 少了它，存一次任何欄位就會把密碼清掉。
+   */
+  saveSetting(values: CubeSettingValues, _ctx: CubeSettingContext): CubeSaveResult {
+    const errors: { key?: string; message: string }[] = [];
+
+    const prefix = typeof values.tablePrefix === "string" ? values.tablePrefix.trim() : "";
+    if (!TABLE_PREFIX.test(prefix)) {
+      errors.push({
+        key: "tablePrefix",
+        message: `「資料表前綴」只能用英數字與底線、最多 20 字元；現在是「${prefix}」。留空表示不加前綴`,
+      });
+    }
+
+    const host = typeof values.host === "string" ? values.host.trim() : "";
+    const hostProblem = hostProblemOf(host);
+    if (hostProblem) errors.push({ key: "host", message: hostProblem });
+
+    // 一次列完所有問題（不是遇到第一個就回）：管理員改一輪就好。
+    if (errors.length > 0) return { ok: false, errors };
+
+    const data: Record<string, unknown> = { ...values, tablePrefix: prefix, host };
+    // 密碼只放加密那一包：留在 `data` 裡平台會搬過去並記一行「放錯位置」的警告。
+    delete data.password;
+    const secrets: Record<string, string> = {};
+    const password = typeof values.password === "string" ? values.password : "";
+    if (password !== "") secrets.password = password;
+    return { ok: true, data, secrets };
   },
 } satisfies CubeModule;

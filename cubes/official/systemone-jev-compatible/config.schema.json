@@ -7,7 +7,7 @@
       "type": "string",
       "format": "uri",
       "title": "端點（根目錄）",
-      "description": "這顆 Cube 會接 /decide。Jev 與相容實作（Kev 等）用同一個請求形狀。"
+      "description": "只填根目錄（例如 https://api.jev.ai/v1）—— 這顆 Cube 自己會接上 /decide（貼了完整路徑也會被收掉）。Jev 與相容實作（Kev 等）用同一個請求形狀。"
     },
     "apiKey": {
       "type": "string",

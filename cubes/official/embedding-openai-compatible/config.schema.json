@@ -7,7 +7,7 @@
       "type": "string",
       "format": "uri",
       "title": "端點（根目錄）",
-      "description": "例如 https://api.openai.com/v1。這顆 Cube 會接 /embeddings。"
+      "description": "只填到 /v1 這一層，例如 https://api.openai.com/v1 —— 這顆 Cube 自己會接上 /embeddings（貼了完整路徑也會被收掉）。"
     },
     "apiKey": {
       "type": "string",

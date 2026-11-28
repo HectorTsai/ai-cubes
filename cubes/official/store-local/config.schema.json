@@ -5,7 +5,9 @@
   "properties": {
     "baseDir": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "title": "存放目錄",
+      "description": "相對路徑接在平台的資料目錄（AICUBES_ROOT）後面，不是接在程序的工作目錄後面；也可以填絕對路徑。預設 data/store。"
     }
   },
   "additionalProperties": false

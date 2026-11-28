@@ -25,6 +25,18 @@
  * `jobs`（每天幾點做什麼）與 `runOnStart`（重啟要不要補跑）都是這顆 Cube 的
  * 設定。平台只負責把 schema 畫成表單、把值傳進來。
  *
+ * ## 為什麼要有 `loadSetting()`／`saveSetting()`（v1.2.0）
+ *
+ * `jobs` 是**陣列**，只能用平台的 `x-widget: json-editor@1` 編輯，而那個元件只驗
+ * 「是物件或陣列」—— `items` 底下的 `required`／型別一個字都不看。所以一筆把
+ * `at` 打成 `930` 的工作，存檔時完全沒有聲音，`normalizeJobs()` 再跳過它，於是
+ * 那一筆從此不存在：時間表上沒有、`due()` 永遠不回它、每天該清的沒清。
+ *
+ * 這一層把「schema 說不出來的錯」搬到**存檔那一刻**講（第幾筆、哪個欄位、為什麼），
+ * 並把收得掉的貼法收乾淨（全形數字／冒號、`9:05` 補零、缺 `enabled` 補 `true`）。
+ * 判定規則跟 `create()` 用的完全一致（`AT`、`splitTarget()` 的點規則），所以
+ * 「存得進去」與「跑得起來」是同一件事。
+ *
  * ## 時區
  *
  * 時間用**程序所在的本地時區**（`new Date` 的 `setHours`／`getHours`），跟舊版
@@ -33,7 +45,14 @@
  *
  * @module
  */
-import type { CubeContext, CubeModule } from "@aicubes/cube-sdk";
+import type {
+  CubeContext,
+  CubeModule,
+  CubeSaveResult,
+  CubeSettingContext,
+  CubeSettingValues,
+  CubeStoredSettings,
+} from "@aicubes/cube-sdk";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** `HH:MM`（24 小時制，允許 9:05 這種不補零的寫法）。 */
@@ -69,6 +88,32 @@ export interface DueJob {
   scheduledFor: number;
 }
 
+/**
+ * 全形數字與冒號 → 半形（中文輸入法常駐時很容易打出 `９：０５`）。
+ *
+ * 只換這幾個字元，其餘原樣：這一支是「收斂慣性打錯的輸入法」用的，不是萬能
+ * 正規化 —— 收不了的東西留給 `saveSetting()` 在存檔時講。
+ */
+function toHalfWidth(raw: string): string {
+  return raw
+    .replace(/[０-９]/g, (char) => String.fromCharCode(char.charCodeAt(0) - 0xfee0))
+    .replace(/：/g, ":");
+}
+
+/** `at` 的收斂：換成半形、去前後空白。**合法與否一律由 `AT` 判定**，這裡不猜。 */
+function normalizeAt(value: unknown): string {
+  if (typeof value === "string") return toHalfWidth(value).trim();
+  if (typeof value === "number") return String(value);
+  return "";
+}
+
+/** 當天第幾分鐘 → `"HH:MM"`（補零，畫面上排得整齊）。 */
+function formatAt(minutes: number): string {
+  const hour = String(Math.floor(minutes / 60)).padStart(2, "0");
+  const minute = String(minutes % 60).padStart(2, "0");
+  return `${hour}:${minute}`;
+}
+
 /** 把 `"9:05"` 變成當天第幾分鐘；格式不對回 `null`。 */
 function atMinutes(value: unknown): number | null {
   if (typeof value !== "string") return null;
@@ -86,7 +131,7 @@ function normalizeJobs(raw: unknown): DailyJob[] {
     if (!item || typeof item !== "object") continue;
     const id = typeof item.id === "string" ? item.id.trim() : "";
     const target = typeof item.target === "string" ? item.target.trim() : "";
-    const minutes = atMinutes(item.at);
+    const minutes = atMinutes(normalizeAt(item.at));
     if (!id || !target || minutes === null) continue;
     if (seen.has(id)) continue;
     seen.add(id);
@@ -94,11 +139,25 @@ function normalizeJobs(raw: unknown): DailyJob[] {
       id,
       target,
       minutes,
-      at: (item.at as string).trim(),
+      at: formatAt(minutes),
       enabled: item.enabled !== false,
     });
   }
   return jobs;
+}
+
+/**
+ * `target` 長得像不像 `<插槽>.<動作>`。
+ *
+ * 跟平台的 `splitTarget()`（`apps/ai-cubes/src/services/schedule-jobs.ts`）同一條
+ * 規則：只切**第一個**點，那個點不能在開頭或結尾。這裡不列白名單 —— 插槽動作是
+ * 別的 cube 的事，這顆 cube 不該認識任何一個具體名字（那正是「加一種新工作不必
+ * 改程式」的意思），只擋連格式都不對的錯字。
+ */
+function isTargetLike(target: string): boolean {
+  if (/\s/.test(target)) return false;
+  const dot = target.indexOf(".");
+  return dot > 0 && dot < target.length - 1;
 }
 
 /** 某一天的第 `minutes` 分鐘（本地時區），回 epoch ms。 */
@@ -168,6 +227,138 @@ export default {
 
       async close() {
         // 沒有計時器、沒有檔案 handle。
+      },
+    };
+  },
+
+  /**
+   * 資料庫那兩包 → 這顆 cube 看到的形狀（`CubeModule.loadSetting`）。
+   *
+   * 只做三件**不改語意**的事：合併、`at` 換成半形並補零、`enabled` 缺省補 `true`。
+   * 看不懂的工作**原樣留著**（不丟、不清）—— `loadSetting()` 的輸出就是設定頁顯示的
+   * 內容，在這裡把一筆工作吃掉等於讓管理員永遠看不到它，而那正是要修的問題。
+   * 丟不掉的東西留給 `saveSetting()` 在存檔那一刻講清楚。
+   */
+  loadSetting(stored: CubeStoredSettings, ctx: CubeSettingContext): CubeSettingValues {
+    const flat: Record<string, unknown> = { ...stored.data, ...stored.secrets };
+    /** `runOnStart` 沒設定＝true（跟 `create()` 的判定一致）。 */
+    const base: Record<string, unknown> = { ...flat, runOnStart: flat.runOnStart !== false };
+    const rawJobs = flat.jobs;
+    if (!Array.isArray(rawJobs)) return base;
+
+    const jobs = rawJobs.map((item) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+      const job = item as JobConfig;
+      const minutes = atMinutes(normalizeAt(job.at));
+      return {
+        ...job,
+        at: minutes === null ? normalizeAt(job.at) : formatAt(minutes),
+        enabled: job.enabled !== false,
+      };
+    });
+
+    // 只有「這次才收得掉」的才記一行：全形數字／冒號、不補零的 9:05、缺 enabled。
+    const repaired = jobs.filter((item, index) => {
+      const before = rawJobs[index] as JobConfig | undefined;
+      const after = item as JobConfig | undefined;
+      return Boolean(before && after && before.at !== after.at);
+    }).length;
+    if (repaired > 0) ctx.log(`收斂了 ${repaired} 筆工作的時間格式（全形數字／冒號、補零）`);
+
+    return { ...base, jobs };
+  },
+
+  /**
+   * 「表單上剛填的值」→ 要落庫的兩包（`CubeModule.saveSetting`）。
+   *
+   * 平台那層（`parseConfigValues()`）驗的是 schema 說得出來的：`jobs` 被宣告成
+   * `x-widget: json-editor@1`，而那個元件只驗「是物件或陣列」—— `items` 底下的
+   * `required`／型別**一個字都不看**。於是今天一筆打錯 `at` 的工作存得進去，
+   * `normalizeJobs()` 再默默 `continue` 掉它：檔案裡有、時間表上沒有、`due()` 永遠
+   * 不執行，而存檔時一句話都沒有。這正是「schema 說不出來的錯」，只有這裡能擋。
+   *
+   * 擋的規則刻意跟 `create()` 用的判定完全一致（`AT`、`splitTarget` 的點規則），
+   * 所以「存得進去」與「跑得起來」是同一件事。
+   */
+  saveSetting(values: CubeSettingValues, _ctx: CubeSettingContext): CubeSaveResult {
+    const errors: { key?: string; message: string }[] = [];
+
+    const rawJobs = values.jobs;
+    if (rawJobs !== undefined && rawJobs !== null && !Array.isArray(rawJobs)) {
+      errors.push({ key: "jobs", message: "「每日工作」必須是 JSON 陣列（外面要用 [ ] 包起來）" });
+    }
+    const jobs = Array.isArray(rawJobs) ? rawJobs : [];
+    const normalized: Record<string, unknown>[] = [];
+    /** 已經用過的 id → 第幾筆。重複的 id 會被 `create()` 跳過，等於那筆工作不存在。 */
+    const seen = new Map<string, number>();
+
+    jobs.forEach((item, index) => {
+      const nth = index + 1;
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        errors.push({
+          key: "jobs",
+          message: `第 ${nth} 筆不是物件：一筆工作要長得像 { "id": "清理版本", "target": "storage.cleanup", "at": "09:30" }`,
+        });
+        return;
+      }
+      const job = item as JobConfig;
+      const id = typeof job.id === "string" ? job.id.trim() : "";
+      const target = typeof job.target === "string" ? job.target.trim() : "";
+      /** 錯誤訊息裡的「第 N 筆」，有 id 就帶上，人比較好對回畫面。 */
+      const where = id ? `第 ${nth} 筆（${id}）` : `第 ${nth} 筆`;
+
+      if (!id) {
+        errors.push({ key: "jobs", message: `第 ${nth} 筆沒有 id：id 是去重與記錄用的，不能空白` });
+      } else if (seen.has(id)) {
+        errors.push({
+          key: "jobs",
+          message: `${where} 的 id 跟第 ${seen.get(id)} 筆重複：同一個 id 只會執行第一次，這一筆等於不存在`,
+        });
+      } else {
+        seen.set(id, nth);
+      }
+
+      if (!target) {
+        errors.push({ key: "jobs", message: `${where} 沒有 target：要寫 <插槽>.<動作>，例：storage.cleanup` });
+      } else if (!isTargetLike(target)) {
+        errors.push({
+          key: "jobs",
+          message: `${where} 的 target「${target}」不是 <插槽>.<動作> 的形狀（例：storage.cleanup、security.scan）`,
+        });
+      }
+
+      const minutes = atMinutes(normalizeAt(job.at));
+      if (minutes === null) {
+        errors.push({
+          key: "jobs",
+          message:
+            typeof job.at === "number"
+              ? `${where} 的時間「${job.at}」要寫成字串 "09:30"（JSON 裡少了引號就是數字）`
+              : `${where} 的時間「${typeof job.at === "string" ? job.at : ""}」不是 HH:MM：24 小時制，例 09:30、23:59`,
+        });
+      }
+
+      if (job.enabled !== undefined && typeof job.enabled !== "boolean") {
+        errors.push({ key: "jobs", message: `${where} 的 enabled 只能是 true 或 false` });
+      }
+
+      normalized.push({
+        id,
+        target,
+        at: minutes === null ? normalizeAt(job.at) : formatAt(minutes),
+        enabled: job.enabled !== false,
+      });
+    });
+
+    // 一次列完所有問題（不是遇到第一個就回）：管理員改一輪就好。
+    if (errors.length > 0) return { ok: false, errors };
+
+    return {
+      ok: true,
+      data: {
+        ...values,
+        runOnStart: values.runOnStart !== false,
+        jobs: normalized,
       },
     };
   },

@@ -7,7 +7,7 @@
     "host": {
       "type": "string",
       "title": "主機",
-      "description": "從平台伺服器連得到的位址（主機名稱或 IP）。填 localhost 代表平台自己的容器，通常不是你要的。"
+      "description": "從平台伺服器連得到的位址（**只填主機名稱或 IP**，不要帶 mysql://、連接埠或 /資料庫）。填 localhost 代表平台自己的容器，通常不是你要的。"
     },
     "port": {
       "type": "integer",
@@ -44,7 +44,7 @@
     "tablePrefix": {
       "type": "string",
       "title": "資料表前綴",
-      "description": "這個 Cube 建立的向量資料表都會加上這個前綴，避免撞到你自己既有的表。留空表示不加。",
+      "description": "這個 Cube 建立的向量資料表都會加上這個前綴，避免撞到你自己既有的表。**只能用英數字與底線、最多 20 字元**（存檔時會檢查）。留空表示不加。",
       "default": "aicubes_"
     }
   },

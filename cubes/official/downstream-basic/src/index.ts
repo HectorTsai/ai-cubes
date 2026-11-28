@@ -28,7 +28,14 @@
  * - 回 `null`：**明確拒絕**（平台回 401，叫對方去申請或檢查憑據）。
  * - 丟錯：門壞了（平台回 502，叫管理員修插槽）。兩者不能混。
  */
-import type { CubeContext, CubeModule } from "@aicubes/cube-sdk";
+import type {
+  CubeContext,
+  CubeModule,
+  CubeSaveResult,
+  CubeSettingContext,
+  CubeSettingValues,
+  CubeStoredSettings,
+} from "@aicubes/cube-sdk";
 
 /** 平台驗明正身之後交給閘門的對象。 */
 export interface DownstreamPeer {
@@ -45,7 +52,18 @@ export interface DownstreamGrant {
 }
 
 /**
- * 逗號分隔的字串 → 清單（去空白、去空字串）。
+ * 分隔符：半形逗號以外，中文輸入法最常打出全形逗號（`，`），還有頓號（`、`）、
+ * 分號與換行。這些都當成同一個分隔符。
+ *
+ * 為什麼要收這一層：`allow` 是「只放行這幾台」的白名單，全形逗號會讓整串變成
+ * **一個** token，於是「白名單非空、但誰都不 match」——所有下線一律 401，而 log
+ * 只說「不在白名單裡」。`scopes` 更慘：交集是空的，log 說「憑據沒有門核准的任何
+ * 範圍」，畫面上一點提示都沒有。
+ */
+const SEPARATORS = /[,，、;；\n\r]+/;
+
+/**
+ * 逗號分隔的字串 → 清單（收斂分隔符、去空白、去空字串、去重）。
  *
  * 設定值刻意用**字串**而不是 JSON 陣列：平台的設定表單只畫純量欄位
  * （陣列／物件要 `x-widget`），宣告成陣列會讓這一欄在畫面上**安靜地消失** ——
@@ -53,11 +71,23 @@ export interface DownstreamGrant {
  * 手寫 JSON 時給陣列也吃（`list()` 兩種都收）。
  */
 function list(value: unknown): string[] {
-  if (Array.isArray(value)) return value.map((item) => String(item ?? "").trim()).filter(Boolean);
-  return String(value ?? "")
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
+  const parts = Array.isArray(value)
+    ? value.map((item) => String(item ?? ""))
+    : String(value ?? "").split(SEPARATORS);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of parts) {
+    const item = part.trim();
+    if (!item || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out;
+}
+
+/** 清單 → 設定裡的字串（存檔時用它落庫，畫面與資料庫就都只有一種寫法）。 */
+function listText(items: string[]): string {
+  return items.join(",");
 }
 
 export default {
@@ -101,6 +131,83 @@ export default {
 
       async describe() {
         return { enabled, allow: allowed, scopes };
+      },
+    };
+  },
+
+  /**
+   * 資料庫那兩包 → 設定頁與 `create()` 看到的形狀（`CubeModule.loadSetting`）。
+   *
+   * 只做「合併＋收斂」：兩份清單收斂成半形逗號分隔的字串（全形逗號／頓號／分號／
+   * 換行都認、去空白、去重），舊版手寫 JSON 給的陣列也變成字串 —— 表單是文字框，
+   * 給它一個陣列只會看到一串用逗號黏起來的東西。
+   */
+  loadSetting(stored: CubeStoredSettings, _ctx: CubeSettingContext): CubeSettingValues {
+    const flat: Record<string, unknown> = { ...stored.data, ...stored.secrets };
+    return {
+      ...flat,
+      enabled: flat.enabled !== false,
+      allow: listText(list(flat.allow)),
+      scopes: listText(list(flat.scopes)),
+    };
+  },
+
+  /**
+   * 「表單上剛填的值」→ 要落庫的兩包（`CubeModule.saveSetting`）。
+   *
+   * 平台驗得過的是型別（兩個都是字串），驗不到的是**內容的意思**：
+   *
+   * 1. `allow`／`scopes` 用**空白**分隔（沒有逗號）→ 整串變一個 token，誰都不 match。
+   *    白名單非空卻沒人 match ＝ 全部 401，log 只說「不在白名單裡」。
+   * 2. `scopes` 一項都不留（開關還開著）→ 交集永遠是空的，每個下線 401。要關門請用
+   *    上面的開關（那是明示的），不要用「留空的範圍」表達同一件事 —— 後者查起來
+   *    像壞掉，前者一看就懂。
+   *
+   * 看得出來是網址的 token 也擋：那幾乎一定是貼錯欄位（把某個服務的網址貼進來）。
+   * 範圍名稱本身是平台的事，這顆 cube **不認識、也不列白名單**（換平台版本就可能多
+   * 一種），所以只驗形狀，不驗名字。
+   */
+  saveSetting(values: CubeSettingValues, _ctx: CubeSettingContext): CubeSaveResult {
+    const errors: { key?: string; message: string }[] = [];
+    const enabled = values.enabled !== false;
+    const allow = list(values.allow);
+    const scopes = list(values.scopes);
+
+    const spaced = (items: string[]): string | null => items.find((item) => /\s/.test(item)) ?? null;
+    const allowSpaced = spaced(allow);
+    if (allowSpaced) {
+      errors.push({
+        key: "allow",
+        message: `「只放行這幾台」的「${allowSpaced}」中間有空白：用逗號分隔（例：台北機房, hq-02），不是空白`,
+      });
+    }
+    const scopeSpaced = spaced(scopes);
+    if (scopeSpaced) {
+      errors.push({
+        key: "scopes",
+        message: `「核准的範圍」的「${scopeSpaced}」中間有空白：用逗號分隔（例：marketplace:read, marketplace:write）`,
+      });
+    }
+    const ugl = [...allow, ...scopes].find((item) => /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(item));
+    if (ugl) errors.push({ key: "scopes", message: `「${ugl}」看起來是網址，不是範圍或名冊上的名字` });
+
+    if (enabled && scopes.length === 0) {
+      errors.push({
+        key: "scopes",
+        message: "開著門卻一個範圍都不核准：這樣每個下線都會被拒絕（log 只會說「憑證沒有門核准的任何範圍」）。要關門請把上面的開關關掉",
+      });
+    }
+
+    // 一次列完所有問題（不是遇到第一個就回）：管理員改一輪就好。
+    if (errors.length > 0) return { ok: false, errors };
+
+    return {
+      ok: true,
+      data: {
+        ...values,
+        enabled,
+        allow: listText(allow),
+        scopes: listText(scopes),
       },
     };
   },
