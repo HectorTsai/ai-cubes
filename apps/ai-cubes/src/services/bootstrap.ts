@@ -267,9 +267,9 @@ export async function slotStatuses(store: PlatformStore, paths: Paths): Promise<
         nameEn: def.nameEn ?? def.key,
         hint: def.hint,
         cubeType: def.cubeType,
-        place: def.place ?? "dev",
+        place: def.place,
         core: def.core,
-        extraLinks: def.extraLinks ?? [],
+        extraLinks: def.extraLinks,
         // `source` 讓畫面分得出「專屬」與「繼承」，也知道是不是被 `none` 擋掉。
         bound: detail.resolved,
         source: detail.source,

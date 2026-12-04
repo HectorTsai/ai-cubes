@@ -186,7 +186,7 @@ export const SYSTEM_SCHEMA_STATEMENTS: readonly string[] = [
      created_at BIGINT NOT NULL,
      updated_at BIGINT NOT NULL,
      history_json TEXT,
-     reasoning VARCHAR(16) NOT NULL DEFAULT 'auto',
+     reasoning VARCHAR(16) NOT NULL DEFAULT 'medium',
      source VARCHAR(128),
      source_version VARCHAR(64),
      source_hash VARCHAR(64),
@@ -398,8 +398,8 @@ export async function ensureSystemSchema(store: {
   run(sql: string, ...params: unknown[]): Promise<void>;
 }): Promise<void> {
   for (const statement of SYSTEM_SCHEMA_STATEMENTS) await store.exec(statement);
-  // v4：助手多一個推理強度（舊資料列補成 `auto`，行為不變）。
-  await ensureColumn(store, "assistants", "reasoning", "VARCHAR(16) NOT NULL DEFAULT 'auto'");
+  // 助手多一個推理強度：舊庫沒有這個欄位時補上，預設四級的中間那一級。
+  await ensureColumn(store, "assistants", "reasoning", "VARCHAR(16) NOT NULL DEFAULT 'medium'");
   const current = await readSystemSchemaVersion(store);
   if (current !== 0 && current !== SYSTEM_SCHEMA_VERSION && current < SYSTEM_SCHEMA_VERSION) {
     console.warn(

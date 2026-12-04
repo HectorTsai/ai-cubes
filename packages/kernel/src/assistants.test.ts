@@ -60,7 +60,7 @@ describe("assistants CRUD", () => {
     await store.close();
   });
 
-  test("舊資料列的 reasoning 是 NULL：讀成 medium，不是壞掉", async () => {
+  test("reasoning 是壞值（空字串）：退成 medium，不是壞掉", async () => {
     const store = await openStore(":memory:");
     const created = await createAssistant(store, input(), null);
     await store.run("UPDATE assistants SET reasoning = '' WHERE id = ?", created.id);
@@ -490,6 +490,26 @@ describe("installAssistant（市集來源）", () => {
     expect(updated.assistant.systemPrompt).toContain("訂單編號");
     // 頁面對應是管理員的設定，不該被更新清掉（助手停用時解析會跳過，所以查對應表）。
     expect((await listPageAssistants(store)).some((page) => page.pageKey === "/admin")).toBe(true);
+    await store.close();
+  });
+
+  test("安裝時把 payload 的 reasoning 寫進去（不靠 DDL 預設值）", async () => {
+    const store = await openStore(":memory:");
+    const first = input({ reasoning: "none" });
+    const installed = await installAssistant(store, first, {
+      id: "assistant.order-helper",
+      version: "1.0.0",
+      hash: hashAssistantContent(first),
+    });
+    expect(installed.assistant.reasoning).toBe("none");
+    // 更新時以 payload 為準（跟 history 同一條規則）。
+    const next = input({ systemPrompt: "新的提示詞。", reasoning: "high" });
+    const updated = await installAssistant(store, next, {
+      id: "assistant.order-helper",
+      version: "1.1.0",
+      hash: hashAssistantContent(next),
+    });
+    expect(updated.assistant.reasoning).toBe("high");
     await store.close();
   });
 

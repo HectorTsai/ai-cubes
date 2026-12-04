@@ -76,6 +76,17 @@ describe("單一資料庫的 schema", () => {
     await store.close();
   });
 
+  test("DDL 的預設值沒有被移除掉的舊值（`reasoning` 只能是四級之一）", () => {
+    const assistantsDdl = SYSTEM_SCHEMA_STATEMENTS.find((statement) =>
+      statement.includes("CREATE TABLE IF NOT EXISTS assistants"),
+    );
+    expect(assistantsDdl).toContain("reasoning VARCHAR(16) NOT NULL DEFAULT 'medium'");
+    // v1.95 的 `auto`／`off` 已經不是合法值：留著舊預設等於讓新資料多一種形狀。
+    for (const statement of SYSTEM_SCHEMA_STATEMENTS) {
+      expect(statement).not.toContain("DEFAULT 'auto'");
+    }
+  });
+
   test("DDL 不含 sqlite 專屬語法（沒有 migration 鏈，全靠 IF NOT EXISTS）", () => {
     for (const statement of SYSTEM_SCHEMA_STATEMENTS) {
       expect(statement).not.toContain("AUTOINCREMENT");

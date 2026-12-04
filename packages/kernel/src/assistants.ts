@@ -38,6 +38,9 @@ export interface AssistantHistory {
   scope: "page" | "global";
 }
 
+/** 缺值時的推理強度：四級裡的中間那一級。 */
+export const DEFAULT_REASONING: ReasoningLevel = "medium";
+
 export const DEFAULT_ASSISTANT_HISTORY: AssistantHistory = {
   mode: "none",
   maxMessages: 20,
@@ -198,7 +201,7 @@ export interface AssistantInput {
   allowedModalities: string[];
   maxInputBytes: number;
   maxMessages: number;
-  /** 省略時：建立＝`auto`，更新＝保留原值。 */
+  /** 省略時：建立／更新都用 `medium`（`DEFAULT_REASONING`）。 */
   reasoning?: ReasoningLevel;
   /** 省略時：建立＝`none`，更新＝保留原值（見 `DEFAULT_ASSISTANT_HISTORY`）。 */
   history?: AssistantHistory;
@@ -235,7 +238,7 @@ export async function createAssistant(
     input.maxInputBytes,
     input.maxMessages,
     JSON.stringify(input.history ?? DEFAULT_ASSISTANT_HISTORY),
-    input.reasoning ?? "medium",
+    input.reasoning ?? DEFAULT_REASONING,
     input.enabled ? 1 : 0,
     createdBy,
     now,
@@ -377,14 +380,15 @@ export async function installAssistant(
   const now = Date.now();
   if (!existing) {
     const history = input.history ?? DEFAULT_ASSISTANT_HISTORY;
+    const reasoning = input.reasoning ?? DEFAULT_REASONING;
     const id = newId("ast");
     await store.run(
       `INSERT INTO assistants
         (id, slug, name, description, system_prompt, scope_description, out_of_scope_reply,
          skill_slugs, use_tools, tool_names, allowed_modalities, max_input_bytes, max_messages,
-         history_json, enabled, source, source_version, source_hash, created_by, created_at,
-         updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         history_json, reasoning, enabled, source, source_version, source_hash, created_by,
+         created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       input.slug,
       input.name,
@@ -399,6 +403,7 @@ export async function installAssistant(
       input.maxInputBytes,
       input.maxMessages,
       JSON.stringify(history),
+      reasoning,
       input.enabled ? 1 : 0,
       source.id,
       source.version,
@@ -410,12 +415,13 @@ export async function installAssistant(
     return { assistant: (await getAssistant(store, id))!, created: true, previousVersion: null };
   }
   const history = input.history ?? existing.history;
+  const reasoning = input.reasoning ?? existing.reasoning;
   await store.run(
     `UPDATE assistants
         SET name = ?, description = ?, system_prompt = ?, scope_description = ?,
             out_of_scope_reply = ?, skill_slugs = ?, use_tools = ?, tool_names = ?,
             allowed_modalities = ?, max_input_bytes = ?, max_messages = ?, history_json = ?,
-            source = ?, source_version = ?, source_hash = ?, updated_at = ?
+            reasoning = ?, source = ?, source_version = ?, source_hash = ?, updated_at = ?
       WHERE id = ?`,
     input.name,
     input.description,
@@ -430,6 +436,7 @@ export async function installAssistant(
     input.maxInputBytes,
     input.maxMessages,
     JSON.stringify(history),
+    reasoning,
     source.id,
     source.version,
     source.hash,
