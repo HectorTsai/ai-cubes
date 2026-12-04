@@ -28,16 +28,24 @@
 - **頁面 → 助手的鍵不再接受 `*`**：`normalizePageKey("*")` 現在回 `/*`（由 schema 擋下），
   `pageAssistantSchema` 只收以 `/` 開頭的路徑。
 - **推理強度只認四級**：`normalizeReasoningLevel()` 不再把 `off`→`none`、`auto`→`medium`，
-  認不得的值一律 `medium`；系統庫裡兩個助手的 `auto` 已直接改成 `medium`。
+  認不得的值一律 `medium`；系統庫裡兩個助手的 `auto` 已直接改成 `medium`。順手補掉兩個
+  會讓 `auto` 活回來的洞：① `assistants` 表的 DDL 與 `ensureColumn()` 預設值還是
+  `DEFAULT 'auto'`（新庫／舊庫補欄位都會寫出已經不合法值），改成 `'medium'` 並加測試釘住
+  「DDL 不含 `DEFAULT 'auto'`」；② `installAssistant()`（市集安裝／更新）的 INSERT 根本沒寫
+  `reasoning`，等於靠 DDL 預設值 —— 現在 payload 有就用、沒有就 `DEFAULT_REASONING`，
+  更新時跟 `history` 同一條規則（payload 沒帶才沿用現值）。
 - **錯誤訊息帶欄位路徑**：`installSlot()` 的「插槽定義格式不正確」現在會寫出是哪個欄位
   （例如 `place：Required`），不然缺少必填欄位時只說「Required」等於沒說。
 
 **刻意沒做**：沒有寫任何 migration 或轉換函式。專案未發布，舊資料不存在於別台機器上；要對齊
 就直接改資料（系統庫兩列 `reasoning`）與資源檔。
 
-**驗證**：`bunx tsc --noEmit` 乾淨；`bun test` **1099 pass / 0 fail（90 檔）**（改動前 1103；
-少的 4 條全是刪掉的相容測試：`extraHref` 3 條、`stampSkillSource` 2 條，另加 1 條「沒有 `place`
-裝不進來」）。文件：平台 v8.45 → **v8.46**（§4.1 形狀、§4.2 移除舊值對照那一整段），
+**驗證**：`bunx tsc --noEmit` 乾淨；`bun test` **1101 pass / 0 fail（90 檔）**（改動前 1103；
+少的 4 條全是刪掉的相容測試：`extraHref` 3 條、`stampSkillSource` 2 條；新增 3 條：「沒有 `place`
+裝不進來」、DDL 不含 `DEFAULT 'auto'`、市集安裝會把 payload 的 `reasoning` 寫進去）。
+`.run/verify-new-schema.ts` 對真的資料庫跑：14 份官方插槽資源直接過 `slotDefinitionSchema`
+（`place` 必填）、系統庫 14 列的 `place` 都在三組裡、缺 `place` 的定義回
+`插槽定義格式不正確：place：Required`、總覽頁三組都在。文件：平台 v8.45 → **v8.46**（§4.1 形狀、§4.2 移除舊值對照那一整段），
 應用層 v2.00.0 → **v2.00.1**（§4.7 測試清單）。
 
 ### 分層落地：工具依插槽分兩層、決策插槽接上執行路徑（平台 v8.45／應用層 v2.00.0）
