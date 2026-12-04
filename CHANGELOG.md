@@ -8,6 +8,38 @@
 
 ## [Unreleased]
 
+### 清掉所有相容層：插槽／cube／助手／skill 直接對齊新規格（平台 v8.46／應用層 v2.00.1）
+
+**問題**：專案還沒發布，但程式裡還留著六個「讓舊資料也能跑」的相容層。它們讓規格有兩種答案：
+讀程式的人分不清哪個是現行契約、哪個只是歷史包袱，也讓測試繼續釘住已經不存在的行為。
+
+**做法**（一律刪相容層、把資料改成新規格）：
+
+- **`place` 不再有舊值對照**：`LEGACY_SLOT_PLACES`／`migrateSlotPlace()`／`resolveSlotPlace()` 全刪，
+  `slotPlaceSchema` 就是 `z.enum(["head","platform","dev"])`。`place` 順勢改**必填**
+  （沒有歸屬的插槽在機器人上畫不出來，等於在綁定頁消失）。14 份 `slot.*.json` 早就是新值，
+  系統庫裡 14 列也都已經是 `head`／`platform`／`dev`，所以這一刀只砍程式。
+- **`extraHref`／`extraLabel` 消失**：`slotDefinitionSchema` 不再收、`installSlot()` 不再併、`normalize()`
+  整個刪掉（schema 的 `.default()` 已經把 `sortOrder`／`capabilities`／`extraLinks` 補齊）。
+- **`workspace_status` 不再是 `platform_status` 的別名**：`LEGACY_TOOL_NAMES` 刪除，
+  `assistantUsesTool()` 只比名字本身。
+- **開機不再回收舊資源的來源版本**：`adoptLegacyOfficialResources()`、`stampSkillSource()`、
+  `stampAssistantSource()` 與啟動時那一段日誌全刪（系統庫裡四筆資源都已經有 `source_version`）。
+- **頁面 → 助手的鍵不再接受 `*`**：`normalizePageKey("*")` 現在回 `/*`（由 schema 擋下），
+  `pageAssistantSchema` 只收以 `/` 開頭的路徑。
+- **推理強度只認四級**：`normalizeReasoningLevel()` 不再把 `off`→`none`、`auto`→`medium`，
+  認不得的值一律 `medium`；系統庫裡兩個助手的 `auto` 已直接改成 `medium`。
+- **錯誤訊息帶欄位路徑**：`installSlot()` 的「插槽定義格式不正確」現在會寫出是哪個欄位
+  （例如 `place：Required`），不然缺少必填欄位時只說「Required」等於沒說。
+
+**刻意沒做**：沒有寫任何 migration 或轉換函式。專案未發布，舊資料不存在於別台機器上；要對齊
+就直接改資料（系統庫兩列 `reasoning`）與資源檔。
+
+**驗證**：`bunx tsc --noEmit` 乾淨；`bun test` **1099 pass / 0 fail（90 檔）**（改動前 1103；
+少的 4 條全是刪掉的相容測試：`extraHref` 3 條、`stampSkillSource` 2 條，另加 1 條「沒有 `place`
+裝不進來」）。文件：平台 v8.45 → **v8.46**（§4.1 形狀、§4.2 移除舊值對照那一整段），
+應用層 v2.00.0 → **v2.00.1**（§4.7 測試清單）。
+
 ### 分層落地：工具依插槽分兩層、決策插槽接上執行路徑（平台 v8.45／應用層 v2.00.0）
 
 **問題**：`systemone`（決策插槽）是**六顆核心插槽之一**，但它在執行路徑上**完全沒有被呼叫過**
