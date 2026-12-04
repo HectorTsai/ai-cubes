@@ -8,6 +8,1008 @@
 
 ## [Unreleased]
 
+### 分層落地：工具依插槽分兩層、決策插槽接上執行路徑（平台 v8.45／應用層 v2.00.0）
+
+**問題**：`systemone`（決策插槽）是**六顆核心插槽之一**，但它在執行路徑上**完全沒有被呼叫過**
+——唯一會叫 `decide()` 的是設定頁那顆「測試決策模型」按鈕。同時工具沒有分層的概念：
+`ask_coder` 只要某個助手勾了，就會跟著 `plan.tools` 一起送到模型面前；而它的實作是「再叫一顆
+模型」。也就是說，一顆工具就能讓「前處理只能選與轉」那條線失效，而且不留痕跡。
+
+**做法**（契約見平台 §4.13／§6，實作見應用層 §5.7）：
+
+- **插槽的可用層是程式常數**：`SLOT_AUDIENCE`（`packages/kernel/src/cubes.ts`）跟
+  `UPLINE_SLOTS` 並列，判準是**輸出空間**——`ai`／`agent`／`coder`（開放輸出）只有 agent 能用；
+  `systemone`／`embedding`／`db`／`store`／`policy`／`schedule`／`audit`／`marketplace`／
+  `upline`／`downstream`／`auth`（封閉輸出）兩層都能用。**不放進插槽定義**：那等於讓市集上的
+  一顆資源自己宣告「我可以給前處理用」。沒列到的插槽預設兩層（新增插槽不會安靜消失）。
+- **工具不必逐顆標記**：`ToolSpec.layers` 由 `requiresSlot` 推導（`tools/index.ts` 的
+  `layersOf()`）。`selectToolsForLayer()` 再乘上助手的 `toolNames` 白名單 → `plan.tools`
+  （agent）／`plan.preprocessTools`（前處理）。
+- **計畫帶決策插槽**：`ExecutionPlan.systemone`（沒綁／不在 `active` 就是 `null`），一起被
+  `planHash` 圈住、簽進 `allow.cubes`；`allow.models` 也從一個變成兩個（推理模型＋決策模型）。
+- **信封分層**：`allow.preprocessTools` 是新欄位。agent 那一輪只認 `allow.tools`、前處理只認
+  這一份；內部區驗章後比對「計畫沒有多帶一顆信封沒准的 cube／工具」。
+- **`decide` 工具**（`tools/decide.ts`，第三顆內建工具）：`{ question, options, context }` →
+  `systemone.decide()` → 回的是一個 `choice`＋機率。候選項**由呼叫者給**，決策模型不生成候選；
+  每次呼叫自己寫一筆 `decision.decide` 稽核（題型、候選數、選了第幾個、信心、耗時，不含文字）。
+- **前處理 runner**（`gateway/preprocess.ts`）：目前只有一步「裁工具」——助手勾了 `decide`、
+  決策插槽有綁、候選工具 ≥ 2 顆時，對每顆問一題「這一輪需要它嗎」（一次 `decide` 呼叫），
+  **只有明確回「不需要」才拿掉**；全部不需要、逾時、端點壞掉、插槽叫不到 → **一律退回全部**
+  並記一筆 `run.preprocess`。簽信封**之前**跑完，簽出去的計畫就是實際執行的計畫。
+- **稽核欄位白名單要改兩份**：kernel 的 `ALLOWED_DETAIL_KEYS` 與 `audit-jsonl` 的
+  `DETAIL_KEYS`（cube 1.5.0 → **1.5.1**）。只加前面的會被 sink 安靜丟掉——決策測試的 `step`
+  就是這樣不見的。
+- **UI**：助手編輯頁的工具勾選框，對「兩層都能用」的插槽工具多一行「前處理層也會用它」。
+- 文件：平台規劃書 v8.44 → **v8.45**（新 §4.13、§6 補兩個階段與 `allow` 分層、§4.7 補兩份白名單），
+  應用層 v1.99.1 → **v2.00.0**（§5 順序、新 §5.7、§5.5 補第二顆插槽工具）。
+
+**刻意沒做**：
+
+- **沒有自動替既有助手勾 `decide`**。出廠的 `basic-chat` 一顆工具都沒勾，這輪的改動對它
+  **零影響**；「這個助手要不要用決策模型」仍然是助手自己的設定。
+- **`systemone` 沒綁就沒有 `decide`**：跟 `ask_coder` 同一條規則（`listRunnableToolSpecs()` 在
+  簽信封前篩掉），不是叫了才回「沒有綁定」。
+- **前處理沒有做 vision→text**：`runRequestSchema` 的訊息只收字串，整條契約還帶不了圖（應用層
+  §5.5 的待決）。這輪只落地「選」的那一半。
+- **通用插槽動作通道**（插槽動作自動長成工具）還是沒做：`decide` 跟 `ask_coder` 一樣是內建
+  工具代打，完工後兩顆都應該消失。
+
+**驗證**：`bunx tsc --noEmit` 乾淨；`bun test` **1103 pass / 0 fail（90 檔）**（改動前 1074）；
+新增 `packages/kernel/src/audience.test.ts`、`src/tools/decide.test.ts`、
+`src/gateway/preprocess.test.ts`，`execute.test.ts` 加一條決策工具的 e2e（mock 端點多掛
+`/v1/systemone`）。`.run/verify-slot-layers.ts` 對**真的資料庫**跑：`ask_coder`＝agent、
+`decide`＝兩層、`plan.systemone`＝`official.systemone.jev-compatible@1.8.0`、`allow` 4 顆 cube
+／2 個模型，並真的叫一次 `decide`（`d3:mini`，879 ms，回「正面 0.999」）。`graphify` update。
+
+### 刪掉五份規格草案，權威文件只剩兩份規劃書（平台 v8.44／應用層 v1.99.1）
+
+**問題**：`docs/` 底下除了平台規劃書與部署文件，還有五份 `規格草案-*.md`（單節點架構 v0.23、
+系統資料庫 v0.7、系統工作區、工作區資料庫、知識插槽 v0.1）。它們是幾次大改版**中間過程**的
+草案——寫給討論用的，不是給實作看的。但規劃書裡把其中一份寫成「**權威規格**：`docs/規格草案-
+系統資料庫.md`」，程式註解也到處寫「（單節點規格 §3.3.1）」，於是同一個題目有三份文件可以
+回答，而且互相搶「哪份才算數」。使用者：「規劃草案那不是正式的規格書，是中間變更結構你起的
+草案，其實都可以刪掉了，以免擾亂。」
+
+**做法**：
+
+- **刪掉五份**，`docs/` 只剩 `規劃書.md`（平台契約）與 `部署.md`；`apps/ai-cubes/docs/規劃書.md`
+  是應用層實作。以後沒有第三份規格文件。
+- **規劃書不再把外部草案當權威**：平台 §3 開頭改成「權威規格就是這一節；DDL 在
+  `packages/kernel/src/schema.ts`」；§7 setup 那句「權威規格 …§6」拿掉；其餘 22 行（23 處）
+  「（規格 §x）」／「（單節點規格 §x）」引用一併移除 —— 那些小節號本來就不在規劃書的編號裡，
+  留著只會指向不存在的章節。
+- **程式註解同步**：`apps/`／`packages/`／`cubes/official/` 共 49 處註解裡的草案引用拿掉，
+  只刪括號、不動任何程式邏輯（`bun test` 前後都是 1074 pass）。
+- **`AGENTS.md`（專案規則）一起改**（使用者：「`AGENTS.md` 是給你（DSH）看的，你自己改」）：
+  版號 v7.6／v1.0 → v8.44／v1.99.1；補一條「規格只有這兩份、不要再另開草案檔」；
+  把「合計 34KB ≈ 1 萬 tokens」更正成現況（261KB ≈ 8 萬 tokens，`CHANGELOG.md` 另有 400KB），
+  免得下一個 agent 以為整份讀很便宜。全域規則 `~/.agents/AGENTS.md` 同步放寬：專案 `AGENTS.md`
+  從「完全唯讀」改成「可改事實，不得自行刪減約束條款」（`.dsh/prompt.md` 仍唯讀）。
+
+**刻意沒做**：
+
+- `CHANGELOG.md` 舊條目與 `.dsh/memory-archive.md` 裡的草案引用**不動**——那是歷史紀錄，改了
+  就等於偽造「當時依據什麼」。那些連結現在是死連結，這是已知的代價。
+- 草案的內容**沒有搬進規劃書**：能被搬的早就搬了（21 張表、六顆核心、setup 五步都在 §3／§4／
+  §7），剩下的是「為什麼當時那樣想」的過程，git 裡查得到就夠。
+- `cubes/official/systemone-jev-compatible/src/index.ts` 的註解只改一句措辭、**沒有升版**：那顆
+  cube 的 1.8.0 內容不變（純註解），下次重打 zip 才會帶進去。
+
+**驗證**：`bunx tsc --noEmit` 乾淨；`bun test` **1074 pass / 0 fail（87 檔）**；`graphify` update；
+`grep -rn '規格草案\|單節點規格'` 在 `.ts`／`.md`（排除 CHANGELOG 與 memory-archive）已無結果。
+
+### 插槽分組從六個身體部位改成三組，機器人只剩兩個入口（應用層 v1.99.0／平台 v8.43）
+
+**問題**：`place` 原本回答「畫在機器人哪個部位」（`head`／`body`／`handLeft`／`handRight`／
+`footLeft`／`footRight`／`rack`）。位子只有六個，插槽一多就只能往「擴充排」擠——那一排同時
+裝著**平台選配**（`audit`／`upline`／`marketplace`／`downstream`）與**開發插槽**（`db`／`store`／
+`auth`／`coder`），兩種東西壞掉的後果完全不同（前者屬於平台執行流程、後者只是 App 的工具），
+卻長得一樣、排在一起。而且 `agent` 只能放身體、`ai` 只能放頭，明明是同一個 Agent 的兩顆模型，
+卻被拆成兩塊。
+
+**做法**：把「畫在哪裡」換成「屬於哪一層」。
+
+- `SLOT_PLACES` 收成 `head`／`platform`／`dev`（`packages/shared/src/types.ts`）：`head`＝Agent 的
+  兩顆（`agent` 調度 ＋ `ai` 推理）、`platform`＝平台執行流程（核心四顆 ＋ 選配 `audit`／
+  `upline`／`downstream`／`marketplace`）、`dev`＝給 cube／工具／擁有者 App 用的四顆。
+- **機器人只剩兩個入口**（`views/robot.ts`）：頭開「Agent」清單、身體開「平台插槽」清單（分
+  「核心插槽」「選配插槽」兩段；只有同時有兩者才分段）。清單是原生 `<dialog>`
+  （`ui-dialog-wide`），一列＝一顆插槽（圖示、中英名、狀態＋綁定中的 Cube、版本、「↑ 新版」），
+  點那一列才進 `/bindings/<slot>`。**手腳回到純裝飾**（`aria-hidden`、沒有 `data-state`、
+  不包連結）——v8.23 把它們當成 `embedding`／`systemone` 的理由（位子不夠用）已經消失。
+- **開發插槽直接排在機器人下方**（`extensionRack()` 只取 `place: "dev"`），小標改成「開發插槽」。
+  插槽附屬頁面（`extraLinks`，目前只有 `audit` → 稽核紀錄）改放在清單那一列的右側 ——
+  `<a>` 不能包 `<a>`，所以它是獨立的一條；開發 chip 仍保留那個位置，但目前沒有開發插槽用到。
+- **顏色與眼睛的意思不變，只把判準寫死**：入口顏色與眼睛都只看 `core: true`（六顆），不是
+  「身上那幾顆」。選配插槽（含平台組的四顆）的異常不影響眼睛 —— `audit` 沒綁是正常狀態，
+  算進去的話每一台新機一開始就是橘的。
+- **舊資料不能壞**（升級路徑）：`slotPlaceSchema` 先用 `migrateSlotPlace()` 轉（市集上還掛著舊版
+  定義的資源仍裝得進去），`normalize()` 再用 `resolveSlotPlace()` 轉（DB 裡的舊列一讀出來就是
+  新群組）。對照：`body`→`head`、`handLeft`／`handRight`／`footLeft`／`footRight`→`platform`、
+  `rack`→`dev`。`rack` 只能是**近似解**（它混了平台選配與開發，只憑值分不出來），所以那四顆平台
+  選配的定義版本都升了；管理員按「全部更新」或到 `/skeleton` 逐顆更新之後就歸位。**開機不會
+  自動換版**（`ensureOfficialSlots({ missingOnly: true })` 只補缺的），認不得的值一律退成 `dev`。
+- 14 份 `cubes/resources/official/slot.*.json` 一起改值並升版（市集更新才推得動定義）。
+- 骨架頁（`/skeleton`）跟著用同一份零件與同樣兩個入口：點入口開清單、點一列＝更新那份定義；
+  下方那一排只有 `place: "dev"`，數量小標從「開發插槽 N 個」改成「選配插槽 N 個」（它算的是
+  全部非核心，原本的寫法把平台選配也叫成開發插槽）。
+
+**刻意沒做**：①「插槽動作自動長成工具」那條通用通道（應用層 §5.5 的 M3）；②把插槽族群寫進
+插槽定義以外的地方 —— 它仍然只是 `slots.place` 一個欄位，程式裡不認識任何插槽 key。
+
+**驗證**：`bun test` 1074 pass / 0 fail（87 檔）、`bunx tsc --noEmit` 乾淨；
+`.run/verify-slot-groups.ts` 對真的資料庫驗「舊 `place` 讀出來是新群組」與「總覽頁畫出兩個入口＋
+開發插槽那一排」；`.run/apply-slot-definitions.ts` 走管理員按「全部更新」同一條路
+（`applySlotUpdates()`），四顆平台選配歸位到 `platform`。版本 應用層 v1.98.0 → **v1.99.0**、
+平台 v8.42 → **v8.43**。
+
+### 新增：程式碼插槽（`coder`）＋ `ask_coder` 工具（應用層 v1.98.0）
+
+**問題**：AI 插槽的模型在「只輸出一個 `<svg>`」這類任務上會失手——多講幾句廢話、把資料值
+直接填進 y（SVG 的 y 往下長，圖上下顛倒）、或吐出被截斷的程式碼。換模型不是解，因為**任務
+混淆**才是原因；而「把 SVG 生成外包給專門模型」這件事平台原本做不到：`ai` 是一次 11 題的
+單一插槽，助手也沒有第二顆模型可以叫。
+
+**做法**：把「寫程式」變成一條**插槽邊界**，而不是繼續在同一顆模型上調提示詞。
+
+- `cubes/resources/official/slot.coder.json`：選配插槽 `coder`（`core: false`、`place: "rack"`、
+  `cubeType: "coder-cube"`、要求 `coder.provider@^1.0`）。沒綁定不影響機器人就緒。
+- `cubes/official/coder-openai-compatible/`：官方 coder-cube。實作插槽動作
+  `run("generate", { task, prompt, constraints })` → `{ text, model, usage, finishReason }`；
+  固定「只回程式碼、不要圍籬、不要省略」的系統提示詞、預設溫度 0.2、上限 8192 tokens，
+  回來的文字會剝掉 markdown 圍籬。設定（端點／金鑰／模型）與 AI cube 同一套收斂規則
+  （貼了 `/chat/completions`、`Bearer `、結尾斜線都會收乾淨，存檔時就擋掉送出去一定失敗的值）。
+- `apps/ai-cubes/src/tools/coder.ts`：`ask_coder` 工具。透過 `ToolContext.loadSlot`（＝
+  `loadSlotCube()`）叫 `coder` 插槽，把 `run("generate")` 回的程式碼本體原樣帶回來。
+- `ToolDefinition` 多了 `requiresSlot`：**插槽沒綁定時，那顆工具在列給模型之前就被篩掉**
+  （`listRunnableToolSpecs()`），模型看不到它，會用人工智慧插槽自己把圖畫完——選配插槽本來
+  就允許沒綁，畫壞算它的。不是「列出工具 → 模型叫了 → 回一句沒有綁定 → 模型停下來道歉」。
+  設定頁仍列出全部工具，並標「要先綁定 `coder` 插槽」，管理員可以**先勾、等綁好才生效**。
+  信封簽完之後才解綁的競態另外備援：這時工具回 `ok: true` ＋「請你自己完成」，仍然不是錯誤。
+- `ToolDefinition` 多了 `timeoutMs`／`maxResultBytes`：工具預設 15 秒／8KB 是為「查一次資料庫」
+  設計的；叫另一顆模型寫程式動輒數十秒，而程式碼被切一半等於壞掉。`ask_coder` 放寬成
+  180 秒／32KB，其他工具不受影響。
+- 工具註冊照舊要**助手自己**在 `toolNames` 勾選：加一顆工具不會讓所有助手自動獲得能力。
+
+**刻意沒做**：①「插槽動作自動長成工具」的通用通道（`invoke`／`api/<slot>/<action>`，應用層
+規劃書 §5.5 的 M3）；②品質測試把 SVG 題交給 coder 插槽並標 `delegated`。在那之前 SVG 題
+仍然在測 AI 模型自己，失敗時的正確解讀是「建議另外綁 coder 插槽」。
+
+**驗證**：`bun test` 1069 pass / 0 fail（87 檔，新增 37 條）、`bunx tsc --noEmit` 乾淨；
+`.run/verify-coder-tool.ts` 走完「貨架 → 安裝 → 綁定 → `loadSlotCube` → `ask_coder` → mock 端點」
+整條（暫存 root，不動 `data/`），並驗到「沒綁定時工具不列入清單、被叫到也只回一句自己做完」；
+`gateway/execute.test.ts` 另有一條 e2e：助手勾了 `ask_coder` 但 `coder` 沒綁 → 送給模型的請求
+裡沒有這顆工具、`platform_status` 照樣在。
+
+### 修正：畫圖題答錯只印一段被切掉一半的 SVG，看不出「哪裡不對」（應用層 v1.97.7）
+
+**問題**：`Qwen3.6-35B-A3B-MTP`（medium）跑完是「回答品質 10/11」，唯一的 ✗ 是
+`畫圖（SVG）：<svg viewBox="0 0 200 200"><polyline poi…` —— 整段原文被截斷，看不出是模型
+畫錯還是判分太嚴。
+
+**原因**：這題真的畫錯了。實測同一顆模型（medium）連三輪都回
+`points="0,10 66.67,90 133.33,30 200,70"`：把資料值**直接填進 y**。SVG 的 y 往下長，所以
+90 被畫在 10 的下面，整條線上下顛倒。`svgChartOk()` 判 ✗ 正確；問題只在「答錯時只印原文」，
+使用者讀不出原因。
+
+**做法**：
+
+- `services/ai-quality.ts`：`svgChartOk()` 的判斷拆成 `svgChartIssue()`，回傳 `null`（通過）
+  或一句原因（沒有 `<svg>`、有 `<script>`、沒有 `<polyline>`、頂點數不對、座標出框、x 沒有
+  遞增、橫跨不足、y 方向反了；「直接把資料值填進 y」另外給一句專屬說明）。
+- `AiQualityQuestion` 新增 `explain?: (answer) => string | null`；畫圖題填
+  `svgChartIssue`。`services/ai-test.ts` 的 `gradeOf()` 答錯且有 `explain` 時用它當
+  `item.answer`，畫面就從「一段 SVG 原文」變成
+  「y 直接填了資料值，圖會上下顛倒：資料越大要畫得越高（y 越小）」。
+- 判分不變：這題仍然算錯，分數仍是 10/11 —— 改的只是「說不說得出為什麼」。
+
+**驗證**：`bun test` **1038 pass / 0 fail（85 檔）**（新增「原因字串」與「答錯不印原文」
+兩項）；`bunx tsc --noEmit` 乾淨；`:7000` 重啟（21:14）後 `.run/verify-svg-reason.ts`
+連三輪都拿到 ✗，三次都印出上面的原因、都沒有 SVG 原文。
+
+### 修正：看圖在成績單上出現兩次，而且「端點不收圖」被算成答錯（應用層 v1.97.6）
+
+**問題**：用 `gpt-oss-120b-GGUF` 跑完（基礎 6/6、深入 4/5），畫面「回答品質 10/11」底下有
+**兩條看圖**：一條是 `✗ 看圖：Ai provider 500: … "image input is not supported - hint: you
+may need to provide the mmproj"`，下一條又是 `👁 看圖：不支援圖片（端點不收圖）`；結論寫
+「品質 10/11（**答錯：看圖**）」。但這顆模型根本沒看到圖 —— 是 `llama-server` 沒掛 `mmproj`。
+
+兩個獨立的錯：
+
+1. `renderQuality()` 把 `items` 全部畫一遍，又額外畫一條 👁 —— 只要 `quality.vision` 存在，
+   看圖就一定重複。
+2. `runQuality()` 的 `score` 是 `items.filter(ok).length`、`total` 是 `items.length`，
+   於是「端點拒收圖片」被算成「答錯」，分母多 1、結論多一句「答錯」。
+
+**做法**：
+
+- `views/ai-test.ts` 的 `renderQuality()`：`quality.vision` 存在時，項目列跳過
+  `item.id === 'vision'`，看圖只由 👁 那行表示（它會分「看得懂／看得到但答錯／端點不收圖」）。
+- `views/ai-test.ts` 的結論：`failedLabels` 排除「端點不收圖」的看圖題，並補一行
+  「看圖這一項沒有量到：端點不收圖片（llama-server 沒掛 mmproj），不是模型答錯，也不計入
+  上面的分數」。
+- `services/ai-test.ts` 的 `runQuality()`：`score`／`total` 改用 `imageUnsupported()` 過濾後的
+  清單（`items` 仍保留那一筆，畫面要靠它才知道是「端點不收」還是「看不懂」）。純文字模型
+  現在是 10/10，不是 10/11。
+
+**判讀**：這件事之前也誤導過一次（`Qwen3.5-122B` 的「指令遵循」其實是 25 秒上限逾時，不是
+答錯）。原則：**`error` 欄位的題目要先分辨「沒量到」與「答錯」**，沒量到的不進分母。
+
+**驗證**：`bun test` **1036 pass / 0 fail（85 檔）**；`bunx tsc --noEmit` 乾淨；`:7000` 重啟
+（20:47:27）後 `.run/verify-ai-test-page.ts ai` **10/10 通過**（新增「看圖只畫一條」與「端點
+不收圖不算答錯」兩項）；新增 1 條服務測試（`total` 由 5 變 4）＋ 1 條畫面測試。
+
+### 修正：關掉思考答錯時，結論要說「這是代價」（應用層 v1.97.5）
+
+**問題**：用 `Qwen3.6-35B-A3B-GGUF`（設定頁測出首字 0.1 秒、55.6 token/秒）跑完，結論寫
+「適合：速度與品質都正常。品質 10/11（答錯：多步算術）」。使用者看到「基本數學都算錯」，
+以為模型壞了或平台算錯 —— 其實那是關掉思考的必然結果，同一顆模型開思考就會算。
+
+實測（同一題 `17×23+29×7 = 594`，`dui-ai:13305`）：
+
+| 推理強度 | 送出的參數 | 耗時 | completion token | 答案 |
+| --- | --- | --- | --- | --- |
+| `none` | `chat_template_kwargs.enable_thinking=false` | 0.12 秒 | 4 | **570** ✗ |
+| `medium` | `enable_thinking=true` | 13–19 秒 | 483 | **594** ✓ |
+
+兩輪各測 2 次，`none` 都答 570、`medium` 都答 594，不是偶發。品質 10/11 裡錯的也只有這一題
+（三位數乘法、質數計數、寫程式、SVG、看圖在關思考下都過）。
+
+**做法**（`views/ai-test.ts`）：答錯 ＋ 預設推理強度選 `none` ＋ 能力偵測說這顆模型會思考時，
+結論多一段：「這次是關著思考測的：推理型模型的算術與多步推理靠思考鏈，關掉就會掉分。想知道
+『多步算術』是它不會、還是只是不思考，把推理強度改回 medium 再按『再測一次』」。觸發條件看
+**這顆模型會不會思考**（能力偵測），不看**這次有沒有想** —— 關掉思考就是為了不想，用
+`thinking` 判斷永遠不觸發。
+
+**驗證**：`bun test` **1035 pass / 0 fail（85 檔）**；`bunx tsc --noEmit` 乾淨；`:7000` 重啟
+（20:25:17）後 `.run/verify-ai-test-page.ts ai` **8/8 通過**；`.run/probe-math-none-vs-thinking.ts`
+與 `.run/probe-qwen36-body.ts` 實測上表。附帶發現：首輪探測出現過一次 `none` 仍思考
+（模型剛載入時參數被忽略），重跑即恢復，故驗證以重跑結果為準。
+
+### 修正：選了「無（none）」還是用有思考的方式測（應用層 v1.97.4）
+
+**問題**：能力偵測（第一步）測完，把 `recommendedDefault` 寫回表單的「預設推理強度」下拉
+（推理型模型是 `medium`）。使用者測試前先選了「無（none）」，按下「測試 AI 模型」後被改成
+`medium`，於是**首字延遲、生成速度、回答品質全部用有思考的方式跑** —— 量到的是有思考的
+數字，他卻以為自己在測「關掉思考」。
+
+實測 `GLM-4.7-Flash-GGUF`（`dui-ai:13305`）：
+
+- 推理強度 `none` → 送 `chat_template_kwargs.enable_thinking=false`，回答 119 個 token／1.8 秒，**沒有思考**。
+- 被程式改成 `medium` → 送 `enable_thinking=true`，想掉 1024 個 token 還沒吐出第一個答案字（就是那張截圖）。
+
+**做法**（`views/ai-test.ts`）：
+
+- 不再寫回 `defaultReasoning`。建議值只在能力結果區顯示一行：「建議的預設推理強度是
+  「medium」，但這次照你選的「none」測（不會自動改掉你的選擇）」。
+- 判斷用的等級在按下測試那一刻就抄下來（`levelUsed`），結論多一行「這次測試用的推理強度：
+  none（不思考）」——以後看截圖也知道那組數字是什麼條件下量的。
+- 真的「選了 none 卻還在思考」時說清楚是誰的問題：能力偵測說「無法完全關閉思考」→ 關閉
+  參數被忽略、只能退到最低等級；否則 → 端點不接受（或忽略）關閉參數。而且已經選 none 就
+  不再叫使用者「關掉思考再測一次」（改成建議換一顆能關的模型，例如 Qwen3 系列）。
+
+**驗證**：`bun test` **1034 pass / 0 fail（85 檔）**；`bunx tsc --noEmit` 乾淨；服務重啟後
+進程載到新碼；`.run/probe-glm-none.ts` 實測上述兩種等級的差異；新增 3 條畫面測試釘住
+「`defaultEl.value =` 不可以再出現」、建議值提示、以及結論要說出用的等級。
+
+### 修正：量到生成速度卻說「沒有量到」（應用層 v1.97.3）
+
+**問題**：思考型模型把 1024 個 token 的額度全花在思考、一個答案字都沒出來時，
+`throughput` 步驟回 `ok` ＋ `thinking` 但**不帶** `tokensPerSecond`。畫面那一列印
+「生成速度 18 秒」（看起來量到了），結論卻說「生成速度沒有量到」——使用者貼截圖問
+「不是量到了嗎」。
+
+**做法**：
+
+- `services/ai-test.ts`：這種情況照算 `completionTokens ÷ 整段時間`（思考的 token 也是
+  token），訊息寫出每秒幾個；`first-token` 那一步仍**不帶**速度（那一列講的是「多久看到
+  第一個字」，帶了會被畫面印成速度）。
+- 畫面（`views/ai-test.ts`）：`thoughtOnly` 不再用「有沒有 tps」判斷（tps 現在有了），
+  改看「有沒有首字」。tps 那列的附註多「，都在思考」；沒有 tps 的思考型那列改寫成
+  「18 秒都在思考（1024 個 token），還沒開始回答」，不再用裸的「18 秒」。
+- 判定文案：思考吃光額度改成「token 產得出來（56.9 個/秒），是思考把這一步的 1024 個
+  token 額度吃光了。關掉思考再測一次…」。額度是**測試自己**給的，不是設定頁的回覆長度，
+  叫使用者去調表單只會白忙一場。
+- `.run/verify-ai-test.ts` 的判定鏡像同步更新（新增 `thoughtOnly`）。
+
+**驗證**：`bun test` **1032 pass / 0 fail（85 檔）**；`bunx tsc --noEmit` 乾淨；服務重啟後
+設定頁 HTML 有「1024 個 token 額度吃光」、「秒都在思考」，且 `thoughtOnly` 已改看
+`firstTokenMs`；對已存設定真跑一次 `throughput`（`gpt-oss-120b-GGUF`）＝ 186 token／
+46.9 token/s（4.0 秒）。
+
+### 收斂儲存入口：對話框不再放第二顆「儲存設定」（應用層 v1.97.2）
+
+**問題**：AI 測試對話框底部有一顆「儲存設定」，頁面也有 —— 兩顆是**同一個動作**
+（對話框那顆只是 `requestSubmit` 頁面那顆），但畫面上同時出現會讓人以為要按兩次，
+也讓人懷疑「不按對話框那顆是不是就沒存到」。
+
+**做法**：
+
+- 移除對話框的「儲存設定」。測完改成一行綠字：「✓ 已解鎖頁面下方的『儲存設定』：
+  關掉這個視窗再按它就會寫入。」。modal 開著時按不到頁面那顆，所以文案要寫「關掉」。
+- 頁面那顆是唯一入口，不能拿掉：決策模型、嵌入、db、store 等插槽沒有測試對話框，
+  只有它能存。
+- 「儲存鈕為什麼灰掉」原本只在**第一次**（還沒測）說一次；測過又改設定時，儲存鈕變灰
+  但沒有任何字解釋。`data-capability-lock` 改成常駐的空位，由前端依狀態填兩種話：
+  「請先按『測試 AI 模型』完成推理能力偵測」／「設定改了，要重新按『測試 AI 模型』才能儲存」。
+- 重測規則維持嚴格（使用者確認）：任何欄位一改就清掉測試結果並鎖住儲存，只有
+  「預設推理強度」例外。理由：品質分數與能力都是針對這一份表單量的，改了溫度或長度上限
+  分數就不再對應。Cube 端另有 `forConfig`（端點／模型／額外參數）在執行時把關，
+  不符就當作沒有能力資料。
+- 順手修一個死鎖：`canCapabilityTest` 原本只看「cube 有沒有 `capabilities()`」，
+  但沒有 `ai.provider`（也就是沒有「測試 AI 模型」按鈕）時，儲存鈕會永遠鎖住、又沒有
+  按鈕能解鎖。現在同時要求 `aiTestSupported()`。
+
+### 修正：兩階段測試的「繼續深入測試／夠了，看結果」按了沒反應（應用層 v1.97.1）
+
+**問題**：v1.97 把品質測試拆成兩段，畫面上有兩顆詢問按鈕，但**沒有任何事件監聽**
+——`answerDeep()` 寫好了卻只被「關窗取消」呼叫。按下去 `askDeep()` 的 promise 永遠
+pending，畫面就停在「基礎 6 題測完了」，只能關窗重跑（而且每次都會再卡一次）。
+
+**做法**：
+
+- 在對話框的 `[data-test-deep]` 上綁 click，用 `closest('[data-deep]')` 取按鈕、
+  以 `data-deep="yes|no"` 決定回傳值。用事件委派（不是逐顆綁）才能容忍按鈕內以後加圖示。
+- 按「繼續」立刻 `setCurrent('正在跑深入 5 題…')`：修好監聽後仍會有半秒靜止，
+  沒有這行回饋還是像壞掉。
+- 成績單文案修正：按「夠了」之後詢問區塊已收起，不能再叫人去按「繼續深入測試」；
+  改成「按『再測一次』會跑完整 11 題」（只有這顆按鈕還在畫面上）。
+- 回歸測試：`AI_TEST_BOOT` 裡 `answerDeep(` 至少 3 處（定義、關窗取消、按鈕點擊），
+  且要有 `closest('[data-deep]')` 與 `data-deep === 'yes'` 的判定 —— 只斷言「按鈕存在」
+  抓不到這個 bug，v1.97 的測試就是只看字串存在。
+
+### 品質題庫擴充：寫程式／畫圖／看圖，測試分兩段（應用層 v1.97）
+
+**問題**：v1.96 的品質題庫 6 題全是語言題，實測 35B 與 4B 級模型**都拿 6/6** ——
+分不出「能聊天」與「能做事」。而且使用者要為每一顆模型付完整題庫的時間才知道行不行。
+
+**做法**：
+
+- 題庫 6 → 11 題，兩段：
+  - **基礎 6 題**（`quality` 步驟，約 40 秒）：算術、邏輯、指令、JSON、常識、工具呼叫。
+  - **深入 5 題**（`quality-deep`，約 1–2 分鐘）：質數計數、三位數乘法、**寫程式**、
+    **畫 SVG 折線圖**、**看圖**。跑完基礎後停下來問「要不要繼續深入」，不跑就只算 6 題的分數。
+- 三種新題型都**機械評分**，不看「像不像」：
+  - 寫程式：`node:vm` 空 context 真的執行 4 個案例（含空白邊界），全部通過才算對；
+    `codeGeneration` 關掉字串產生，並用原始碼黑名單擋 `constructor`／`Function` 等
+    （vm 不是安全邊界，這是「盡量擋」，詳見 `ai-code-runner.ts` 檔頭）。
+  - 畫圖：題目給 4 個資料點，檢查頂點數、x 遞增且橫跨版面、y 的高低與資料一致、
+    落在 viewBox 內、沒有 `<script>`。實測 35B／Gemma-4 座標正確，4B 會回一組不相干的座標。
+  - 看圖：圖片由程式畫（`ai-vision-image.ts`，240×240 PNG、3 個黑圓，832 bytes，不放二進位檔），
+    答對 3 才算懂；端點直接回「不收圖片」（例如 GLM-4.7-Flash 的 500 `image input is not
+    supported`）記成 `unsupported`，不是答錯。結果寫進 `_capabilities.platform.vision`，
+    設定頁「模型能力」顯示「👁 看得懂圖片／不支援圖片」。
+- 每題 token 預算 2048 → 8192：思考型模型回答程式題時會把額度全花在推理、`content` 回空字串，
+  2048 量到的是「額度太小」。每題上限改成一般 25 秒、程式／畫圖 60 秒（實測 35B 思考模式
+  要 27–32 秒），步驟總預算基礎 180 秒、深入 240 秒。
+- 兩套門檻分開：只跑基礎 → 良好 ≥5/6、不建議 ≤2；跑完 11 題 → 良好 ≥9/11、不建議 ≤6。
+  拿 6 題的分數去比 11 題的門檻會把「還沒測完」說成「品質普通」。
+- 順手修掉一個潛在 bug：判定用的門檻原本以裸識別字出現在瀏覽器腳本裡
+  （`AI_QUALITY_POOR_SCORE`），實際執行會 ReferenceError、整段判定失效；改成由伺服器用
+  `data-*` 帶進去（與首字／速度門檻同一個做法）。
+
+**實測**（2026-12-03，`dui-ai:13305`，思考模式開、temperature 0）：
+
+| 模型 | 基礎 6 題 | 深入 5 題 | 合計 | 備註 |
+| --- | --- | --- | --- | --- |
+| `Qwen3.6-35B-A3B` | 6/6（54s） | 5/5（68s） | 11/11（122s） | 程式 4/4、看圖答 3 |
+| `Gemma-4-E4B` | 6/6（15s） | 4/5（24s） | 10/11 | 837×294 答 245778 |
+| `GLM-4.7-Flash` | 6/6 | — | — | 端點不收圖片 → `vision: unsupported` |
+| `MiniCPM-V-4.6` | 6/6 | 2/5 | 8/11 | 程式 3/4（沒 trim）、SVG 座標亂、質數答錯 |
+
+（`MiniCPM-V-4.6` 的數字是逐題手動驗證，不是同一次完整跑；其餘為完整跑。）
+
+### 推理四級＋AI Cube 能力偵測／品質測試（應用層 v1.96）
+
+**問題**：v1.95 的助手只有「自動／直接回答」，而且要換哪一顆模型就得回頭改助手；
+AI 插槽的測試只看速度，跑得快但答錯的小模型也會被說成「適合」。
+
+**做法**：
+
+- 助手 `reasoning` 改成四級（`none`／`low`／`medium`／`high`，預設 `medium`）；舊值
+  `auto`→`medium`、`off`→`none` 在邊界收斂，不改資料庫。助手只表達意圖，不處理模型能力。
+- AI 插槽多一個 `defaultReasoning`（AI Cube 宣告）：新助手的預設值、沒有助手時的
+  `ExecutionPlan.reasoning` 都跟著它。
+- `official.ai.openai-compatible` 2.4.0 多 `capabilities()`：用行為探測（`reasoning_content`／
+  `reasoning_tokens`，同題不同參數，扣掉兩次基準的自然變異）判斷「會不會思考、能不能關、
+  支援哪幾級」。結果存在 `config_json._capabilities`（含 `forConfig` 指紋），換模型／端點
+  自動失效。
+- 執行時由 **AI Cube** 依 `_capabilities` 換算：非推理模型不送；只認開關的 `none`／`low`→關、
+  `medium`／`high`→開；支援分級直接送 `reasoning_effort`；`none` 關不掉時退最低級。
+  平台仍然只傳四級意圖，不認識端點參數。
+- 「測試 AI 模型」多 `capabilities` 與 `quality` 兩步；品質是 6 題固定題庫（算術、邏輯、
+  指令、JSON、常識、工具選擇），最後合成成績單，≤2/6 直接不建議。測試結果**不自動寫入**，
+  按儲存才寫；AI 插槽有 `capabilities()` 時，存檔前一定要先完成能力偵測（畫面鎖儲存鈕，
+  後端也擋）。
+- 初測：`Qwen3.6-35B-A3B-GGUF` 6/6；`MiniCPM-V-4.6-Thinking` 5/6（工具選擇失敗）；
+  `qwen3.5:2b` 在純 CPU 上 128 tokens 要 28 秒、且不回報 reasoning，能力偵測會逾時。
+
+### 助手多一個「推理強度」：每個助手自己決定要不要先想（應用層 v1.95）
+
+**問題**：AI 插槽只有一份設定，而聊天與 agent 是**同一條**執行路徑（都經 agent cube），
+所以「聊天不要思考、agent 要思考」用插槽設定做不到 —— 關掉就是兩者一起關。使用者要的是
+「不要訂死哪些入口關思考，讓**助手**自己決定」。
+
+**做法**：
+
+- `assistantSchema` 加 `reasoning`（`auto`／`off`，預設 `auto`），助手編輯頁多一個下拉；
+  資料庫升到 v4，`assistants` 補 `reasoning` 欄位（`ensureColumn()` 的 `ADD COLUMN`，舊列補 `auto`，
+  既有資料不動）。
+- `ExecutionPlan.reasoning` 由助手設定帶進 run；`worker-host` 把它附在**每個** AI 插槽請求的
+  `reasoning` 欄位上 —— agent cube 不必知道呼叫者是誰，AI Cube 也不必知道 assistant 設定。
+- `official.ai.openai-compatible` 收到 `reasoning: "off"` 時，把 `chat_template_kwargs.enable_thinking`
+  設成 `false`（與既有的 `extraBody.chat_template_kwargs` 合併，不把其他設定吃掉）。平台仍然
+  不認識任何模型參數：插槽 API 只講 `auto | off`。
+- **只有兩種值**，刻意不做 low／high：實測 `Qwen3.6-35B-A3B-GGUF`（Lemonade／llamacpp）只認
+  `enable_thinking`；`thinking_budget`（不論放 `chat_template_kwargs` 或頂層）、`reasoning_effort:
+  low`、訊息裡的 `/no_think` 全部被忽略或只有部分效果（思考 token 355 → 同樣 355，或 832 → 389
+  但不穩定），做成中間值只會給出沒有作用的選項。
+
+**驗證**：`.run/verify-assistant-reasoning.ts`（助手設 `off`／`auto`，`resolveExecutionPlan()` 的
+`plan.reasoning` 跟著變、跑完還原）；`worker-host.test.ts`（真 Worker：`bundle.reasoning=off` 時
+AI 插槽請求收到 `off`，沒帶時收到 `auto`）；ai cube 的請求組裝測試（off／auto／與 extraBody 合併）。
+實跑 `/app/chat`（`.run/verify-chat-ttft.ts`，同一個助手、同一個問題）：`auto` 首字
+**8.2–11.1 秒**、`off` 首字 **0.18 秒**，完成時間 10.3 秒 → 3.7 秒。
+
+### AI 模型測試改判「思考型模型」：首字慢不是端點慢，不再一律說「不建議用」（應用層 v1.94）
+
+**問題**：v1.93 的判定把「首字 > 5 秒」一律判成「太慢了、不建議用」。實測 `Qwen3.6-35B-A3B-GGUF`
+（`dui-ai:13305`）時發現：這顆模型 57 token/秒、第一個 reasoning token 49 ms 就出來，但 cube 只取
+`delta.content`，使用者要等思考跑完（6.3 秒、約 358 個 token）才看到第一個字 —— 判定把「模型在想」
+說成「端點慢」，對主力模型給出「不建議用」這種錯誤結論。
+
+**做法**：
+
+- 服務層用 `completionTokens − 答案估算 token` 推「思考 token」，≥ 64 個且佔總數一半以上才判思考型
+  （短答案估不準，寧可不判）。`AiTestOutcome` 多 `thinking`、`thinkingTokens`。
+- `first-token`／`throughput` 遇到「額度全被思考吃光」改成回 `ok: true` ＋ `thinking`，不再當失敗：
+  畫面說「思考型模型：想太久，還沒開始回答」，不是「測試沒有完成」。
+- 畫面判定新增「思考型模型：回答前會先想 X 秒」（橘）：寫出思考 token 數與「關掉思考可從 6 秒降到
+  0.2 秒以內」。真的慢（吞吐 < 10 token/秒）或想到 30 秒還沒開始回答，仍然紅字「太慢」。
+- 門檻多一個 `AI_TEST_SLOW_THINKING_FIRST_TOKEN_MS = 30_000`，由 `data-slow-thinking-ms` 帶進前端；
+  畫面文案與服務判定仍只有一份定義。
+- 驗證腳本 `.run/verify-ai-test.ts` 同步：思考吃光 token 不再讓整支腳本失敗，也不會因為少一個數字就
+  印出「適合」；判定會印「思考型模型（約 N 個 token 是思考）」。
+
+**實測**（2026-12-02 晚）：思考開 → 首字 6.26 s、思考 ≈358 token、57.5 token/s →「思考型模型（橘）」；
+`extraBody` 關思考 → 首字 0.15 s、55.0 token/s →「適合（綠）」。
+
+### AI 插槽加上「測試 AI 模型」：量首字延遲與生成速度，太慢就建議不要用（應用層 v1.93）
+
+**問題**：AI 插槽的「測試連線」是 cube 的 `probe()` —— 送 `max_tokens: 1`，只證明端點通、
+金鑰對、模型名沒錯。它量不到使用者真正在意的「送出訊息到看到第一個字要多久」：同一個
+`Qwen3.6-35B-A3B-GGUF`、同一個端點，思考開是 6.4 秒才吐第一個字、關思考 0.14 秒，
+而 `probe()` 兩次都說「連線成功」。
+
+**做法**：插槽綁的 cube 宣告 `ai.provider` 時，設定頁改畫「測試 AI 模型」（不再畫「測試連線」）：
+
+- 按下跳出原生 `<dialog>`：轉圈動畫、「正在測哪一步」、已花秒數；三列步驟（暖機 →
+  首字延遲 → 生成速度）各自打勾／打叉與結果。
+- 三次 `POST /bindings/<slot>/ai-test`（一次一步、JSON），只呼叫那顆 cube 的
+  `chat()`／`stream()`（插槽 API `/api/ai-slot/*`）。用**表單上的值**、不存檔、不改綁定。
+- 首字 > **5 秒**或生成速度 < **10 token/秒** → 紅字「太慢了：不建議用這個模型」，建議換更快
+  的端點或關掉思考模式；> 2.5 秒或 < 25 token/秒 → 偏慢（橘）；其餘 → 適合（綠）。門檻只有
+  一份（`services/ai-test.ts`），畫面用 `data-*` 帶進 JS。
+- 生成速度＝`completionTokens ÷ 整段請求時間`：思考的 token 也算在 `completion_tokens` 裡，
+  只拿「第一個字之後」去除會算出 300 token/秒的假數字；「要等多久」交給首字延遲。
+- 兩題的 `maxTokens` 都給 1024：給 64 時思考模式的模型會把額度全花在思考、一個字都不吐，
+  量到的是「額度不夠」而不是「有多慢」；那種情況另外說「把回覆長度上限調高，或關掉思考」。
+- 每步上限＝manifest `limits.timeoutMs`（最多 60 秒）。`binding.ai.test` 寫稽核
+  （`step`、`latencyMs`）。
+
+**實測**（`.run/verify-ai-test.ts`，走執行中的服務、不改綁定；`dui-ai:13305`／`Qwen3.6-35B-A3B-GGUF`）：
+
+| 設定 | 暖機 | 首字 | 生成速度 | 判定 |
+| --- | --- | --- | --- | --- |
+| 目前設定（思考開） | 69 ms | 6.39 s | 57.5 token/s | **太慢（紅）** |
+| `extraBody` 關思考 | 70 ms | 0.14 s | 55.3 token/s | 適合（綠） |
+| 壞端點 `127.0.0.1:9` | — | 立即失敗 | — | 「Unable to connect…」人話 |
+
+- 新增 `services/ai-test.ts`、`views/ai-test.ts`、`routes/admin.ts` 的
+  `POST /bindings/:slot/ai-test`；`views/admin.ts` 的測試鈕三選一（AI 模型 → 決策模型 →
+  測試連線），兩個對話框互斥；`services/uno.ts` 的轉圈／步驟樣式改名 `slot-test-*`（兩種測試共用）。
+- 測試：`services/ai-test.test.ts` 11 條、`views/ai-test.test.ts` 5 條、
+  `views/admin-slot.test.ts` 加 4 條、`routes/bindings-routes.test.ts` 加 2 條。
+- 文件：應用層規劃書 §4.8.7 v1.93、§4.8.2 交叉引用、路由總表補 `ai-test`／`decision-test`。
+- 驗證：`bun test` **973 pass / 0 fail（81 檔）**、`bunx tsc --noEmit` 無錯、
+  `.run/verify-ai-test.ts` 全數通過。
+
+### 決策模型插槽加上「測試決策模型」：三種題型 ＋ 速度，太慢就說不適合（應用層 v1.92）
+
+**問題**：決策插槽的設定頁只有「抓取選項」—— 按下去只知道模型名稱存在，要等到真的有人用
+`decide()` 才會知道這個端點收不收三種題型、回一題要多久。本機純 CPU 的 `d3:2b` 一題 3.7 秒、
+`d3:4b` 一題十秒，設定頁看起來卻一切正常。
+
+**做法**：設定頁多一顆「測試決策模型」（插槽綁的 cube 有 `systemone.decide` 就出現）：
+
+- 按下跳出原生 `<dialog>`：轉圈動畫、「正在測哪一步」、已花秒數；四列步驟（暖機 → 是非
+  noul → 選項 choice → 評分 score）各自打勾／打叉與耗時。純 CPU 的模型四步可能接近一分鐘，
+  沒有這些指示會被當成當機。
+- 四次 `POST /bindings/<slot>/decision-test`（一次一步、JSON），每次只呼叫那顆 cube 的
+  `decide()`。用**表單上的值**、不存檔、不改綁定（跟既有「測試連線」同一組原則）。
+- 三題中位數 > **3 秒** → 紅字「太慢了：這個模型不適合當決策模型」並建議換更快的端點；
+  > 1.5 秒 → 偏慢（橘）；其餘 → 適合（綠）。門檻只有一份（`services/decision-test.ts`）。
+- 每一步最多等 manifest 的 `limits.timeoutMs`（上限 30 秒），超過就回「這個模型太慢…」，
+  不讓請求無限拖著。`binding.decision.test` 寫稽核（`step`、`latencyMs`）。
+- 不沿用 `probe()`：它是一次呼叫、一個結果，撐不起逐步進度；也不把測試寫進 cube：
+  三種題型是平台能力契約（規格 §4.5），端點路徑與請求形狀仍由 cube 的 `decide()` 處理。
+
+**本機 d3:2b 裝回來當慢速樣本**（測試用，正式插槽仍只接 `dui-ai:52626`／`d3:mini`）。
+實測（`.run/verify-systemone-test.ts`，走執行中的服務）：
+
+| 端點 | 四步耗時 | 中位數 | 判定 |
+| --- | --- | --- | --- |
+| `dui-ai`／`d3:mini` | 622／494／483／492 ms | 492 ms | 適合 |
+| 本機 ollama／`d3:2b`（純 CPU） | 3334／3655／3736／4197 ms | 3736 ms | **太慢** |
+| 壞端點 `127.0.0.1:9` | noul 立即失敗 | — | 「連線被拒絕…」人話 |
+
+- 新增 `services/decision-test.ts`（能力判斷、四步題目、答案摘要、逾時）、
+  `views/decision-test.ts`（對話框與前端狀態機）、`routes/admin.ts` 的
+  `POST /bindings/:slot/decision-test`；`schemaConfigCard` 改畫決策測試鈕。
+- `packages/kernel/src/audit.ts`：稽核白名單加 `step`。
+- 文件：應用層規劃書 §4.8.6 v1.92（順帶補回被吃掉的 §4.10 標題）。
+- 驗證：`bun test` **951 pass / 0 fail（79 檔）**、`bunx tsc --noEmit` 無錯。
+
+### 本機 d3 卸載：只留 `dui-ai` 的 `d3:mini`，抓取選項不再列非決策模型（應用層 v1.91）
+
+本機 ollama 的 `d3` 全程純 CPU（`d3:4b` 三題 30.2 s、`d3:2b` 12.2 s，cube 宣告 20 s、`size_vram=0`），
+2026-12-02 卸載 `d3:4b`／`d3:2b`（約 9 GB），插槽只接 `dui-ai:52626`／`d3:mini`（NPU：單題
+0.5 s、三題 0.6 s、三題＋一張圖 1.5 s）。**端點形狀的判斷沒有拆**（官方雲端／FastFlowLM／
+ollama 三種都還在）—— 同一個 ollama 端點換到有 GPU 的機器就快一個數量級，那時應該直接可用。
+
+- `cubes/official/systemone-jev-compatible` **1.8.0**：「抓取選項」退回 `/models` 之後，
+  `/api/tags` 有 `capabilities` 但**一顆 `decision` 都沒有**時丟一句人話（「這台沒有決策模型，
+  名稱直接填」），不再退回全部 —— 卸載後本機 ollama 剩下 3 顆都是嵌入／翻譯／語言模型，選了
+  送 `/systemone` 只回 400。沒有 `capabilities` 的（FastFlowLM／官方雲端）照舊不亂刪。
+- 新增 `.run/probe-systemone-source.ts`：給一個端點就印出「形狀（官方／FastFlowLM／ollama）＋
+  模型清單＋單題／三題耗時＋GPU 佔比」。GPU 由端點自己說：`GET /api/ps` 的 `size_vram`
+  （`0`＝純 CPU、接近 `size`＝全在顯卡）。以後要驗「某台 ollama 的 d3 有沒有 GPU」跑這支，
+  不必先拉模型再猜。
+- `.run/bench-systemone-text-live.ts` 預設只量 `dui-ai`，其他端點用 `標籤|baseUrl|model`
+  參數加；`.run/verify-systemone-sources-live.ts` 的 ollama 改 opt-in（`SYSTEMONE_OLLAMA_URL`）。
+- 部署：插槽 **1.7.0 → 1.8.0**（設定沿用：`http://dui-ai:52626/v1`／`d3:mini`；執行中的服務
+  下一次呼叫即載到新版，不必重啟）。
+- 文件：規劃書 §4.8.5 v1.91；規格草案 §4.5（速度表標成歷史數據、補「決定」與 GPU 判斷）。
+- 驗證：`bun test` **937 pass / 0 fail（77 檔）**（改 1 條：有 capabilities 但沒有 decision
+  現在要丟錯）、`bunx tsc --noEmit` 無錯；活端點 `.run/try-systemone-four-types-live.ts`
+  （三題＋影像 `assets`→422→`images` 換手、box 人話）、`.run/probe-systemone-source.ts`
+  （`dui-ai`：FastFlowLM 形狀／1 顆／單題 486 ms；本機 ollama：0 顆 decision → 新訊息）、
+  `.run/verify-systemone-live.ts`（1.8.0、設定沿用、抓取選項 1 顆）。
+
+### 三種決策端點都接得住：ollama 會默默吃掉 `assets`，抓取選項認得 `capabilities`（應用層 v1.90）
+
+第三台端點（本機 ollama `0.40.17` 的 `d3:4b`）一測就發現 v1.6.0 的影像換手有**不報錯的錯**：
+ollama 收到官方 `assets` 回 **200**，但圖根本沒進去 —— 同一題「左半邊是什麼顏色」送 `assets`
+得到 `blue` 0.67／confidence 0.08，**完全沒給圖**也是 `blue` 0.65／confidence 0.07；送
+`images`（純 base64）才是 `red` 0.9995。換手條件是「端點說它不認 `assets`」，它不說，所以
+永遠不會換。三台端點的實測差異：
+
+| 端點 | `assets`（官方） | `images` data URL | `images` 純 base64 |
+| --- | --- | --- | --- |
+| 官方雲端 | ✓（OpenAPI） | 未驗（要金鑰） | 未驗 |
+| FastFlowLM `dui-ai:52626`／`d3:mini` | 422 `'assets' not understood` | ✓ | 422 `strict mode: images must be given as a data: URL string` |
+| ollama `127.0.0.1:11434`／`d3:4b` | **200 但完全不用** | 400 `illegal base64 data` | ✓ |
+
+- `cubes/official/systemone-jev-compatible` **1.7.0**：
+  - 有影像時先問端點身分：`GET <origin>/api/tags` 的模型列若帶 `capabilities` 且含 `decision`
+    （只有 ollama 有；FastFlowLM 的 `/api/tags` 沒有這個欄位、雲端沒有這條路徑），直接送純
+    base64 的 `images`；其餘照 v1.6.0 的順序（`assets` → 422 換 data URL → 400 base64 換純
+    base64）。探測失敗一律當「不是 ollama」，不讓探測把決策帶下去。
+  - 「抓取選項」退回 `<baseUrl>/models` 之後再問一次 `/api/tags`：有 `capabilities` 就只留
+    `decision` 模型（ollama 的 `/models` 會把嵌入／翻譯模型一起列出來），沒有就照原樣。
+  - `box` 被 ollama 擋下（`"type" must be one of: choice, score, noul`）也翻成「這個端點沒有
+    實作 box」，不只認 FastFlowLM 的 `unsupported question type 'box'`。
+- 三種來源實測（`.run/verify-systemone-sources-live.ts`，同一個 Cube 打兩台）：
+
+  | | FastFlowLM `d3:mini` | ollama `d3:4b` |
+  | --- | --- | --- |
+  | 抓取選項 | 1 顆（`/systemone/models`） | 1 顆（`/models` ＋ `capabilities` 篩掉 3 顆非決策模型） |
+  | 三題 | 0.976／`calm` 0.66／1.85 | 0.972／`calm` 0.63／1.89 |
+  | 看圖（左半紅） | `assets` → 422 → data URL → `red` 0.999 | 純 base64 一次 → `red` 0.9995 |
+  | 耗時 | 1.5 s | 47 s（4B 走 CPU） |
+
+  另外量到：ollama 也沒有 `box`（`"type" must be one of: choice, score, noul`）；官方雲端
+  `GET /v1/models` 沒金鑰回 403、`/v1/systemone/models` 404（連同 FastFlowLM 的 49 顆語言
+  模型型錄，三台的「清單在哪裡」都不一樣）。
+- 部署：插槽 **1.6.0 → 1.7.0**（設定沿用），不必重啟。
+- 文件：規劃書 §4.8.5 v1.90、規格草案 §4.5 補「三種來源」的表；`config.schema.json` 的
+  端點與模型說明加入 ollama 的例子。
+- 驗證：`bun test` **937 pass / 0 fail（77 檔）**（新增 7 條：ollama 探測走純 base64／
+  data URL 被 400 換純 base64／探測失敗照官方順序／無能力資訊照官方順序／box 的 ollama
+  說法／抓取選項用 capabilities 篩選／有 capabilities 但沒有 decision 不亂刪）、
+  `bunx tsc --noEmit` 無錯。
+
+### 決策模型四種題型都接上了：`box` 與影像（應用層 v1.89）
+
+官方 Jev 有四種題型（`noul`／`choice`／`score`／`box`），這一版把第四種與「看圖」補上。
+`box` 在官方是**原型**題型，兩邊送影像的方式還不一樣，所以除了新題型，也加了一條換手。
+
+- `cubes/official/systemone-jev-compatible` **1.6.0**：
+  - 新增 `box` 題型：請求 `{ type:"box", instructions }`（沒有 `criteria`，圖在 `images` 上），
+    答案 `{ box: { top, bottom, left, right }, confidence? }`，座標是**佔整張圖的比例**（0–1）。
+    四邊缺一個就丟錯（補 0 會變成「整張圖」，看起來像答對）；`confidence` 回 `null` 當成「沒有」
+    （直接 `Number(null)` 會變 0＝最沒信心）。
+  - `decide()` 新增 `images`（選填）：收 data URL、純 base64、官方 `Asset` 的 `{ format, data_base64 }`。
+    有影像時照官方送 `assets` ＋ 佔位符（接在 `state` 後面）＋ `TypeSafe-Danger-Zone-Images: true`；
+    端點回 422「'assets' not understood」才換成自架的 `images`（data URL 清單）重打一次。
+    **只認那一句話** —— 別的 422（題目不合、圖壞掉）原樣丟出，不讓重打蓋掉真正的錯誤。
+  - `box` 被端點擋下時（本機只有 choice／noul／score），訊息補一句「這個端點沒有實作 box：
+    官方標為原型題型，自架端點多半只做 choice／noul／score」。
+- 四種題型實測（`dui-ai:52626`／`d3:mini`，`.run/try-systemone-four-types-live.ts`）：
+  - `noul` 0.976；`choice` `calm` 0.66／`angry` 0.33／confidence 0.39；`score` 3 級回 1.97
+    （confidence 0.836，附 `legend` 與各級機率）—— 三題一次 754 ms。
+  - 影像：官方 `assets` 先被擋（422 not understood）→ 自動換 `images` → 200，看圖判斷
+    「純白？」回 0.017（圖是紅方塊，答對了）。
+  - `box`：本機端點**沒實作**（`unsupported question type 'box' (choice, noul or score)`），
+    雲端要金鑰才能驗；請求形狀照官方 OpenAPI 送，錯誤訊息翻成人話。
+  - 另外量到兩個文件沒寫的邊界：`score` 本機要求**至少 2 級**（OpenAPI 寫 minItems 1）；
+    `choice` 255 上限兩邊一致；`state` 缺席本機照收（OpenAPI 列必填）。
+- 部署：插槽 **1.5.0 → 1.6.0**（設定沿用），不必重啟；`.run/verify-systemone-live.ts` 驗
+  執行中的服務載到 1.6.0（設定頁 200、抓取選項 200／1 顆 `d3:mini`）。
+- 文件：規格草案 §4.5 補 `box` 一列、`images` 欄位、影像送法的兩邊差異與實測表；規劃書 §4.8.5 v1.89。
+- 驗證：`bun test` **930 pass / 0 fail（77 檔）**（新增 8 條：box 轉換／`null` 信心／座標缺角／
+  assets 形狀／422 換手／不誤重打／images 認不出／box 缺 instructions）、`bunx tsc --noEmit` 無錯。
+
+### 決策端點改用官方 `/v1/systemone`：抓取選項終於列得出 `d3:mini`（應用層 v1.88）
+
+v1.87 接通的 `/v1/decisions` 只是這台機器上的**別名**。查官方 OpenAPI
+（`https://api.typesafe.ai/openapi.json`）只有兩條路徑：`GET /v1/models` 與
+`POST /v1/systemone`；題目文字的欄位叫 `instructions`（雲端不認 `text`）。另外
+「抓取選項」打 `<baseUrl>/models` 拿到的是**另一個後端**的型錄 —— 本機端點同時接了
+FastFlowLM，`/v1/models` 回 49 顆語言模型、`d3:mini` 不在裡面；決策模型自己的清單在
+`/v1/systemone/models`。兩件都改成以官方契約為準。
+
+- `cubes/official/systemone-jev-compatible` **1.5.0**：
+  - `decide()` 打 `POST <baseUrl>/systemone`，`state`／`model` 一律帶（OpenAPI 列必填，
+    `state` 沒給送空字串），題目文字用 `instructions`。
+  - 「抓取選項」先問 `<baseUrl>/systemone/models`，**404 才**退回 `<baseUrl>/models`
+    （雲端只有後者）；401／500／連不上直接講，不拿第二條路徑蓋掉真正的問題。
+    兩條都沒有 → 「端點沒有回報任何模型（試過 …）：這一格直接填名稱，例如 d3:mini」。
+  - `normalizeBaseUrl()` 一次收掉五種尾巴：`/systemone/models`、`/systemone`、`/decisions`、
+    `/decide`、`/models`（最多三輪，`…/systemone/models` 要拆兩次）；收斂時記一行 log。
+  - `config.schema.json` 的兩段說明重寫：端點填到 `/v1`、抓取選項問哪兩條路徑。
+- 實測（活端點 `dui-ai:52626`）：
+  - `POST /v1/systemone` → 200，`{model:"d3-mini", answers:{…}, usage:{input_tokens, output_tokens:0}}`；
+    `GET /v1/systemone/models` → 200、1 顆（`d3:mini`，`api:"systemone"`）；`GET /v1/models` → 49 顆（FLM）。
+  - cube 走真的活端點（`.run/try-systemone-decide-live.ts`）：三題一次問完 **735 ms**
+    （`rain` 0.43、`city`→`taipei` 0.9997／confidence 0.996、`mood` 0.95），抓取選項
+    **1 個模型 `d3:mini`**。
+  - 設定頁的整條路（`.run/bind-systemone-local.ts`，真的 HTTP 表單）：抓取選項 200（1 顆）→
+    存檔 302 → 讀回 `{"baseUrl":"http://dui-ai:52626/v1","model":"d3:mini"}` → 設定頁看得到。
+  - 插槽 **1.4.0 → 1.5.0**（設定與金鑰沿用，契約驗證 4/4），貨架同步種進 1.5.0。
+- 文件：規格草案 §4.5 的線路形狀整段改寫（官方 OpenAPI 兩條路徑、`instructions`、
+  別名與 `/v1/models` 撞後端的差別）。
+- 驗證：`bun test` **922 pass / 0 fail（77 檔）**（新增 2 條：兩條路都 404 的訊息、
+  只有通用 `/models` 時退回；請求形狀的斷言改成 `instructions`）、`bunx tsc --noEmit` 無錯。
+
+### 決策插槽真的接得上本機模型了：`/decisions` 與物件形狀（應用層 v1.87）
+
+規格草案寫的 `POST /decide`、`questions` 是**陣列**，是 2026-09 照 Jev 的介紹猜的，
+沒有端點這樣實作。第一次真的接（`dui-ai:52626`＋`d3:mini`）才發現：路徑是
+`POST <baseUrl>/decisions`，`questions` 是**物件**（題號→題目），選項與刻度統一叫
+`criteria`。1.3.1 的 `decide()` 打的是 `/decide`，所以接上去必定 404 —— 這一版把它
+改成端點真的認的形狀。
+
+- `cubes/official/systemone-jev-compatible` **1.4.0**：
+  - `decide()` 打 `POST <baseUrl>/decisions`，請求 `{ state?, model?, questions: {「題號」: {type, text, criteria}} }`，
+    回應 `{ answers: {「題號」: {noul | choice+probabilities+confidence | score}} }`。
+  - 平台這一側仍是「陣列＋人看得懂的欄位」（`statement`／`options`／`levels`）；轉換只寫在
+    `requestOf()`／`answerOf()` 兩個函式，接另一個相容實作不用改平台。
+  - 錯誤都翻成人話：`{detail:"…"}` → 「端點拒絕這批題目：…」、`{detail:{invalid_questions}}`
+    → 「端點不接受這批題目：q1：…」、404 → 「端點請填到 /v1 為止」；題號重複、端點少回一題、
+    choice 沒有選項、score 少於 2 級，都在送出前或收回來時就講清楚，不猜值。
+  - `saveSetting()` 一併收掉誤貼的 `/decisions`（舊的 `/decide` 也收）。
+- 實測（活端點，`.run/try-systemone-decide-live.ts`）：三題一次問完 **729 ms** ——
+  `noul`→0.30、`choice`→`taipei`（0.997、confidence 0.968）、`score`→0.96；「抓取選項」
+  49 個模型（`d3:mini` 不在型錄裡，但打得到）；少 `/v1` → 404 那句人話；choice 沒有
+  選項 → 送出前就擋。
+- 綁定：`.run/bind-systemone-local.ts` 走真的 `POST …/settings`（抓取選項 → 存檔 →
+  讀回 `config_json` → 設定頁看得到），`config_json` 為
+  `{"baseUrl":"http://dui-ai:52626/v1","model":"d3:mini"}`；插槽由 **1.3.1 → 1.4.0**
+  （設定與金鑰沿用），貨架同步種進 1.4.0。
+- 文件：規格草案 §4.5 補「端點層的線路形狀」（並更正原本猜的 `/decide`＋陣列）、
+  應用層規劃書 §4.8.5 加 v1.87。
+- 驗證：`bun test` **921 pass / 0 fail（77 檔）**（新增 9 條：請求轉換、三種答案、
+  題號重複、少回一題、兩種 422、404 提示、缺 options、score 少於 2 級）、
+  `bunx tsc --noEmit` 無錯。
+
+### 連不到端點的「抓取選項」說人話（應用層 v1.86／平台 v8.41）
+
+「抓取選項」上線後第一次真的拿去問一台**沒開的機器**（`dui-ai:52625`，同網段只
+`52626` 有服務），回的卻是 `ECONNREFUSED: Unable to connect. Is the computer able to
+access the url?` —— 英文，而且把「這個埠沒有服務在聽」說得像使用者的錯。設定頁那一格
+本來就常被改成別的機器（換主機、換埠），這種訊息等於沒說。
+
+- `cubes/official/systemone-jev-compatible` **1.3.1**：`options()` 的 `fetch` 包一層
+  `networkProblemOf()`，三種常見情況各一句、端點寫在訊息裡（埠沒開 → 「連線被拒絕，那個
+  位址上沒有服務在聽這個埠」；主機名打錯 → 「找不到這台主機」；10 秒沒回應 →
+  「10 秒內沒有回應」），其餘照原樣附上原因。
+- 實測（活端點）：`http://dui-ai:52626/v1`（FastFlowLM，OpenAI 相容）→ 按鈕回 **49 個
+  模型**（`deepseek-r1:8b`、`qwen3.5:9b`…），4 ms；`http://dui-ai:52625/v1` → 上面那句
+  「連線被拒絕」。插槽用 `.run/upgrade-systemone-cube.ts` 由 **1.3.0 → 1.3.1**（設定與
+  金鑰沿用），貨架同步種進 1.3.1。
+- 驗證：`bun test` **912 pass / 0 fail（77 檔）**（新增 2 條：埠沒開、逾時）、
+  `bunx tsc --noEmit` 無錯。
+
+### 決策模型的「模型」也有抓取選項（應用層 v1.85／平台 v8.41）
+
+`ai`（v1.82）與 `embedding`（v1.83）的「模型」都能按「抓取選項」問端點了，`systemone`（右手，
+決策模型）還是純文字欄位。使用者一句話點出來：「決策模型也要自動抓取啊！應該說抓取選項按鈕」。
+
+- `cubes/official/systemone-jev-compatible` **1.3.0**：
+  - `config.schema.json` 的 `model` 加上 `x-options-source: "models"`（這一格不是 `x-immutable`，
+    所以按鈕一直看得見；`embedding` 的 `model` 鎖住時要解鎖才出現）。
+  - 實作 `options(ctx, "models")`：`GET <baseUrl>/models`，三種形狀都解析（OpenAI `{data:[{id}]}`、
+    Ollama `{models:[{name}]}`、字串陣列），去重排序。端點沒填先丟一句人話（不去問空位址）；
+    401／403 說「金鑰被拒絕」；**404 明講「Jev 規格只定義了 /decide」**——這顆跟另外兩顆不同：
+    Jev 的 hosted 端點本來就沒有模型清單路徑，只留 `HTTP 404` 會讓人以為按鈕壞了。
+  - 補 `apiKeyProblemOf()`（§4.8.3 同一支）：`saveSetting()`／`create()`／`options()` 三個入口都先
+    問它。以前這顆只擋中間的空白／換行，貼到注音（`ㄉ`＝U+3109）時 `fetch` 還是拋那句
+    `Header 'Authorization' has invalid value`。**沒有** `probe()`：決策模型的「測試連線」得真的送
+    一題 `/decide`，等於把「挑 Skill」的真實流量提前打一次，目前不需要。
+- 驗證：`bun test` **910 pass / 0 fail（77 檔）**（新增 9 條：`options()` 7、非 ASCII 金鑰在
+  `saveSetting()` 與 `create()` 各 1）、`bunx tsc --noEmit` 無錯。`.run/verify-systemone-options.ts`
+  打真的 HTTP：設定頁有「抓取選項」；壞金鑰 → 502 但那句人話（第 1 個字是「ㄉ」（U+3109））；
+  指向 `http://dui-n303:11434/v1` → 3 個模型；指向沒有 `/models` 的路徑 → 訊息含「只定義了
+  /decide」。插槽用 `.run/upgrade-systemone-cube.ts` 由 **1.2.0 升到 1.3.0**（設定與金鑰沿用）、
+  貨架補上 1.3.0 版。
+
+### 嵌入的「維度」改成自動偵測（應用層 v1.84／平台 v8.41）
+
+上一批把嵌入的模型變成「抓取選項」，下一格立刻碰到同一個問題：知道模型叫
+`qwen3-embedding:0.6b` 之後，誰知道它幾維？`/models` 只有名字，Ollama 的 `/api/show` 也不是
+每顆模型都帶 `embedding_length`。使用者只能翻文件、把數字打進「維度」，而猜錯的後果是：設定頁
+看起來正常（`x-immutable` 還會把它鎖住），第一次算向量才 400 —— 實測那句是
+`dimensions 1536 exceeds embedding length 1024`。
+
+- `cubes/official/embedding-openai-compatible` **2.3.0**：
+  - `dimensions` **不再必填，留空＝自動**：`create()` 沒有值就不送 `dimensions` 參數，端點回幾維
+    就是幾維（程式原本就這樣寫，只是 schema 把它標成必填）。`cube.json` 的 `defaultConfig` 拿掉
+    `1536` —— 那個預設只對 OpenAI 的 `text-embedding-3-small` 成立。
+  - `dimensions` 加上 `x-options-source: "dimension"`、實作 `options(ctx, "dimension")`：按「抓取
+    選項」＝送一段測試文字進 `/embeddings`、量回來的向量有多長，清單只有一項（`1024 維（實測）`），
+    選下去就填好。**刻意不帶 `dimensions`**：帶了等於要求端點截短，量到的會是自己填的數字。
+  - 新增 `probe()`＝設定頁的「測試連線」：嵌入插槽沒有「打開端點看它活著」可測，所以直接算一次
+    向量，同時證明端點可達、金鑰有效、模型存在、量得出維度；量到的值與設定的 `dimensions` 不符
+    就回**失敗**並把兩個數字都寫出來。`apiKeyProblemOf()` 也補進這個入口。
+- 平台契約補記（**沒有程式碼改動**，都是既有行為的明文）：`x-options-source` 不看欄位型別
+  （數字欄位也能有候選值，選中的字串照 `integer` 再驗一次）；`x-immutable` 只在「真的存了值」
+  之後才鎖，所以「選填 ＋ 留空自動」是合法狀態（平台 §4.12）。
+- 驗證：`bun test` **901 pass / 0 fail（77 檔）**（新增 13 條：實測維度 4、`probe()` 5、
+  「沒有 dimensions 就不送參數」1、非必填數字留空＝沒有這個值 2、數字欄位也有抓取鈕 1）、
+  `bunx tsc --noEmit` 無錯。`.run/verify-embedding-dimension.ts`
+  打真的 Ollama：`source=dimension` → `1024 維（實測）`；測試連線（1024）通過、（1536）失敗並
+  說出兩個數字；插槽已升 **2.3.0**，換版後 `model`／`dimensions` 的鎖仍在。
+
+### 嵌入插槽也有「抓取選項」了（應用層 v1.83／平台 v8.40）
+
+`embedding` 的「模型」一直只能手打：端點上有哪些嵌入模型只有端點自己知道。這台 Ollama
+（`http://dui-n303:11434/v1`）真正的嵌入模型是 `qwen3-embedding:0.6b`，但 `cube.json` 的
+預設值是 OpenAI 的 `text-embedding-3-small` —— 留著預設或打錯字，設定頁看起來一切正常，
+要等第一次真的去算向量才 404。AI 插槽早就有「抓取模型」，嵌入沒有。
+
+- `cubes/official/embedding-openai-compatible` **2.2.1**：`config.schema.json` 的 `model`
+  加上 `x-options-source: "models"`，並實作 `options(ctx, "models")` —— 打
+  `GET <baseUrl>/models`，解析三種看過的形狀（OpenAI `{data:[{id}]}`、Ollama
+  `{models:[{name}]}`、字串陣列），去重排序；401／403 說「金鑰被拒絕」、404 說「這個端點沒有
+  /models」、非 JSON 與空清單各一句人話。平台一行都沒改（`POST …/config/options` 是既有管線）。
+- 順帶補上 §4.8.3 的同一支 `apiKeyProblemOf()`：`create()`／`options()`／`saveSetting()` 三個
+  入口共用，貼錯金鑰（注音／全形／emoji）看到的是「第幾個字」，不是
+  `Header 'Authorization' has invalid value`。
+- `model`／`dimensions` 仍是 `x-immutable`：鎖住時不畫按鈕，唯讀提示多一句「解鎖後這一格
+  會出現『抓取選項』」（`views/cube-settings.ts`）；要換就是「解除鎖定 → 抓取選項 → 存檔」，
+  存檔再把新值鎖回去。
+
+**順手修掉的平台缺口**：`applySlotUpdates()`（一鍵更新／`/bindings/update`）換 version 就是換
+一顆 installation，但它只搬**設定與金鑰**，`immutable_settings` 沒搬 —— 等於「更新一次就默默
+拆掉 x-immutable 的保護」：嵌入插槽的 `model`／`dimensions` 可以在沒有解鎖的情況下被改掉，
+既不報錯，既有向量又全部失去意義。現在鎖跟著值一起複製
+（`listImmutableSettings()` → `recordImmutableSettings()`，`INSERT … DO NOTHING`）。
+
+- 測試：`cubes/official/embedding-openai-compatible/src/settings.test.ts` 新增 7 條
+  （三種形狀、金鑰注音、401、非 JSON、空清單、未宣告的來源、存檔擋非 ASCII）；
+  `views/ui-template-render.test.ts` 新增 1 條（鎖住 + 有候選清單的提示）；
+  `services/slot-update.test.ts` 新增 1 條（更新後鎖還在）。`bun test` **888 pass / 0 fail
+  （77 檔）**、`bunx tsc --noEmit` 無錯。
+- 實機驗證（`.run/verify-embedding-options.ts`，帶 session 打真的 HTTP）：
+  `POST /bindings/embedding/config/options?source=models` ＋壞金鑰 → **502 但那句人話**；
+  ＋正常金鑰 → **3 個模型**；設定頁出現「抓取選項」與 `optionPicker({"key":"model",
+  "source":"models"})`。插槽已用 `/bindings/update` 換到 **2.2.1**（設定與金鑰沿用）。
+- 文件：應用層 §4.8.4（新增）、§4.8.3 同步狀態；平台 §4.3 補「鎖也搬」與 `options()` 實例；
+  版本 應用層 v1.82 → **v1.83**、平台 v8.39 → **v8.40**。
+
+### AI 設定的「抓取模型」不再只丟 `Header 'Authorization' has invalid value`（應用層 v1.82）
+
+金鑰裡只要有一個注音（實測 `ㄉ22…fds`，U+3109）、全形字、emoji 或控制字元，
+`GET <baseUrl>/models` 的請求**在送出去之前**就被 Bun 的 `fetch` 丟掉（它只收 Latin-1
+的標頭值），設定頁把這句英文原樣貼在紅字裡 —— 看起來像平台壞了，實際上是「金鑰打錯
+一個字」，表現出來就是「抓取模型抓不到」。
+
+- `cubes/official/ai-openai-compatible` **2.2.1**：新增 `apiKeyProblemOf()`，
+  `saveSetting()`／`create()`／`probe()`／`options()` 四個入口都先問一次，回同一句人話
+  並指出**第幾個字**：「API Key 第 1 個字是「ㄉ」（U+3109），不能放進 HTTP 標頭：
+  多半是輸入法沒切回英文，或貼到了別的內容」。**不自動刪字元** —— 金鑰被默默改掉會變成
+  更難查的錯（打不通、但畫面看起來正常）。
+- 存檔時也擋（以前只擋中間的空白／換行、整格貼成網址），所以打錯的字進不了資料庫。
+- 測試：`cubes/official/ai-openai-compatible/src/settings.test.ts` 新增 6 條
+  （注音／全形／emoji 在 `saveSetting()` 擋下、`options()`／`probe()`／`create()` 同一句、
+  正常金鑰的 6 個模型照樣解析）；`bun test` **879 pass**、`bunx tsc --noEmit` 無錯。
+- 實機驗證（`.run/verify-ai-key-error.ts`，帶 session 打真的 HTTP）：
+  `POST /bindings/ai/config/options?source=models` ＋壞金鑰 → **502 但那句人話**；
+  ＋正常金鑰 → **6 個模型**（這台 Lemonade 端點的 `data[].id`）。插槽已用
+  `/bindings/update` 換到 **2.2.1**（設定與金鑰沿用）。
+- 文件：應用層 §4.8.3（新增）記錄這個契約；版本 v1.81 → **v1.82**。
+
+### 總覽拿掉「App 資料庫」卡片（應用層 v1.81）
+
+`db` 插槽是 App 的資料庫，但總覽上緣那張卡（標題、已綁／未綁徽章、「綁定 App 資料庫」按鈕、
+一整段說明）跟下面的**資料庫插槽**是同一件事做兩次：機器人下方的擴充排與「插槽狀態」列表
+本來就各有一條 `/bindings/db` 的入口。所以整張卡移除，只留一行系統庫：
+
+```
+系統庫  /…/data/system.db   [固定路徑，不可改綁]
+```
+
+- `views/overview.ts`：`databaseCard()` → `systemDbLine()`（只有平台範圍、只有路徑那一行，
+  沒有標題、沒有徽章、沒有按鈕）。分頁摘要與 `page-model` facts 一起改成不談「這頁的資料庫」。
+- **留著那一行的理由**：系統庫是平台自己的 21 張表、不是插槽，而且只有這一頁看得到它；
+  它跟「App 的庫」不是同一件事，不是重複。
+- 順手刪掉 `views/developer.ts` 裡沒有人在呼叫的 `overviewPage` import（那個頁面只剩 `adminOverviewPage` 一個呼叫端）。
+- 測試：`bun test` **874 pass**（`GET /overview` 仍看得到「系統庫」）；`bunx tsc --noEmit` 無錯。
+
+### `db` 插槽可以解除綁定；平台當資料庫用的死碼刪掉
+
+上一條只改了文案，行為還是舊的：「畫面給你選『不使用任何 Cube』，路由卻回一句不能解」。
+既然 `db` 是**擁有者 App 的資料庫**、平台不讀它（平台 §3），就沒有理由鎖住解綁：
+
+- **`POST /bindings/:slot` 解除綁定**（`routes/admin.ts`）：拿掉 `db` 的特例。空的
+  `versionId` 現在對 `db` 走一般路徑 —— `deleteBinding()` 刪列（回到「還沒綁」，不是
+  `binding_mode = 'none'`：那是「明確留白」，只有 `audit` 需要，因為
+  `ensureAuditBinding()` 會補回來）。真的需要庫的 App 會在 `verifyBoundScope()` 亮成
+  「缺插槽」，接回去就好 —— 比反過來鎖住解綁誠實。
+- **`DEFINITION_UNBIND_FORBIDDEN`**（`routes/admin.ts`）：`ai`／`db`／`auth` → **`ai`／`auth`**。
+  理由（「空了平台就沒有入口可以修」）對 `db` 不成立。
+- **刪掉 `packages/kernel/src/cube-store.ts`**（151 行）與 `index.ts` 的匯出：那是
+  「把 db-cube 當平台資料庫用」的殘骸（`CubePlatformStore`、`platformDatabaseProblem()`、
+  `supportsPlatformDatabase()`），單節點化之後**全專案零呼叫者**，只剩 `index.ts` 自己在
+  匯出它。留著會讓「平台資料在插槽裡」這個錯覺有程式碼可以背書。
+- **順手刪掉 `packages/kernel/src/platform-tables.ts`**（同一個已消失的功能）：`PLATFORM_TABLES`
+  是「換平台資料庫時照順序搬」的清單，匯出／匯入那條路已經不存在，**全專案零引用**
+  （連測試都沒有）。表名清單只剩 `schema.ts` 的 `SYSTEM_SCHEMA_STATEMENTS`，文件與
+  `.dsh/memory.md` 的「唯一來源」一起改成它。
+- **殘留的「搬資料／重啟」字句**一起修：`services/marketplace-update.ts`（skip 原因原本寫
+  「會處理資料搬移並要求重啟」）、`services/bootstrap.ts`（`SlotUpdate.blockedReason` 與
+  `applySlotUpdates()` 的註解）、`services/audit-sink.ts`（「`db` 沒有綁定平台就跑不起來」）、
+  `views/admin.ts`（「按了也不會成功」）、`routes/admin.ts`（「db 走搬資料庫的專屬流程、
+  不經過 `verifyAgainstScope`」）。
+- **文件同步**：應用層 §3 路由表（`/bindings/:slot` 的「`db` 特殊：不能解除綁定」、
+  `/bindings/:slot/settings` 的「走 `rebindWorkspaceDatabase()`、要求重啟」）、§4.7／§4.9
+  （`ai`／`db`／`auth` → `ai`／`auth`）、平台 §4.4（拿掉 `platformDatabaseProblem()` 那句）。
+
+測試：新增 `routes/bindings-unbind.test.ts` 2 條（`db` 解綁真的刪列並導回「已解除綁定」、
+`audit` 解綁留 `binding_mode = 'none'`）；`bun test` **874 pass**；`bunx tsc --noEmit` 無錯。
+
+### 修正：`db` 插槽的文案全部改成「App 的資料庫」，不是平台的
+
+單節點化之後 `db` 插槽就退成**擁有者 App 的資料庫**（`core: false`、`place: "rack"`，
+插槽定義自己的 `hint` 也這樣寫：`cubes/resources/official/slot.db.json`），平台自己的
+21 張表固定在 `data/system.db`、路徑不可改綁（平台 §3）。但好幾處文案還停在更早的
+「平台庫放在插槽裡、換庫要搬資料」那套模型，讓管理員讀到自相矛盾的兩句話：
+
+- **總覽的資料庫卡**（`views/overview.ts:databaseCard()`）：原本寫「平台資料存在這顆
+  資料庫」與「改用自備資料庫」，沒綁時還用「一切正常、不需要這個插槽」解釋。改成
+  **「App 資料庫／db 插槽 · 選配」**：平台資料在下面那行系統庫（固定路徑），這個插槽
+  是給 App 用的，未綁＝App 還沒有庫可用、不影響平台；按鈕是「綁定 App 資料庫」。
+- **插槽設定頁上方說明**（`views/admin.ts:dbSlotNote()`）：原本寫「這個插槽決定平台
+  資料放在哪個資料庫」＋會搬資料＋ `data/platform.json` 改指向 —— 那條搬移流程在單節點
+  化時就刪了，`data/platform.json` 整個檔案也不再存在。改成「這是 App 的資料庫，不是
+  平台自己的」。
+- **一鍵更新被擋的原因**（`services/bootstrap.ts:UPDATE_BLOCKED`）與 `POST /bindings/db`
+  解除綁定的錯誤訊息（`routes/admin.ts`）：原本寫「搬移平台資料並重啟」「平台沒有資料庫
+  就無法啟動」。改成「換版本等於換掉 App 的資料庫」「資料庫版稽核之類的 App 還在用它」。
+- **市集頁給助手的頁面資料**（`views/admin.ts` 的 `db.platform` 那句）與
+  `services/platform-settings.ts` 的檔頭註解（「存在 db 插槽上」→ 系統庫）一起修。
+- **文件同步**：平台 §4.8（`db` 不自動更新的理由）、應用層 §3 路由表與 §4 設定表單說明、
+  §4.7 更新提示的顏色理由。
+
+測試：`bun test` 872 pass；`bunx tsc --noEmit` 無錯。
+
+### 外觀模板 `ui.json`：設定表單的外觀抽成可替換的資料（應用層 v1.79）
+
+`renderField()` 的六個分支把「怎麼畫」寫死在程式碼裡，想換一套表單外觀只能改平台發版。
+這次把「怎麼畫」抽成一份 JSON，**渲染器仍然只有一個**。模板來源**目前只有內建常數**：
+市集 ui-cube 的接線與 `ui`／`theme` 插槽定義**刻意延後**（先一律用預設外觀，
+見 `.dsh/memory.md` 的待辦），所以這次落地的是引擎與校驗器，不是一條能從市集換皮的路。
+範圍限定在 cube schema 對應的 HTML 元件，不含整站頁面（那需要先把頁面 schema 化）。
+
+**新增 `packages/cube-loader/src/ui-template.ts`**：`UiTemplate`／`UiNode`／`UiPart` 型別、
+`parseUiTemplate()` 校驗器、`classProblem()`，以及跟視圖共用的 class 紀律正則。
+
+**為什麼不是 HTML（整件事的關鍵）**：cube 提供 HTML 字串就得消毒或 iframe 隔離，那是
+`widgets.ts` 記過的三筆成本。模板不是程式碼 —— 它只是一棵「用哪個標籤、套哪些 class、
+照什麼順序放」的樹，HTML 由平台渲染器產生、插值由平台 `esc()`。所以 **schema → HTML
+這條路上沒有位置可以生出 `<script>`**，守住它只需要一條規則：型別裡沒有欄位能承載 HTML。
+
+**六個 part 是契約面**：`label`／`control`／`hint`／`storedNote`／`legend`／`fields`。
+每加一個都是一次平台發版，所以第一版只列這六個。
+
+**界線：模板管「怎麼畫」，不管「送什麼值」**。`writeOnly` 不回填、`locked` 用 `readonly`
+而非 `disabled`、單選 `select` 畫成唯讀文字＋hidden、勾選框沒勾＝false —— 這些仍在
+`views/cube-settings.ts` 的分支裡。`views/ui-template-render.test.ts` 用一份「方角、粗框、
+label 排在 control 後面」的模板逐條驗證換皮之後五條規則全都還在。
+
+**新增 `apps/ai-cubes/src/views/ui-template-builtin.ts`**：內建模板（複製改寫前的 HTML）。
+它在**模組載入時**就過 `parseUiTemplate()`，不合法直接拋 —— 內建模板壞掉是開發期的錯，
+不該留到使用者看到空白表單。選 TS 常數而不是官方 cube：它是渲染器的預設值，不是可移除
+的資源（「移除內建 ui-cube 會怎樣」是沒有答案的問題）。
+
+**校驗擋的**：色階／`dark:`／任何 `#`（含 `bg-[#fff]`）／引號／`url(`；`controls` 五鍵
+必須齊全（不做部分覆蓋，否則內建與外部走兩條路必然漂移）；`field` 的 `control` 恰好一次；
+`grid` 必須是 `div` 且含 `fields`；`group` 必須是 `fieldset` 且含 `legend`＋`fields`
+（`<legend>` 只在 `<fieldset>` 裡有意義）；節點 ≤ 24、巢狀 ≤ 3 層。
+
+**順手修掉一個一直存在但被掩蓋的 bug**：`file-input-bordered`／`file-input-sm` 展開不出
+任何 CSS（`file-` 開頭會被 presetWind4 的 `file:` 變體接走，實測 matched=0）。原本
+`styling.test.ts` 用手抄的 `EMPTY_ALIASES` 名單把它們跳過，而那份名單還誤列了
+`input-sm`／`select-sm`／`checkbox-sm` 這些其實有規則的。現在 `services/uno.ts` 從
+`config.shortcuts` **自己算出**空別名（`EMPTY_SHORTCUT_ALIASES`），手抄名單刪除；
+那兩個 `file-input-*` 也據實改成空別名（與現況一致）。
+
+測試：`packages/cube-loader/src/ui-template.test.ts`（26 條，校驗器）、
+`apps/ai-cubes/src/views/ui-template-render.test.ts`（13 條，渲染與值語義）。全站 872 pass。
+
+### 樣板庫 `views/ui.ts`：卡片／表單卡／欄位／空狀態／工具列（應用層 v1.78）
+
+§4.6.1 定了三層分工，但 L2 那一層原本只有六個零散的函式，而且**沒有目錄** —— 規格寫了
+「先翻 L1、沒有才進 L2」，實際上沒人知道 L2 有什麼，於是每一頁都重寫一次卡片與表單欄位。
+這次把最高頻的重複抽出來，並補上目錄（§4.6.3）。
+
+先看數據（動手前的實際統計）：
+
+| 重複形狀 | 次數 |
+| --- | --- |
+| 手寫 `label-text` 表單欄位 | 60（admin 40、developer 7、public 5…） |
+| 手寫 `card` ＋ `card-body` | 44（admin 16、public 10、developer 5…） |
+| 手寫空狀態 `border-dashed` | 7 |
+
+**新增 `apps/ai-cubes/src/views/ui.ts`**：`panel()`、`formPanel()`、`field()`、`emptyState()`、
+`toolbar()`。全部只用 `--c-*` token、不寫 `dark:`、文字參數一律 `esc()`（`body`／`actions`／
+`control` 不轉義，呼叫端負責）。每個函式的註解都寫了對應的 HyperUI Application UI 元件。
+
+**第一處落地**：`admin.ts` 的「安全刪除舊版」卡（warning tone）改成 `panel()`，形狀與原本
+逐一吻合（`admin-cubes.test.ts` 的兩條斷言不動就過）。
+
+**順手把規範變成閘門**（§4.6.1 的 L0）：新增 `views/ui.test.ts`，驗①樣板輸出的轉義、tone、
+gap、footer、`role="alert"`；②樣板不得出現 Tailwind 色階／`dark:`／十六進位；③樣板用到的每個
+class 都真的產生 CSS；④**掃 `views/` 全部視圖**，字面 class 不得出現色階／`dark:`／十六進位
+（目前 0 筆，正是加閘門最便宜的時候）。
+
+踩到的坑（已寫進 §4.6.3）：`class="…${gapCls ? \` ${gapCls}\` : ""}…"` 這種**嵌套 template
+literal** 會讓 `styling.test.ts` 的 `\$\{[^}]*\}` 提早收尾，殘留的 `:` 被當成 class token 而
+讓既有測試變紅。解法是先把 class 組成變數再塞進 `class`。
+
+驗證：`bun test` **833 pass / 0 fail（74 檔）**、`bunx tsc --noEmit` 乾淨。
+
+### UI 技術棧定案：token → shortcut → HyperUI 三層分工（應用層 v1.77）
+
+「UI 一致」不靠換元件庫，靠**每一種東西只有一處出處**。應用層規劃書補上 §4.6 的技術棧宣告，並新增
+§4.6.1／§4.6.2 兩個小節：
+
+- **§4.6 技術棧（定案）**：`unocss` 66 ＋ `presetWind4()` ＋ Alpine；同時寫明**不要**再引入 Tailwind 本體、
+  daisyUI、Bootstrap／MUI／shadcn，理由是多一套的結果就是同一個按鈕在兩頁長得不一樣。
+- **§4.6.1 三層分工**：L0 `--c-*` 顏色（頁面 HTML 不准出現色階／十六進位）→ L1 `shortcuts`（控制項在兩個
+  以上頁面共用、且會一起改才上搬）→ L2 頁面版型（被第二頁重用才搬進 `views/`）。判斷順序：先翻 L1，
+  沒有才進 L2，都對不上才自創。
+- **§4.6.2 HyperUI 的角色**：L2 的**起點，不是依賴**（MIT，© Mark Mead，非 npm 套件，不裝進 dependencies）。
+  抄 DOM 結構與間距，**不抄色階與 `dark:` 變體**（本站深色靠 `.dark` 祖先 ＋ 變數）；只看 Application UI；
+  出處寫在該段 CSS／view 的註解，不是寫在 CHANGELOG。並記下**偏離原版是允許的**（Setup 5 步、一欄
+  120px 就是實例），理由留在原地。
+
+為什麼不寫一句「用 HyperUI」就好：Setup 步驟列（v1.75）其實已經抄過 HyperUI，但出處只存在於
+`services/uno.ts:219` 與 `views/setup.ts:97` 的註解，§4 沒有任何取用規則。下一頁照著抄，很容易連
+`bg-gray-900` 一起貼進去 —— 顏色就從單一來源變成兩套，深色模式會有一半不跟著換。規則先寫進文件，
+比事後全站掃色階便宜。
+
 ### setup 路徑的舊分頁撞 404：補兩個導回入口（應用層 v1.76）
 
 「按下一步就 404」的真因不是資料、也不是名稱，是**分頁比程式舊**：拆五步時表單從 `POST /setup`
