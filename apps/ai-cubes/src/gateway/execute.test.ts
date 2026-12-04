@@ -409,7 +409,7 @@ describe("executeRun 執行路徑 e2e", () => {
     // 的設定**（`toolNames`），所以這一組測試要自己把它打開 —— 這正是新契約：
     // 平台有幾顆工具不重要，助手沒勾就一顆都拿不到。
     assistantId = seeded.id;
-    await setAssistantTools(["workspace_status"]);
+    await setAssistantTools(["platform_status"]);
 
     // 稽核已經不寫 audit_logs，而是走 audit 插槽；這裡掛上真的 JSONL cube。
     configureAuditSink(await openCubeSink(join(root, "audit")));
@@ -530,7 +530,7 @@ describe("executeRun 執行路徑 e2e", () => {
         expect(payload.output).toContain("Mock");
       } finally {
         // 後面的測試（例如稽核斷言）依賴原本的白名單，跑完要還原。
-        await setAssistantTools(["workspace_status"]);
+        await setAssistantTools(["platform_status"]);
       }
     },
     30000,
@@ -576,7 +576,7 @@ describe("executeRun 執行路徑 e2e", () => {
         expect(detail.chosenIndex).toBe(0);
         expect(detail.count).toBe(2);
       } finally {
-        await setAssistantTools(["workspace_status"]);
+        await setAssistantTools(["platform_status"]);
       }
     },
     30000,
@@ -604,7 +604,7 @@ describe("executeRun 執行路徑 e2e", () => {
         expect(names).toContain("platform_status");
         expect(names).not.toContain("ask_coder");
       } finally {
-        await setAssistantTools(["workspace_status"]);
+        await setAssistantTools(["platform_status"]);
       }
     },
     30000,

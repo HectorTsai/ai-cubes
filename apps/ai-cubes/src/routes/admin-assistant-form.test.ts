@@ -54,9 +54,9 @@ describe("parseAssistantForm：平台工具白名單", () => {
 
   test("勾了幾個就存幾個（複選框要用 getAll，不能用 get）", () => {
     const parsed = parseAssistantForm(
-      formMulti(BASE, { toolNames: ["workspace_status", "workspace_status"] }),
+      formMulti(BASE, { toolNames: ["platform_status", "platform_status"] }),
     );
-    expect(parsed.toolNames).toEqual(["workspace_status", "workspace_status"]);
+    expect(parsed.toolNames).toEqual(["platform_status", "platform_status"]);
   });
 
   test("一個都沒勾＝空陣列（不能用任何工具），不是 undefined", () => {
@@ -65,15 +65,15 @@ describe("parseAssistantForm：平台工具白名單", () => {
 });
 
 describe("parseAssistantForm：推理強度", () => {
-  test("四級都認得；舊值 off／auto 在邊界收斂", () => {
+  test("四級都認得；v1.96 之前的 off／auto 不再是別名，一律落回 medium", () => {
     expect(parseAssistantForm(form({ ...BASE, reasoning: "none" })).reasoning).toBe("none");
     expect(parseAssistantForm(form({ ...BASE, reasoning: "low" })).reasoning).toBe("low");
     expect(parseAssistantForm(form({ ...BASE, reasoning: "high" })).reasoning).toBe("high");
-    expect(parseAssistantForm(form({ ...BASE, reasoning: "off" })).reasoning).toBe("none");
+    expect(parseAssistantForm(form({ ...BASE, reasoning: "off" })).reasoning).toBe("medium");
     expect(parseAssistantForm(form({ ...BASE, reasoning: "auto" })).reasoning).toBe("medium");
   });
 
-  test("沒帶或亂填＝ medium：舊表單與市集 payload 不會突然把思考關掉", () => {
+  test("沒帶或亂填＝ medium：表單與市集 payload 不會突然把思考關掉", () => {
     expect(parseAssistantForm(form(BASE)).reasoning).toBe("medium");
     expect(parseAssistantForm(form({ ...BASE, reasoning: "很慢" })).reasoning).toBe("medium");
   });

@@ -4,7 +4,7 @@ import { createApp, createInternalApp } from "./app";
 import { loadConfig } from "./config";
 import type { Deps } from "./config";
 import { openAuditSink } from "./services/audit-sink";
-import { adoptLegacyOfficialResources, ensureOfficialSlots } from "./services/bootstrap";
+import { ensureOfficialSlots } from "./services/bootstrap";
 import { loadPlatformSettings } from "./services/platform-settings";
 import { loadDownstreamState } from "./services/downstream";
 import { loadUplineState } from "./services/upline";
@@ -67,16 +67,6 @@ if (slotBootstrap.installed.length + slotBootstrap.updated.length > 0) {
 }
 for (const failure of slotBootstrap.failed) {
   console.warn(`[ai-cubes] slot bootstrap failed: ${failure.ref} — ${failure.message}`);
-}
-
-// 舊的官方 Skill / Assistant 沒有來源版本（改版之前裝的）：補上之後市集頁才
-// 比得出「有新版」。
-const adopted = await adoptLegacyOfficialResources(deps);
-if (adopted.adopted.length > 0) {
-  console.log(`[ai-cubes] stamped source version on ${adopted.adopted.length} official resource(s)`);
-}
-for (const failure of adopted.failed) {
-  console.warn(`[ai-cubes] resource source adoption failed: ${failure.ref} — ${failure.message}`);
 }
 
 // 稽核插槽（`audit`）：選配、預設不綁。沒綁就是不做稽核，平台照常跑。

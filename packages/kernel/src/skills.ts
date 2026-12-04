@@ -18,7 +18,7 @@ export interface SkillRecord {
    * 外來版本覆蓋。
    */
   source: string | null;
-  /** 來源條目的版本；舊資料或本機建立的是 `null`（見 `adoptLegacyOfficialResources`）。 */
+  /** 來源條目的版本；本機建立的是 `null`。 */
   sourceVersion: string | null;
   /** 安裝當下的內容雜湊（`hashSkillContent`）。跟現況不同＝管理員在本機改過。 */
   sourceHash: string | null;
@@ -238,31 +238,6 @@ export async function installSkill(
     created: false,
     previousVersion: existing.sourceVersion,
   };
-}
-
-/**
- * 只補來源標記、不動內容。
- *
- * 給「這個 skill 是本次改版之前從市集裝的、所以沒有 source_* 欄位」的舊資料用：
- * 內容跟市集條目一模一樣時，可以確定它就是那一版，補上標記就不必讓管理員
- * 重新安裝一次。內容不一樣時只補 `source`（版本留 NULL，畫面會寫「版本未記錄」
- * 並要求更新前確認），不假裝知道它是哪一版。
- */
-export async function stampSkillSource(
-  store: PlatformStore,
-  id: string,
-  source: Pick<ResourceSourceMeta, "id" | "version">,
-  hash: string | null,
-): Promise<void> {
-  await store.run(
-    `UPDATE skills
-        SET source = ?, source_version = ?, source_hash = ?
-      WHERE id = ?`,
-    source.id,
-    hash ? source.version : null,
-    hash,
-    id,
-  );
 }
 
 const DEFAULT_SKILL = {

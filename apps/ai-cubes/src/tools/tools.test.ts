@@ -130,6 +130,7 @@ describe("runToolCall（宿主端唯一執行入口）", () => {
         hint: "",
         cubeType: "ai-cube",
         core: true,
+        place: "head",
         capabilities: [{ capability: "ai.provider", version: "^1.0" }],
         extraLinks: [],
       },

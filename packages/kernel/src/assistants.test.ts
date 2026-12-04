@@ -126,8 +126,9 @@ describe("assistants CRUD", () => {
 });
 
 describe("頁面 → 助手對應", () => {
-  test("頁面路徑收斂：`*` 與空字串都是 `/`，查詢字串與結尾斜線會被收掉", () => {
-    expect(normalizePageKey("*")).toBe("/");
+  test("頁面路徑收斂：空字串是 `/`，查詢字串與結尾斜線會被收掉", () => {
+    // `*` 是舊寫法，已經不再特別處理：它會變成 `/*`，由 schema 擋下。
+    expect(normalizePageKey("*")).toBe("/*");
     expect(normalizePageKey("")).toBe("/");
     expect(normalizePageKey(null)).toBe("/");
     expect(normalizePageKey("admin/settings")).toBe("/admin/settings");
@@ -534,12 +535,12 @@ describe("平台工具白名單（toolNames）", () => {
     const store = await openStore(":memory:");
     const created = await createAssistant(
       store,
-      input({ toolNames: ["workspace_status"] }),
+      input({ toolNames: ["platform_status"] }),
       null,
     );
-    expect(created.toolNames).toEqual(["workspace_status"]);
+    expect(created.toolNames).toEqual(["platform_status"]);
     expect((await getAssistantBySlug(store, "order-helper"))?.toolNames).toEqual([
-      "workspace_status",
+      "platform_status",
     ]);
 
     const plain = await createAssistant(store, input({ slug: "plain", toolNames: [] }), null);
@@ -553,9 +554,9 @@ describe("平台工具白名單（toolNames）", () => {
     const granted = await updateAssistant(
       store,
       created.id,
-      input({ toolNames: ["workspace_status"] }),
+      input({ toolNames: ["platform_status"] }),
     );
-    expect(granted.toolNames).toEqual(["workspace_status"]);
+    expect(granted.toolNames).toEqual(["platform_status"]);
     const revoked = await updateAssistant(store, created.id, input({ toolNames: [] }));
     expect(revoked.toolNames).toEqual([]);
     await store.close();
@@ -563,7 +564,7 @@ describe("平台工具白名單（toolNames）", () => {
 
   test("舊資料列沒有這個欄位（NULL）＝不能用任何工具，不是「全部開放」", async () => {
     const store = await openStore(":memory:");
-    const created = await createAssistant(store, input({ toolNames: ["workspace_status"] }), null);
+    const created = await createAssistant(store, input({ toolNames: ["platform_status"] }), null);
     // 模擬 migration 之後的舊資料列：欄位存在但沒寫過值。
     await store.run("UPDATE assistants SET tool_names = NULL WHERE id = ?", created.id);
     expect((await getAssistantBySlug(store, "order-helper"))?.toolNames).toEqual([]);
@@ -582,7 +583,7 @@ describe("平台工具白名單（toolNames）", () => {
     await updateAssistant(
       store,
       installed.assistant.id,
-      input({ toolNames: ["workspace_status"] }),
+      input({ toolNames: ["platform_status"] }),
     );
 
     const next = input({ systemPrompt: "你是訂單助手（新版）。", toolNames: [] });
@@ -592,7 +593,7 @@ describe("平台工具白名單（toolNames）", () => {
       hash: hashAssistantContent(next),
     });
     expect(updated.assistant.systemPrompt).toContain("新版");
-    expect(updated.assistant.toolNames).toEqual(["workspace_status"]);
+    expect(updated.assistant.toolNames).toEqual(["platform_status"]);
     await store.close();
   });
 
@@ -604,14 +605,14 @@ describe("平台工具白名單（toolNames）", () => {
       version: "1.0.0",
       hash: hashAssistantContent(first),
     });
-    expect(hashAssistantContent(input({ toolNames: ["workspace_status"] }))).toBe(
+    expect(hashAssistantContent(input({ toolNames: ["platform_status"] }))).toBe(
       hashAssistantContent(input({ toolNames: [] })),
     );
 
     const granted = await updateAssistant(
       store,
       installed.assistant.id,
-      input({ toolNames: ["workspace_status"] }),
+      input({ toolNames: ["platform_status"] }),
     );
     expect(assistantIsLocallyModified(granted)).toBe(false);
     // 真正的內容改動才算分支。

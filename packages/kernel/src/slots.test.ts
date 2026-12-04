@@ -15,13 +15,7 @@ import type { SlotDefinition } from "@aicubes/shared";
 import { openStore } from "./db";
 import { getSlot, getSlotByCubeType, installSlot, listSlots, removeSlot } from "./slots";
 
-/**
- * `extraHref`／`extraLabel` 是 v7.18 以前的舊欄位（`SlotDefinition` 已經不收），
- * 測試要模擬「市集上還掛著舊格式資源」時直接塞進 patch。
- */
-function definition(
-  patch: Partial<SlotDefinition> & { extraHref?: string; extraLabel?: string } = {},
-): SlotDefinition {
+function definition(patch: Partial<SlotDefinition> = {}): SlotDefinition {
   return {
     key: "audit",
     name: "稽核插槽",
@@ -29,6 +23,7 @@ function definition(
     hint: "稽核日誌的儲存後端",
     cubeType: "audit-cube",
     core: false,
+    place: "platform",
     capabilities: [{ capability: "audit.entry", version: "^1.0" }],
     extraLinks: [],
     ...patch,
@@ -95,6 +90,19 @@ describe("installSlot", () => {
     expect(stored?.definition.optionalCapabilities?.[0]?.capability).toBe("audit.query");
     // 就地更新：不會多一列。
     expect((await listSlots(store)).length).toBe(1);
+    await store.close();
+  });
+
+  test("沒有 place 的定義裝不進來（三組必填，沒有預設值）", async () => {
+    const store = await memoryStore();
+    const { place: _ignored, ...withoutPlace } = definition();
+    await expect(
+      installSlot(store, {
+        resourceId: "official.slot.audit",
+        version: "1.0.0",
+        definition: withoutPlace as unknown as SlotDefinition,
+      }),
+    ).rejects.toThrow("place");
     await store.close();
   });
 
@@ -227,86 +235,12 @@ describe("附屬頁面（extraLinks）", () => {
     await store.close();
   });
 
-  test("舊格式（extraHref／extraLabel）安裝時併進 extraLinks，畫面不會掉連結", async () => {
-    const store = await memoryStore();
-    const result = await installSlot(store, {
-      resourceId: "official.slot.audit",
-      version: "1.1.0",
-      definition: definition({ extraHref: "/admin/audit", extraLabel: "稽核紀錄" }),
-    });
-    expect(result.slot.definition.extraLinks).toEqual([
-      { href: "/admin/audit", label: "稽核紀錄" },
-    ]);
-    // 舊欄位不再寫回 definition_json：下游只看得到一種形狀。
-    expect(JSON.stringify(result.slot.definition)).not.toContain("extraHref");
-    await store.close();
-  });
-
-  test("舊欄位只寫一半（有 href 沒 label）在安裝時就被擋下", async () => {
-    const store = await memoryStore();
-    await expect(
-      installSlot(store, {
-        resourceId: "official.slot.audit",
-        version: "1.1.0",
-        definition: definition({ extraHref: "/admin/audit" }),
-      }),
-    ).rejects.toThrow("必須成對");
-    await store.close();
-  });
-
-  test("舊資料列（definition_json 還留著 extraHref）讀出來同樣有 extraLinks", async () => {
-    const store = await memoryStore();
-    // 模擬 v9 寫進去的列：definition_json 是舊格式、extra_links_json 是 NULL。
-    await store.run(
-      `INSERT INTO slots
-        (\`key\`, resource_id, name, hint, cube_type, is_core, place,
-         capabilities_json, optional_capabilities_json, extra_links_json,
-         sort_order, version, definition_json, installed_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      "audit",
-      "official.slot.audit",
-      "稽核插槽",
-      "",
-      "audit-cube",
-      0,
-      "rack",
-      "[]",
-      "[]",
-      null,
-      80,
-      "1.1.0",
-      JSON.stringify({
-        key: "audit",
-        name: "稽核插槽",
-        hint: "",
-        cubeType: "audit-cube",
-        core: false,
-        place: "rack",
-        capabilities: [],
-        extraHref: "/admin/audit",
-        extraLabel: "稽核紀錄",
-        sortOrder: 80,
-      }),
-      Date.now(),
-      Date.now(),
-    );
-    const stored = await getSlot(store, "audit");
-    expect(stored?.definition.extraLinks).toEqual([
-      { href: "/admin/audit", label: "稽核紀錄" },
-    ]);
-    expect(stored?.definition.extraLinks ?? []).toHaveLength(1);
-    // `place` 一併升級：那時候記的是身體部位（`rack`＝下方那一排），現在是群組
-    // （`dev`＝開發插槽）。不轉換的話這一列會在綁定頁上整塊消失。
-    expect(stored?.definition.place).toBe("dev");
-    await store.close();
-  });
-
   test("升版以新定義為準：舊的連結不會殘留", async () => {
     const store = await memoryStore();
     await installSlot(store, {
       resourceId: "official.slot.audit",
       version: "1.1.0",
-      definition: definition({ extraHref: "/admin/audit", extraLabel: "稽核紀錄" }),
+      definition: definition({ extraLinks: [{ href: "/admin/audit", label: "稽核紀錄" }] }),
     });
     const result = await installSlot(store, {
       resourceId: "official.slot.audit",

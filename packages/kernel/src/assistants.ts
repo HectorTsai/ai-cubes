@@ -443,27 +443,6 @@ export async function installAssistant(
   };
 }
 
-/**
- * 只補來源標記、不動內容（舊資料回收用；規則跟 `stampSkillSource` 一樣：
- * 內容對得上才補版本，對不上只補來源）。
- */
-export async function stampAssistantSource(
-  store: PlatformStore,
-  id: string,
-  source: Pick<ResourceSourceMeta, "id" | "version">,
-  hash: string | null,
-): Promise<void> {
-  await store.run(
-    `UPDATE assistants
-        SET source = ?, source_version = ?, source_hash = ?
-      WHERE id = ?`,
-    source.id,
-    hash ? source.version : null,
-    hash,
-    id,
-  );
-}
-
 /* ------------------------------------------------------------------ */
 /* 頁面 → 助手對應                                                      */
 /* ------------------------------------------------------------------ */
@@ -474,8 +453,7 @@ export const ROOT_PAGE_KEY = "/";
 /**
  * 把使用者／管理員給的頁面路徑收斂成對應表的鍵。
  *
- * - 空字串、舊寫法 `*` → `/`（`*` 是 2026-11-22 之前「全域預設」的鍵，migration 9
- *   會把舊資料轉成 `/`；這裡再收一次，避免表單貼上舊值就多一條死對應）
+ * - 空字串 → `/`（預設那一條）
  * - 查詢字串與 `#hash` 不是頁面的一部分（`/admin/settings?tab=site` → `/admin/settings`）
  * - 補上開頭的 `/`、收掉重複與結尾的 `/`
  */
@@ -483,7 +461,7 @@ export function normalizePageKey(raw: string | null | undefined): string {
   let value = (raw ?? "").trim();
   const cut = value.search(/[?#]/);
   if (cut >= 0) value = value.slice(0, cut);
-  if (value === "" || value === "*") return ROOT_PAGE_KEY;
+  if (value === "") return ROOT_PAGE_KEY;
   if (!value.startsWith("/")) value = `/${value}`;
   value = value.replace(/\/{2,}/g, "/");
   if (value.length > 1 && value.endsWith("/")) value = value.slice(0, -1);

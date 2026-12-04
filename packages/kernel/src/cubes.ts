@@ -614,23 +614,16 @@ function selectSkills(
 }
 
 /**
- * 改過名的工具：助手設定裡存的是舊名字，改版後不該讓它**安靜地**失去能力。
- *
- * `workspace_status` → `platform_status`（單節點之後沒有「工作區」了）。留著這張
- * 表，既有的助手不必重勾一次；新設定一律寫新名字。
- */
-const LEGACY_TOOL_NAMES: Record<string, string> = {
-  workspace_status: "platform_status",
-};
-
-/**
- * 助手有沒有勾這顆工具（含改名前後的相容）。
+ * 助手有沒有勾這顆工具。
  *
  * 畫面與計畫**共用同一份判斷**：只有一條規則時，就不會出現「畫面上沒打勾、
  * 執行時卻有效」或反過來——那兩種不一致都會讓人存一次檔就默默改掉能力。
+ *
+ * 只比對名字本身：`workspace_status` 已正名為 `platform_status`，舊名字不再算
+ * 勾選（資料與程式一起換掉了）。
  */
 export function assistantUsesTool(toolNames: readonly string[], name: string): boolean {
-  return toolNames.some((stored) => stored === name || LEGACY_TOOL_NAMES[stored] === name);
+  return toolNames.includes(name);
 }
 
 /**

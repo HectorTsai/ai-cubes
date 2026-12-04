@@ -173,7 +173,7 @@ describe("頁面資料含清單：Skills 與 Assistants", () => {
             name: "頁面助手",
             useTools: true,
             skillSlugs: ["tone-formal"],
-            toolNames: ["workspace_status"],
+            toolNames: ["platform_status"],
           }),
           // 沒有勾工具的那一種：facts 要明講「不使用工具」，不要留空白讓人誤會。
           assistant({ id: "ast_2", name: "純聊天助手", useTools: false }),
@@ -185,7 +185,7 @@ describe("頁面資料含清單：Skills 與 Assistants", () => {
       }),
     );
     const facts = model.facts.join("\n");
-    expect(facts).toContain("頁面助手（啟用，本機建立，Skill 1 個，平台工具 workspace_status）");
+    expect(facts).toContain("頁面助手（啟用，本機建立，Skill 1 個，平台工具 platform_status）");
     expect(facts).toContain("純聊天助手（啟用，本機建立，不帶 Skill，不使用工具）");
     expect(facts).toContain("/ → 頁面助手");
     expect(facts).toContain("/overview → 頁面助手");

@@ -1152,9 +1152,8 @@ export function decodeResourceEnvelope(
 /**
  * 解析市集上的 Skill / Assistant payload。
  *
- * 抽出來給兩條路共用：下載安裝，以及開機時回收舊資料的來源版本
- * （`adoptLegacyOfficialResources`）—— 兩邊若各寫一份 zod 驗證，遲早會有一邊
- * 忘記改。
+ * 抽出來給兩條路共用：市集下載安裝，以及貨架匯入 —— 兩邊若各寫一份 zod 驗證，
+ * 遲早會有一邊忘記改。
  */
 export function parseSkillPayload(bytes: Uint8Array): SkillInput {
   const parsed = skillSchema.safeParse(decodeResourceEnvelope(bytes, "skill").payload);

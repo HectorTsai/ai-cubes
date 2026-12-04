@@ -216,7 +216,7 @@ export function parseAssistantForm(form: FormData) {
     allowedModalities: form.getAll("allowedModalities").map(String),
     maxInputBytes: Number(get("maxInputBytes") || 32768),
     maxMessages: Number(get("maxMessages") || 32),
-    // 推理強度（v1.96）：四級；舊表單送來的 auto／off 在 `normalizeReasoningLevel` 收斂。
+    // 推理強度（v1.96）：四級；表單送來的其他值一律 `medium`（`normalizeReasoningLevel`）。
     reasoning: normalizeReasoningLevel(get("reasoning")),
     // 對話歷史由助手自己宣告（`assistantHistorySchema`）：沒填＝不留。
     // `scope` 決定紀錄屬於一頁還是全站：頁面助手用 `page`，聊天助手用 `global`。
@@ -3068,7 +3068,7 @@ export function adminRoutes(deps: Deps) {
         `/assistants?error=${encodeURIComponent(parsed.error.issues[0]?.message ?? "輸入不正確")}`,
       );
     }
-    // `/` 是預設；舊寫法 `*` 也收斂成 `/`，避免表單貼上舊值就多一條死對應。
+    // `/` 是預設；schema 只收以 `/` 開頭的路徑，`*` 這種舊寫法會被擋下。
     const pageKey = normalizePageKey(parsed.data.pageKey);
     const assistant = (await listAssistants(deps.store)).find(
       (item) => item.slug === parsed.data.assistantSlug,

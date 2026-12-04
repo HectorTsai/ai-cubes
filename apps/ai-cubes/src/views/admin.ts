@@ -65,6 +65,10 @@ const typeNames: Record<string, string> = {
   "store-cube": "Store",
   "auth-cube": "Auth",
   "audit-cube": "Audit",
+  "coder-cube": "Coder",
+  "downstream-cube": "Downstream",
+  "embedding-cube": "Embedding",
+  "systemone-cube": "System One",
   "schedule-cube": "Schedule",
   "tool-cube": "Tool",
   skill: "Skill",
@@ -238,8 +242,14 @@ const MARKETPLACE_TYPE_ORDER = [
   "audit-cube",
   // 排程插槽（`official.schedule.basic`）原本不在這張表裡：它會掉到「未知類型」
   // 分組、chip 直接顯示原始型別 `schedule-cube`（實測截圖可見）。補進來才跟其他
-  // 分類一樣有英文標籤，也排在固定的位置。
+  // 分類一樣有英文標籤，也排在固定的位置。同樣的漏法後來又在 `coder-cube`／
+  // `systemone-cube`／`embedding-cube`／`downstream-cube` 上發生過一次，所以這張
+  // 表要跟 `cubes/resources/official/slot.*.json` 的 `cubeType` 對得上。
   "schedule-cube",
+  "systemone-cube",
+  "embedding-cube",
+  "downstream-cube",
+  "coder-cube",
   "tool-cube",
   "skill",
   "assistant",

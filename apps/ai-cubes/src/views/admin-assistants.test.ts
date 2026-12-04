@@ -91,9 +91,10 @@ describe("頁面 → 助手：/ 就是預設", () => {
     expect(html).not.toContain("代表全域預設");
   });
 
-  test("舊資料的 `*` 也當成預設顯示（migration 前後都看得懂）", () => {
-    const html = page({ pages: [{ pageKey: "*", assistantId: PAGE_HELPER.id }] });
+  test("預設那一條（`/`）在表上就寫 `/`，不再有 `*` 這種寫法", () => {
+    const html = page({ pages: [{ pageKey: "/", assistantId: PAGE_HELPER.id }] });
     expect(html).not.toContain("還沒有預設助手");
+    expect(html).not.toContain("代表全域預設");
   });
 });
 
@@ -165,7 +166,7 @@ describe("助手編輯頁：可用工具（平台提供）", () => {
       assistant: assistant({
         id: "ast_t",
         slug: "tool-helper",
-        toolNames: ["workspace_status"],
+        toolNames: ["platform_status"],
       }),
       skills: [],
     });

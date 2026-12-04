@@ -19,31 +19,36 @@ export const REASONING_LEVELS = ["none", "low", "medium", "high"] as const;
 export type ReasoningLevel = (typeof REASONING_LEVELS)[number];
 
 /**
- * 把助手欄位裡的值收斂成四級。
+ * 把助手欄位裡的值收斂成四級：只認 `REASONING_LEVELS`，其他（缺值、壞掉的表單值）
+ * 一律 `medium`。
  *
- * v1.95 只有 `auto`／`off`：`auto` 代表「交給模型」（思考型模型預設會想），收斂成
- * `medium`；`off` 代表直接回答，收斂成 `none`。其他壞值一律 `medium`（維持舊行為）。
+ * 這是**表單與資料庫的退路**，不是版本相容層：v1.96 之前的 `auto`／`off` 已經從
+ * 資料與程式裡清掉，不再轉換。
  */
 export function normalizeReasoningLevel(value: unknown): ReasoningLevel {
   if (value === "none" || value === "low" || value === "medium" || value === "high") return value;
-  if (value === "off") return "none";
   return "medium";
 }
 
-/** 內建 Cube 類型；僅作為 autocomplete 與內建邏輯使用，不是白名單。 */
+/**
+ * 內建 Cube 類型（目前官方插槽用到的那幾個）；僅作為 autocomplete 使用，**不是白名單**
+ * —— 真正的合法性由 `CubeType` 的樣板字面值（`<slot>-cube`）決定。新增插槽時順手補一筆，
+ * 補漏了也不影響執行。
+ */
 export const CORE_CUBE_TYPES = [
-  "db-cube",
-  "ai-cube",
   "agent-cube",
+  "ai-cube",
+  "audit-cube",
   "auth-cube",
-  "policy-cube",
-  "store-cube",
-  "marketplace-cube",
-  "schedule-cube",
-  "tool-cube",
-  "embedding-cube",
-  "systemone-cube",
+  "coder-cube",
+  "db-cube",
   "downstream-cube",
+  "embedding-cube",
+  "marketplace-cube",
+  "policy-cube",
+  "schedule-cube",
+  "store-cube",
+  "systemone-cube",
 ] as const;
 
 export type CoreCubeType = (typeof CORE_CUBE_TYPES)[number];
@@ -77,54 +82,13 @@ export type Slot = string;
  *   `systemone`（核心），以及選配的 `audit`／`upline`／`downstream`／`marketplace`。
  * - `dev`：給 cube／工具／擁有者 App 用的插槽 —— `auth`／`db`／`store`／`coder`。
  *
- * 舊版（≤ v8.42）記的是**身體部位**（`body`／`handLeft`／`handRight`／`footLeft`／
- * `footRight`／`rack`）。「可用肢體用完就是上限」以及「加一個插槽要先決定它長在
- * 哪個肢體」都是那套模型的副作用，所以改成三組語意 —— 之後加插槽只需要決定它屬於
- * 哪一組。舊值由 `packages/kernel/src/slots.ts` 的 `normalize()` 轉換。
+ * 這三組是**必填**的（`slotDefinitionSchema` 的 `place` 沒有預設值）：沒有歸屬的
+ * 插槽在機器人上畫不出來，等於在綁定頁消失，所以安裝時就要求宣告。之後加插槽只
+ * 需要決定它屬於哪一組。
  */
 export const SLOT_PLACES = ["head", "platform", "dev"] as const;
 
 export type SlotPlace = (typeof SLOT_PLACES)[number];
-
-/**
- * 舊版 `place` 值 → 新值（`normalize()` 用）。
- *
- * **不能只改值域**：DB 裡已安裝的插槽定義還帶著這些舊值，升級後第一次讀取就會被
- * `slotPlaceSchema` 擋掉（等於整個綁定頁壞掉）。`head` 是新舊同名，留著是為了讓這張
- * 表自己就是完整的對照，不必回頭查歷史。
- */
-export const LEGACY_SLOT_PLACES: Readonly<Record<string, SlotPlace>> = {
-  head: "head",
-  // `body` 舊版只給 `agent` 用，而 `agent` 的新家就是頭（跟 `ai` 一起）。
-  body: "head",
-  handLeft: "platform",
-  handRight: "platform",
-  footLeft: "platform",
-  footRight: "platform",
-  // `rack` 舊版混了「平台選配」（稽核／上下線／市集）與「開發」（驗證／資料庫／
-  // 儲存／程式碼），只憑值分不出來。一律先放 `dev`（下方那一排，仍然點得到），
-  // 等插槽定義更新到新版就會各自歸位 —— 那四個平台選配的定義版本都已經升了。
-  rack: "dev",
-};
-
-/**
- * 把 `place` 換成新群組：已經是合法值就原樣回傳，認不得的值也原樣回傳（讓 schema
- * 去擋，回錯訊息比默默改成 `dev` 好）。
- *
- * schema（市集 payload）與 kernel（DB 舊列）共用這一個函式 —— 兩邊各寫一份對照表
- * 一定會有一邊忘記更新。
- */
-export function migrateSlotPlace(value: string): string {
-  if ((SLOT_PLACES as readonly string[]).includes(value)) return value;
-  return LEGACY_SLOT_PLACES[value] ?? value;
-}
-
-/** 讀 DB 用：缺值或認不得的值都退成 `dev`（選配插槽那一排），不讓一列壞資料擋住整頁。 */
-export function resolveSlotPlace(value: string | undefined): SlotPlace {
-  if (!value) return "dev";
-  const migrated = migrateSlotPlace(value);
-  return (SLOT_PLACES as readonly string[]).includes(migrated) ? (migrated as SlotPlace) : "dev";
-}
 
 /** `bound` = 綁了這一顆；`none` = 明確留白。沒有「交還上層」了（單節點沒有繼承）。 */
 export type BindingMode = "bound" | "none";
@@ -183,8 +147,8 @@ export interface SlotDefinition {
    * 選配插槽（`audit`、`sandbox`…）不影響就緒，沒綁就是該能力不存在。
    */
   core: boolean;
-  /** 畫在機器人哪個部位；預設 `rack`（擴充排）。 */
-  place?: SlotPlace;
+  /** 歸屬群組（`head`／`platform`／`dev`）；必填，見 `SLOT_PLACES`。 */
+  place: SlotPlace;
   /** 綁定時**必須**由這顆 Cube 的 `provides` 滿足的 API。 */
   capabilities: CubeCapability[];
   /**

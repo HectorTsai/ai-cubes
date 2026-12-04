@@ -96,10 +96,8 @@ describe("selectToolsForLayer（助手白名單 × 執行層）", () => {
     }
   });
 
-  test("改過名的舊工具名仍算勾了（workspace_status → platform_status）", () => {
+  test("舊工具名不算勾了（workspace_status 已正名 platform_status）", () => {
     const assistant = assistantWith(["workspace_status"]);
-    expect(selectToolsForLayer(tools, assistant, "agent").map((tool) => tool.name)).toEqual([
-      "platform_status",
-    ]);
+    expect(selectToolsForLayer(tools, assistant, "agent")).toEqual([]);
   });
 });

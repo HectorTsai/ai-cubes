@@ -5,21 +5,15 @@ import {
   getBinding,
   getInstallation,
   getInstallationSecret,
-  hashAssistantContent,
-  hashSkillContent,
-  listAssistants,
   listCubeVersions,
   listImmutableSettings,
   listInstallationSecrets,
-  listSkills,
   listSlots,
   UPLINE_SLOTS,
   missingRequiredSlots,
   resolveSlot,
   resolveSlotDetail,
   setBinding,
-  stampAssistantSource,
-  stampSkillSource,
   recordImmutableSettings,
   upsertInstallationSecret,
   verifyAgainstScope,
@@ -27,7 +21,6 @@ import {
 } from "@aicubes/kernel";
 import type { InstalledSlot, InstallationView, Paths } from "@aicubes/kernel";
 import { configReadiness, loadConfigSchema } from "@aicubes/cube-loader";
-import { loadShelfMarketplace, parseAssistantPayload, parseSkillPayload } from "./marketplace";
 import { installShelfEntries } from "./shelf-import";
 import type { ShelfBootstrapResult } from "./shelf-import";
 import { Errors, compareVersions } from "@aicubes/shared";
@@ -93,8 +86,8 @@ export interface SlotStatus {
   /**
    * 插槽自己的附屬頁面（可能多條：稽核紀錄、匯出、報表⋯⋯）。
    *
-   * 空陣列＝沒有附屬頁面。來源是插槽定義的 `extraLinks`，`installSlot()` 已經
-   * 把舊格式（單一條 `extraHref`／`extraLabel`）正規化成陣列，這裡不必再處理。
+   * 空陣列＝沒有附屬頁面。來源是插槽定義的 `extraLinks`（`installSlot()` 已經
+   * 過 schema，形狀固定，這裡不必再處理）。
    */
   extraLinks: SlotExtraLink[];
   bound: boolean;
@@ -493,117 +486,4 @@ export async function ensureOfficialSlots(
   options: { missingOnly?: boolean } = {},
 ): Promise<SlotBootstrapResult> {
   return installShelfEntries(deps, { kinds: ["slot"], missingOnly: options.missingOnly });
-}
-
-export interface LegacyAdoptResult {
-  /** 補上來源版本的資源（`skill.<slug>` / `assistant.<slug>`）。 */
-  adopted: string[];
-  failed: { ref: string; message: string }[];
-}
-
-/**
- * 把「本次改版之前就裝好的官方 Skill / Assistant」補上來源版本。
- *
- * 舊的 `skills` / `assistants` 沒有 `source_*` 欄位，所以市集頁只能顯示
- * 「已安裝」、管理員也無從得知自己有新版可更新。這裡在開機時做一次性回收：
- *
- * - **內容跟市集條目一模一樣** → 可以確定就是那一版，補上 `source`、版本與雜湊。
- * - **內容不一樣** → 只補 `source`（版本留 `null`）。它可能是管理員改過、也可能
- *   是很舊的版本，兩者都無法證明；畫面上會寫「版本未記錄」並在更新前要求確認。
- * - **市集上找不到同名條目** → 不動（本機建立的資源）。
- *
- * 只有「有 `source` 為 `null` 的列」才會去打市集，補完之後每次開機就是一句
- * `SELECT`；不會每次開機都去拉清單。
- */
-export async function adoptLegacyOfficialResources(deps: Deps): Promise<LegacyAdoptResult> {
-  const result: LegacyAdoptResult = { adopted: [], failed: [] };
-  const [skills, assistants] = await Promise.all([
-    listSkills(deps.store),
-    listAssistants(deps.store),
-  ]);
-  const legacySkills = skills.filter((skill) => skill.source === null);
-  const legacyAssistants = assistants.filter((assistant) => assistant.source === null);
-  if (legacySkills.length === 0 && legacyAssistants.length === 0) return result;
-
-  // 來源版本只有一個地方查得到：**我的貨架**（官方資源就是從那裡裝進來的）。
-  // 以前這裡讀市集，而市集讀的也是貨架 —— v1.52 起直接讀貨架，不繞那一圈。
-  let loaded;
-  try {
-    loaded = loadShelfMarketplace(deps);
-  } catch (error) {
-    result.failed.push({ ref: "shelf", message: (error as Error).message });
-    return result;
-  }
-
-  let entries;
-  try {
-    entries = await loaded.cube.listCubes();
-  } catch (error) {
-    result.failed.push({ ref: "marketplace.index", message: (error as Error).message });
-    return result;
-  }
-
-  for (const entry of entries) {
-    const kind = entry.kind ?? "cube";
-    if (kind !== "skill" && kind !== "assistant") continue;
-    if (kind === "skill" && legacySkills.length === 0) continue;
-    if (kind === "assistant" && legacyAssistants.length === 0) continue;
-    try {
-      const bytes = new Uint8Array(await loaded.cube.fetchCube(entry.id));
-      if (kind === "skill") {
-        const payload = parseSkillPayload(bytes);
-        const existing = legacySkills.find((skill) => skill.slug === payload.slug);
-        if (!existing) continue;
-        const matches =
-          hashSkillContent({
-            slug: existing.slug,
-            name: existing.name,
-            description: existing.description,
-            content: existing.content,
-            enabled: existing.enabled,
-          }) === hashSkillContent(payload);
-        await stampSkillSource(
-          deps.store,
-          existing.id,
-          { id: entry.id, version: entry.version },
-          matches ? hashSkillContent(payload) : null,
-        );
-        result.adopted.push(`skill.${payload.slug}`);
-      } else {
-        const payload = parseAssistantPayload(bytes);
-        const existing = legacyAssistants.find((assistant) => assistant.slug === payload.slug);
-        if (!existing) continue;
-        const matches =
-          hashAssistantContent({
-            slug: existing.slug,
-            name: existing.name,
-            description: existing.description,
-            systemPrompt: existing.systemPrompt,
-            scopeDescription: existing.scopeDescription,
-            outOfScopeReply: existing.outOfScopeReply,
-            skillSlugs: existing.skillSlugs,
-            useTools: existing.useTools,
-            toolNames: existing.toolNames,
-            allowedModalities: existing.allowedModalities,
-            maxInputBytes: existing.maxInputBytes,
-            maxMessages: existing.maxMessages,
-            history: existing.history,
-            enabled: existing.enabled,
-          }) === hashAssistantContent(payload);
-        await stampAssistantSource(
-          deps.store,
-          existing.id,
-          { id: entry.id, version: entry.version },
-          matches ? hashAssistantContent(payload) : null,
-        );
-        result.adopted.push(`assistant.${payload.slug}`);
-      }
-    } catch (error) {
-      result.failed.push({
-        ref: `${entry.id}@${entry.version}`,
-        message: (error as Error).message,
-      });
-    }
-  }
-  return result;
 }

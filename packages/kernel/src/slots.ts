@@ -2,7 +2,7 @@
  * 插槽定義的儲存層（`slots`）。
  *
  * 插槽**不是程式碼裡的常數**。每個插槽的定義（吃哪種 cube type、綁定時必須
- * 提供哪些 API、能不能繼承、畫在機器人哪個部位）都存在資料庫，由市集資源
+ * 提供哪些 API、歸屬哪一組）都存在資料庫，由市集資源
  * （`kind: "slot"`）安裝與更新：
  *
  * - 六大核心插槽：官方市集（`official.slot.*`）提供，`core: true`，不可刪除、
@@ -15,8 +15,8 @@
  * 插槽跟 Cube 一樣有版本、可更新，平台不必重新發佈（規劃書 §4.1）。
  */
 
-import { Errors, resolveSlotPlace, slotDefinitionSchema } from "@aicubes/shared";
-import type { CubeCapability, SlotDefinition, SlotExtraLink } from "@aicubes/shared";
+import { Errors, slotDefinitionSchema } from "@aicubes/shared";
+import type { CubeCapability, SlotDefinition } from "@aicubes/shared";
 import type { PlatformStore } from "./platform-store";
 
 /** 官方市集資源的 id 前綴。核心插槽只認這個來源。 */
@@ -51,49 +51,9 @@ interface SlotRow {
   updated_at: number;
 }
 
-/**
- * 舊版（≤ v7.18）插槽定義裡的單一條附屬連結。
- *
- * 市集上可能還掛著舊格式的資源，`definition_json` 裡也還留著這兩個欄位；
- * 讀取與安裝時都經 `normalize()` 併進 `extraLinks`，下游只看得到陣列。
- */
-type LegacyExtraFields = { extraHref?: string; extraLabel?: string };
-
-/**
- * 補齊 schema 的預設值，順便把舊格式的附屬連結升成陣列。
- *
- * `definition_json` 是市集來的那一份，但讀取端不該自己處理 `undefined` ——
- * `place`、`sortOrder`、兩個能力陣列、`extraLinks` 都在這裡一次補完。舊欄位
- * （`extraHref`／`extraLabel`）從此不再寫回，`normalize()` 的輸出只有新形狀。
- */
-function normalize(
-  definition: SlotDefinition & LegacyExtraFields,
-): Required<
-  Pick<
-    SlotDefinition,
-    "place" | "sortOrder" | "capabilities" | "optionalCapabilities" | "extraLinks"
-  >
-> &
-  SlotDefinition {
-  const { extraHref, extraLabel, ...rest } = definition;
-  const extraLinks: SlotExtraLink[] = [...(rest.extraLinks ?? [])];
-  if (extraHref && extraLabel && !extraLinks.some((link) => link.href === extraHref)) {
-    extraLinks.push({ href: extraHref, label: extraLabel });
-  }
-  return {
-    ...rest,
-    place: resolveSlotPlace(rest.place),
-    sortOrder: rest.sortOrder ?? 100,
-    capabilities: rest.capabilities ?? [],
-    optionalCapabilities: rest.optionalCapabilities ?? [],
-    extraLinks,
-  };
-}
-
 function toInstalled(row: SlotRow): InstalledSlot {
-  const parsed = JSON.parse(row.definition_json) as SlotDefinition & LegacyExtraFields;
   return {
-    definition: normalize(parsed),
+    definition: JSON.parse(row.definition_json) as SlotDefinition,
     resourceId: row.resource_id,
     version: row.version,
     installedAt: Number(row.installed_at),
@@ -188,11 +148,14 @@ export async function installSlot(
 ): Promise<InstallSlotResult> {
   const parsed = slotDefinitionSchema.safeParse(input.definition);
   if (!parsed.success) {
+    // 帶上欄位路徑：`place` 這種必填欄位缺少時，只說「Required」等於沒說哪裡錯。
+    const issue = parsed.error.issues[0];
+    const where = issue?.path.join(".");
     throw Errors.badRequest(
-      `插槽定義格式不正確：${parsed.error.issues[0]?.message ?? "未知錯誤"}`,
+      `插槽定義格式不正確：${where ? `${where}：` : ""}${issue?.message ?? "未知錯誤"}`,
     );
   }
-  const definition = normalize(parsed.data);
+  const definition = parsed.data;
 
   if (definition.core && !input.resourceId.startsWith(OFFICIAL_RESOURCE_PREFIX)) {
     throw Errors.badRequest(
@@ -242,7 +205,7 @@ export async function installSlot(
       definition.hint,
       definition.cubeType,
       definition.core ? 1 : 0,
-      definition.place ?? "dev",
+      definition.place,
       JSON.stringify(definition.capabilities),
       JSON.stringify(definition.optionalCapabilities),
       JSON.stringify(definition.extraLinks),
@@ -274,7 +237,7 @@ export async function installSlot(
     definition.hint,
     definition.cubeType,
     definition.core ? 1 : 0,
-    definition.place ?? "dev",
+    definition.place,
     JSON.stringify(definition.capabilities),
     JSON.stringify(definition.optionalCapabilities),
     JSON.stringify(definition.extraLinks),

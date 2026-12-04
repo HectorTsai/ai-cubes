@@ -15,7 +15,6 @@ import {
   hashSkillContent,
   installSkill,
   skillIsLocallyModified,
-  stampSkillSource,
   updateSkill,
 } from "./skills";
 import type { SkillInput } from "./skills";
@@ -93,34 +92,6 @@ describe("installSkill", () => {
     expect(created.source).toBeNull();
     expect(created.sourceVersion).toBeNull();
     expect(skillIsLocallyModified(created)).toBe(false);
-    await store.close();
-  });
-});
-
-describe("stampSkillSource（舊資料回收）", () => {
-  test("內容是官方那一份：補上版本與雜湊", async () => {
-    const store = await openStore(":memory:");
-    const created = await createSkill(store, input(), null);
-    const hash = hashSkillContent(input());
-    await stampSkillSource(store, created.id, { id: "skill.tone-formal", version: "1.1.0" }, hash);
-
-    const after = (await getSkill(store, created.id))!;
-    expect(after.source).toBe("skill.tone-formal");
-    expect(after.sourceVersion).toBe("1.1.0");
-    expect(after.sourceHash).toBe(hash);
-    expect(skillIsLocallyModified(after)).toBe(false);
-    await store.close();
-  });
-
-  test("內容對不上：只補來源，版本留 NULL（不假裝知道是哪一版）", async () => {
-    const store = await openStore(":memory:");
-    const created = await createSkill(store, input({ content: "改過的內容。" }), null);
-    await stampSkillSource(store, created.id, { id: "skill.tone-formal", version: "1.1.0" }, null);
-
-    const after = (await getSkill(store, created.id))!;
-    expect(after.source).toBe("skill.tone-formal");
-    expect(after.sourceVersion).toBeNull();
-    expect(after.sourceHash).toBeNull();
     await store.close();
   });
 });
