@@ -462,7 +462,7 @@ export async function loadOfficialResourceStates(deps: Deps): Promise<OfficialRe
   }
 }
 
-/** 某個 Cube 目前在平台／工作區的安裝狀況（市集卡片用）。 */
+/** 某個 Cube 目前在本機的安裝狀況（市集卡片用）。 */
 export interface InstalledCubeState {
   /** 已安裝的版本（新→舊）。 */
   versions: string[];
@@ -850,7 +850,7 @@ function verifyChecksum(
  * 依條目的 `kind` 分流：
  * - `cube`：檢查配額後解壓、驗證 manifest、寫入 `cube_versions`；
  * - `skill` / `assistant`：市集封套的 `payload` 寫入 `skills` / `assistants`（不是 Cube）；
- * - `slot`：市集封套的 `payload`（插槽定義）寫入 `slots`。七大核心插槽只能
+ * - `slot`：市集封套的 `payload`（插槽定義）寫入 `slots`。六顆核心插槽只能
  *   由官方市集（`official.slot.*`）提供，換版本就是就地更新 —— 這是「插槽改版
  *   不用換平台版本」的落地點（規劃書 §4.1）。
  *

@@ -116,7 +116,7 @@ export function verifyContract(
  * 綁定流程必須先通過此檢查才可改動既有綁定（規劃書 §1.2 / §4.3）。
  *
  * 除了能力（`requires`）之外，也會檢查 manifest 宣告的 `requiresSlots`：
- * 那些插槽在這個範圍（平台／工作區）解析不到綁定時，回傳的 reasons 會指出
+ * 那些插槽在這台機器解析不到綁定時，回傳的 reasons 會指出
  * 是哪一個插槽 —— 使用者要看到「請先綁定資料庫插槽」，不是能力代號。
  */
 export async function verifyAgainstScope(

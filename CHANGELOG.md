@@ -8,6 +8,33 @@
 
 ## [Unreleased]
 
+### 平台規劃書補齊單節點化：三處還在講「工作區庫／BYO」（平台 v8.47）
+
+**問題**：程式的單節點化（一個 `data/system.db`、21 張表、`meta.setup_completed`）早就完成，
+但平台規劃書 §1.1 的「零託管」還在說「工作區資料存在該工作區 `db` 插槽綁定的 db-cube（BYO）、
+系統庫只是 `data/platform.db`（5 張表）」；§1.2 說「綁定全新的 db-cube 時，平台在該庫跑
+`ensureWorkspaceSchema()` 建 16 張表」；§1.3 把初始化旗標寫成 `bootstrap.completed`。三處都與
+§3（權威規格）矛盾，而 `ensureWorkspaceSchema()`／`bootstrap.completed` 在程式裡早已不存在——
+照 §1 做會去找一個不存在的機制。
+
+**做法**：
+
+- **§1.1 零託管**：改成「所有運作資料都在本機 `data/system.db`（21 張表）；擁有者 App 自己的
+  資料在它綁的 `db` 插槽（選配），平台不代建、不託管、不讀取」。
+- **§1.2 資料庫自動初始化**：改成「開機 `openSystemStore()` → `ensureSystemSchema()` 建 21 張表
+  （全部 `CREATE TABLE IF NOT EXISTS`）；綁 `db` 插槽不會替平台建表」。
+- **§1.3**：`bootstrap.completed` → `meta.setup_completed`。
+- **只剩一種歸屬卻還寫兩個範圍的敘述一併清掉**：§1.1 的「這個工作區的 `bindings`」、§4.3 的
+  「平台插槽看平台綁定、工作區插槽看 `resolveSlot`（含可繼承的向上解析）」與「平台綁定、工作區綁定、
+  `verifyBoundScope` 重驗」、§4.8 的「每個平台綁定」、§4.9 的「平台與工作區的綁定一起清掉」。
+- **程式文案／註解**（沒有行為變化）：資源庫頁兩句「沒被任何平台／工作區綁定」→「沒被任何綁定引用」；
+  `services/marketplace.ts` 的「平台／工作區的安裝狀況」→「本機的安裝狀況」；`contract.ts` 的
+  「這個範圍（平台／工作區）」→「這台機器」。
+
+**驗證**：`grep -n '工作區' docs/規劃書.md` 剩下的都是「已作廢／以前」的歷史說明或 §2 名詞對照，
+不再是現行契約；`bunx tsc --noEmit` 乾淨；`bun test` **1101 pass / 0 fail（90 檔）**。
+平台規劃書 v8.46 → **v8.47**；應用層只改「對應平台規劃書」的引用，版本仍是 v2.00.1。
+
 ### 清掉所有相容層：插槽／cube／助手／skill 直接對齊新規格（平台 v8.46／應用層 v2.00.1）
 
 **問題**：專案還沒發布，但程式裡還留著六個「讓舊資料也能跑」的相容層。它們讓規格有兩種答案：

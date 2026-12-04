@@ -248,7 +248,7 @@ async function executeInWorkspace(
   input: ExecuteInput,
   actor: Actor,
 ): Promise<ExecuteResult> {
-  // 平台就緒閘門：核心插槽（8 個）全部綁定後才接受執行請求（規劃書 §6）。
+  // 平台就緒閘門：六顆核心插槽全部解析得到安裝後才接受執行請求（規劃書 §6）。
   if (!(await isPlatformReady(deps.store))) {
     throw Errors.platformNotReady();
   }

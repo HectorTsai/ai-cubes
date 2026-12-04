@@ -162,7 +162,7 @@ export function adminCubesPage(input: {
       ),
       "上方「匯入官方 Cube」上傳 zip：格式是 cube.json + config.schema.json + dist/index.js，系統會檢查 manifest、entry、路徑與壓縮比，通過就立即發布。",
       "每一列右邊的按鈕：已發布的可以「安全下架」（變 security_hold，已綁定的仍可運作但不能再被新綁定），下架的可以「重新發布」。",
-      "「刪除」只有沒被任何平台／工作區綁定的版本可按；綁定中的那一列會是灰色不可按，要先去「總覽」解除。",
+      "「刪除」只有沒被任何綁定引用的版本可按；綁定中的那一列會是灰色不可按，要先去「總覽」解除。",
       "頁面下方可能有「安全刪除舊版」卡片：只列未綁定、且同一個 Cube 已有更新已發布版本的舊版，按下去無法復原。",
     ],
   };
@@ -215,7 +215,7 @@ function safeDeleteCard(plan: { refs: string[]; bytes: number }): string {
     className: "mt-5",
     title: "安全刪除舊版",
     description:
-      "只會刪掉「沒有被任何平台／工作區綁定」而且「同一個 Cube 已經有更新的已發佈版本」的版本。綁定中的版本與每個 Cube 的最新版本都不會被選中；被安全下架、來不及更新到的那一版也不算。",
+      "只會刪掉「沒有被任何綁定引用」而且「同一個 Cube 已經有更新的已發佈版本」的版本。綁定中的版本與每個 Cube 的最新版本都不會被選中；被安全下架、來不及更新到的那一版也不算。",
     actions: `<div class="text-right text-xs text-base-content/60">可刪 ${count} 個 · 釋放約 ${size} KB</div>`,
     body: `<details class="rounded-lg border border-base-300 bg-base-200 px-3 py-2 text-xs">
         <summary class="cursor-pointer text-base-content/70">檢視這 ${count} 個舊版</summary>
@@ -818,10 +818,10 @@ export function adminMarketplacePage(input: {
       : "",
     boundSlots.length > 0
       ? `平台目前已綁定的插槽：${boundSlots.join("、")}。`
-      : "平台目前沒有任何插槽綁定（七個核心插槽要先在「我的貨架」安裝插槽定義，再去總覽選版本）。",
+      : "平台目前沒有任何插槽綁定（六顆核心插槽要先在「我的貨架」安裝插槽定義，再去總覽選版本）。",
     "卡片右下角的按鈕：沒下載是「下載並安裝」；下載了但平台沒綁定是「已下載 vX（未綁定）」加一個「去綁定」；綁定中是「綁定中 vX」，市集有更新版時多一顆「更新」；插槽與 Skill／Assistant 是「已安裝 vX」。",
     "市集保留每個資源的舊版：卡片下方的「其他版本」可以指定安裝舊版（降級要先確認）。Cube 的「更新」會一起把**平台**上這個插槽的綁定換到新版；工作區的安裝不會跟著升。",
-    "插槽定義要先在這一頁安裝，平台才有那個插槽的綁定頁，七大核心插槽必須先安裝才能把平台綁到就緒。",
+    "插槽定義要先在這一頁安裝，平台才有那個插槽的綁定頁，六顆核心插槽必須先安裝才能把平台綁到就緒。",
     "Skill／Assistant 本機改過內容＝分叉：市集不再覆寫（卡片標「本機分支」、不給更新），要回官方版請到它自己的頁面按「還原官方版」，還原到分叉當時那一版。",
     "分類 chip 的順序固定（插槽 → 各類 Cube → Skill → Assistant），點 chip 會在網址加上 ?type=，可以直接分享或上一頁；一頁 9 張卡。點卡片上的名稱會開那一筆的詳細頁（完整說明、每個版本的大小與 checksum）。",
     listingStates

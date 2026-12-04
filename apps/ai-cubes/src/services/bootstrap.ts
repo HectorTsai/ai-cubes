@@ -285,7 +285,7 @@ export async function slotStatuses(store: PlatformStore, paths: Paths): Promise<
 }
 
 /**
- * 工作區就緒＝七個核心插槽在**這個工作區**都解析得到安裝。
+ * 平台就緒＝六顆核心插槽都解析得到安裝。
  *
  * 判定完全交給 `resolveSlot()`，不另寫一套：自己綁的優先、可繼承的落到平台預設、
  * 設成 `none` 的當作沒有。所以 `auth`／`db`／`schedule`／`store` 這四個不可繼承的
