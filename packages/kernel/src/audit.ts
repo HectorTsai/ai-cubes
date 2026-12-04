@@ -68,6 +68,13 @@ const ALLOWED_DETAIL_KEYS = new Set([
   "stream",
   // 設定解鎖（`x-immutable`）：解的是哪一個欄位。
   "key",
+  // 決策模型測試：測到哪一步（`warmup`／`noul`／`choice`／`score`）。
+  "step",
+  // 決策（`decision.decide`）：選了第幾個候選、信心多少。**不含題目與選項的文字**。
+  "chosenIndex",
+  "confidence",
+  // 前處理（`run.preprocess`）：問了幾顆工具（`count`）、最後留了幾顆。
+  "keptCount",
 ]);
 
 function sanitizeDetail(detail: Record<string, unknown>): Record<string, string | number | boolean> {

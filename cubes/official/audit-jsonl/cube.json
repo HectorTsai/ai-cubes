@@ -3,7 +3,7 @@
   "id": "official.audit.jsonl",
   "name": "JSONL 稽核日誌",
   "nameEn": "jsonl-audit-log-cube",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "type": "audit-cube",
   "apiVersion": "^1.0.0",
   "runtime": "inline",

@@ -11,6 +11,7 @@ import type {
   MarketplaceCubeEntry,
   PageModel,
   PlatformSettings,
+  ReasoningLevel,
   SessionUser,
   SlotDefinition,
 } from "@aicubes/shared";
@@ -24,9 +25,12 @@ import type { OverviewStats } from "./overview";
 import { overviewPage } from "./overview";
 import { listFacts } from "./page-facts";
 import { auditFilterBar } from "./audit-bar";
-import { extensionRack, robotSVG, slotState } from "./robot";
+import { extensionRack, robotSVG, slotDialogs, slotState } from "./robot";
+import { panel } from "./ui";
 import { bindingViewTabs } from "./skeleton";
 import { OPTION_PICKER_BOOT, configFormFields, immutableLocksCard } from "./cube-settings";
+import { DECISION_TEST_BOOT, DECISION_TEST_BUTTON_ID, decisionTestDialog } from "./decision-test";
+import { AI_TEST_BOOT, AI_TEST_BUTTON_ID, aiTestDialog } from "./ai-test";
 import type { ConfigSchemaDoc } from "@aicubes/cube-loader";
 import type { ProbeDetail, ProbeFollowUp } from "../services/cube-settings";
 import type {
@@ -37,7 +41,7 @@ import type {
 } from "../services/marketplace";
 import { entryVersions, resourceUpdateState } from "../services/marketplace";
 import { compareVersions } from "@aicubes/shared";
-import { listToolSpecs } from "../tools";
+import { listToolSpecs, slotRequirementOf } from "../tools";
 
 /**
  * 設定頁「測試」結果的畫面形狀。
@@ -199,19 +203,17 @@ function safeDeleteCard(plan: { refs: string[]; bytes: number }): string {
   const count = plan.refs.length;
   const size = (plan.bytes / 1024).toFixed(1);
   const confirmText = `刪除 ${count} 個舊版？此動作無法復原，要恢復只能重新上傳或從市集下載。`;
-  return `<div class="card mt-5 border border-warning bg-base-100">
-    <div class="card-body gap-3">
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 class="font-semibold">安全刪除舊版</h2>
-          <p class="mt-1 max-w-2xl text-xs text-base-content/60">
-            只會刪掉「沒有被任何平台／工作區綁定」而且「同一個 Cube 已經有更新的已發佈版本」的版本。
-            綁定中的版本與每個 Cube 的最新版本都不會被選中；被安全下架、來不及更新到的那一版也不算。
-          </p>
-        </div>
-        <div class="text-right text-xs text-base-content/60">可刪 ${count} 個 · 釋放約 ${size} KB</div>
-      </div>
-      <details class="rounded-lg border border-base-300 bg-base-200 px-3 py-2 text-xs">
+  // 版型走 `ui.ts` 的 `panel()`（§4.6.1 的 L2）：外框、標題列、間距一次決定。
+  // 原本這裡手寫 `card` ＋ `card-body gap-3` ＋ 自組標題列 —— 全站 44 處都這樣寫，
+  // 「同一種卡片」的間距與標題樣式就是這樣一處一處漂走的。
+  return panel({
+    tone: "warning",
+    className: "mt-5",
+    title: "安全刪除舊版",
+    description:
+      "只會刪掉「沒有被任何平台／工作區綁定」而且「同一個 Cube 已經有更新的已發佈版本」的版本。綁定中的版本與每個 Cube 的最新版本都不會被選中；被安全下架、來不及更新到的那一版也不算。",
+    actions: `<div class="text-right text-xs text-base-content/60">可刪 ${count} 個 · 釋放約 ${size} KB</div>`,
+    body: `<details class="rounded-lg border border-base-300 bg-base-200 px-3 py-2 text-xs">
         <summary class="cursor-pointer text-base-content/70">檢視這 ${count} 個舊版</summary>
         <ul class="mt-2 max-h-60 space-y-1 overflow-y-auto font-mono text-[11px] text-base-content/60">
           ${plan.refs.map((ref) => `<li>${esc(ref)}</li>`).join("")}
@@ -219,9 +221,8 @@ function safeDeleteCard(plan: { refs: string[]; bytes: number }): string {
       </details>
       <form method="post" action="/cubes/safe-delete" onsubmit="return confirm('${esc(confirmText)}')">
         <button class="btn btn-outline border-warning text-warning btn-sm" type="submit">刪除這 ${count} 個舊版</button>
-      </form>
-    </div>
-  </div>`;
+      </form>`,
+  });
 }
 
 /** 分類篩選的固定順序：插槽在最前（要先安裝才綁得起來），再 Cube、Skill、Assistant。 */
@@ -794,7 +795,7 @@ export function adminMarketplacePage(input: {
     // 使用者常常是「篩選過的畫面」在問（截圖就是 ?type=db-cube），不講清楚他會覺得
     // 助手在講別的東西（「我只看到 MariaDB 跟 SQLite」）。
     `畫面目前${showState ? `只顯示「${SHOW_STATE_LABEL[showState]}」的` : ""}${filterType ? `只顯示 ${marketplaceTypeName(filterType)} 類` : "顯示全部類別"}的第 ${page} / ${pageCount} 頁（一頁 ${MARKETPLACE_PER_PAGE} 張卡）；其他條目要換頁或點分類 chip。`,
-    "資料庫支援由 db 插槽決定：綁哪一顆 Cube 就支援哪個資料庫。插槽只要求 db.provider（能被當資料庫用），要當平台資料庫（帳號、綁定、稽核都存在那裡）還要 db.platform（多語句 DDL 與交易），不合格的版本在綁定頁就會被擋下。",
+    "資料庫支援由 db 插槽決定：綁哪一顆就支援哪個資料庫；那是 App 用的庫，平台自己的 21 張表固定在 data/system.db。插槽只要求 db.provider，要有 DDL 與交易再另外提供 db.platform，不合格的版本在綁定頁就會被擋下。",
     ...databaseEntries.map(
       (entry) =>
         `Database 條目「${entry.name}」（${entry.id} v${entry.version}，${cubeStateText(entry.id, entry.version)}）：${shortDescription(entry, 150)}`,
@@ -1124,11 +1125,13 @@ export function adminMarketplaceDetailPage(input: {
  * 自己的綁定與設定頁（`/bindings/<slot>`，見 `adminSlotPage`）。
  *
  * 摘要只講身上的基本插槽；擴充排（`place: "rack"`）另外算，不稀釋「x / 6」也不
- * 影響「全部就緒」—— 擴充插槽壞掉不影響基本 aicubes，只是自己那張卡轉紅。
+ * 影響「全部就緒」—— 開發插槽壞掉不影響核心插槽，只是自己那張卡轉紅。
  */
 function robotBlock(statuses: SlotStatus[]): string {
-  const body = statuses.filter((slot) => slot.place !== "rack");
-  const rack = statuses.filter((slot) => slot.place === "rack");
+  // 「身體」＝核心插槽（`core: true`）：就緒判定看的是它，不是 `place`。
+  // `place` 只管畫面分組（頭／身體／下方開發插槽），兩件事刻意分開。
+  const body = statuses.filter((slot) => slot.core);
+  const rack = statuses.filter((slot) => slot.place === "dev");
   const bindable = body.length;
   const bound = body.filter((slot) => slot.bound).length;
   const pending = body.filter((slot) => slot.bound && !slot.error && slot.configured === false).length;
@@ -1147,9 +1150,9 @@ function robotBlock(statuses: SlotStatus[]): string {
       : `<span class="inline-flex items-center gap-1.5 text-base-content/60">${dot("bg-base-300")}已綁定 ${esc(bound)} / ${esc(bindable)}</span>`,
     pending > 0 ? `<span class="text-warning">待設定 ${esc(pending)}</span>` : "",
     broken > 0 ? `<span class="text-error">異常 ${esc(broken)}</span>` : "",
-    rackBroken > 0 ? `<span class="text-error">擴充插槽異常 ${esc(rackBroken)}</span>` : "",
+    rackBroken > 0 ? `<span class="text-error">開發插槽異常 ${esc(rackBroken)}</span>` : "",
     updatable > 0 ? `<span class="text-info">可更新 ${esc(updatable)}</span>` : "",
-    `<span class="text-base-content/50">點機器人的部位或下方插槽，進入那一插槽的綁定與設定</span>`,
+    `<span class="text-base-content/50">點頭或身體開插槽清單，或點下方的開發插槽</span>`,
   ]
     .filter(Boolean)
     .join(`<span class="text-base-content/30"> · </span>`);
@@ -1170,12 +1173,16 @@ function robotBlock(statuses: SlotStatus[]): string {
   return `
     <div class="mb-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs">${summary}</div>
     <div class="mx-auto w-full max-w-2xl">${robotSVG(statuses)}</div>
+    ${slotDialogs(statuses)}
     <div class="mt-3">${extensionRack(statuses)}</div>
     <div class="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-base-content/50" aria-hidden="true">${legend}</div>
     <p class="mb-6 mt-2 text-center text-[11px] text-base-content/50">
-      左手是嵌入模型（<span class="font-mono">embedding</span>）、右手是決策模型（<span class="font-mono">systemone</span>）：
-      兩隻手都是插槽，沒綁就是灰的。借上線的只有頭、身體與右手（<span class="font-mono">ai</span>／
-      <span class="font-mono">agent</span>／<span class="font-mono">systemone</span>）；
+      頭是 Agent（<span class="font-mono">agent</span> 調度＋<span class="font-mono">ai</span> 推理），
+      身體是平台插槽（<span class="font-mono">policy</span>／<span class="font-mono">schedule</span>／
+      <span class="font-mono">embedding</span>／<span class="font-mono">systemone</span>，外加選配的稽核與上下線）；
+      下方是開發插槽，給 cube 與擁有者 App 用，壞掉不影響平台執行。
+      借上線的只有 <span class="font-mono">ai</span>／<span class="font-mono">agent</span>／
+      <span class="font-mono">systemone</span>；
       <a class="link text-primary" href="/skills">技能</a>與
       <a class="link text-primary" href="/assistants">助手</a>在左側選單。
     </p>`;
@@ -1186,7 +1193,7 @@ function robotBlock(statuses: SlotStatus[]): string {
  *
  * 這一頁以前叫「平台綁定」（`/bindings`），跟另一頁「平台總覽」（`/overview`）
  * 各講一半：前者有插槽狀態、後者有數字。兩個都叫總覽只會讓人不知道該去哪一頁，
- * 所以合成一頁（`docs/規格草案-工作區資料庫.md` §6）：數字與資料庫狀態在上、
+ * 所以合成一頁：數字與資料庫狀態在上、
  * 機器人與插槽列表在下。頁面上仍然**沒有任何綁定表單** —— 每個插槽各有一頁
  * （`adminSlotPage`，`/bindings/<slot>`），這一頁只負責看狀態與走過去。
  */
@@ -1198,14 +1205,14 @@ export function adminOverviewPage(input: {
   updates?: SlotUpdate[];
   stats: OverviewStats;
   runs: RecentRun[];
-  /** 系統庫的實體路徑（`data/platform.db`，固定不可改綁）。 */
+  /** 系統庫的實體路徑（`data/system.db`，固定不可改綁）。 */
   systemDbPath: string;
   ok?: string | null;
   error?: string | null;
 }): string {
   const { user, slots: statuses, updates = [], stats, runs } = input;
-  const bodySlots = (statuses ?? []).filter((slot) => slot.place !== "rack");
-  const rackSlots = (statuses ?? []).filter((slot) => slot.place === "rack");
+  const bodySlots = (statuses ?? []).filter((slot) => slot.core);
+  const rackSlots = (statuses ?? []).filter((slot) => slot.place === "dev");
 
   /*
    * 這一頁的資料，一份給畫面、一份給右側助手（`PageModel`）。
@@ -1216,14 +1223,14 @@ export function adminOverviewPage(input: {
    */
   const facts = [
     "這一頁叫「總覽」，是系統管理員登入後的首頁：上面是這一顆機器人的數字與資料庫狀態，下面是機器人圖與插槽列表。",
-    "機器人只是插槽綁定狀態的圖：身上每個部位就是一個插槽（頭 ai、身體 agent、左手 embedding、右手 systemone、左腳 policy、右腳 schedule），點部位或下方插槽列表的那一列，會進到那一插槽自己的綁定與設定頁。",
-    "顏色代表狀態：綠＝就緒、橘＝待設定、紅＝異常、灰＝未綁定；藍色只是部位右上角的小角標，代表「這顆 Cube 有新版可更新」，不是第五種狀態。",
-    "眼睛是全部核心插槽的總狀態，全綠才代表機器人正常執行中；選配插槽（下方擴充排）異常不影響眼睛。",
-    "左右手是真的插槽：左手是嵌入模型（embedding）、右手是決策模型（systemone），沒綁就是灰的；技能與助手在左側選單，不在手上。頭、身體與右手可以借上線的（source: upline），左手、兩腳不可以。",
+    "機器人只有兩個入口：頭是 Agent（agent 調度＋agent ai 推理兩顆插槽），身體是平台插槽（policy、schedule、embedding、systemone 四顆核心，加上選配的 audit、upline、downstream、marketplace）。點頭或身體會開那一組的插槽清單，清單裡點一列再進到那一插槽自己的綁定與設定頁；機器人下方的開發插槽（auth、db、store、coder）直接列出來，點 chip 就進那一插槽的頁面。",
+    "顏色代表狀態：綠＝就緒、橘＝待設定、紅＝異常、灰＝未綁定。頭與身體的顏色取那一組**核心插槽**裡最差的一個（選配插槽沒綁是正常狀態，不影響顏色）。藍色只是入口右上角的小角標，代表「這一組有插槽的 Cube 有新版可更新」，不是第五種狀態。",
+    "眼睛是全部核心插槽的總狀態，全綠才代表機器人正常執行中；選配插槽（平台群組裡的 audit、upline、downstream、marketplace）與下方的開發插槽異常都不影響眼睛。",
+    "機器人身上沒有手腳插槽了：肢體只是裝飾。agent 與 ai 是全平台唯一給 agent 用的兩顆（調度與推理）；embedding 與 systemone 在平台群組裡，兩層都能用（systemone 是決策模型，只回機率、不生成文字）。ai、agent、systemone 三顆可以借上線的（source: upline），其餘不行。技能與助手在左側選單。",
     "這一頁決定每一顆插槽要用哪個 Cube；沒有工作區覆寫這一層了（單節點）。頁面上沒有任何綁定表單，只有「有新版可更新」的橫幅能一鍵全部更新（更新會沿用目前的設定與金鑰）。",
     "「插槽狀態」表格可以在這裡直接跳去任何一個插槽：狀態欄寫的是解析後實際生效的安裝，右邊那顆連到 /bindings/<插槽>。",
     "上方兩個頁籤：機器人＝這一頁，看綁定狀態；骨架（/skeleton）＝插槽定義本身，看有哪些插槽、各自的定義版本，沒有狀態色。",
-    `目前核心插槽已綁定 ${bodySlots.filter((slot) => slot.bound).length} / ${bodySlots.length}，擴充插槽 ${rackSlots.length} 個。`,
+    `目前核心插槽已綁定 ${bodySlots.filter((slot) => slot.bound).length} / ${bodySlots.length}，開發插槽 ${rackSlots.length} 個。`,
   ];
 
   return overviewPage({
@@ -1250,7 +1257,7 @@ export function adminOverviewPage(input: {
  * 按鈕送 `POST /bindings/update`（全部）或只帶 `slot`（單一插槽）。
  *
  * `blockedReason` 不為 null 的（目前只有 `db`）照樣列出來，但不給按鈕 ——
- * 它要搬資料並重啟，按了也不會成功，不如直接寫為什麼。
+ * 它換的是 App 的資料庫，按了不能假裝沒發生，不如直接寫為什麼。
  */
 function updateBanner(updates: SlotUpdate[]): string {
   if (updates.length === 0) return "";
@@ -1488,17 +1495,18 @@ function jsonConfigCard(input: { slot: string; config: Record<string, unknown> }
 /**
  * db 插槽設定表單上方的說明。
  *
- * 這一頁其他插槽都只是「存參數」，`db` 卻決定**平台資料放在哪個資料庫**：改
- * `path`（或 MariaDB 的主機／庫名）等於換一個實體資料庫。不寫清楚，管理員會以為
- * 按了儲存就生效 —— 真的會生效，但代價是搬資料＋重啟，按之前就該知道。
+ * 這一頁其他插槽都只是「存參數」，`db` 的參數會真的被拿去連一個資料庫 —— 但連的是
+ * **擁有者 App 的庫**，不是平台自己的：平台 21 張表固定在 `data/system.db`（不可改綁，
+ * 規劃書 §3）。不寫清楚，管理員會以為改這裡等於換掉平台資料庫，然後不敢動、或以為
+ * App 的資料被搬走了。
  */
 function dbSlotNote(slot: string): string {
   if (slot !== "db") return "";
   return `<div class="alert alert-info items-start text-sm">
     <div>
-      <div class="font-semibold">這個插槽決定平台資料放在哪個資料庫</div>
-      <p class="mt-1 text-xs">儲存時會先用這組設定開一次新的資料庫：開得起來才把資料搬過去（搬完逐表比對列數），
-      任何一步失敗都整份維持原狀。搬完要重啟平台才會生效，設定檔（<span class="font-mono">data/platform.json</span>）會一起改指向。</p>
+      <div class="font-semibold">這個插槽是 App 的資料庫，不是平台自己的</div>
+      <p class="mt-1 text-xs">平台自己的資料固定存在 <span class="font-mono">data/system.db</span>，路徑不可改綁，這裡怎麼填都不影響它。
+      存檔只是把這組連線參數交給那顆 db-cube，讓需要資料庫的 App（例如資料庫版稽核）用這個庫 —— 平台不代建、不託管，也不會把任何資料搬進去。</p>
     </div>
   </div>`;
 }
@@ -1512,6 +1520,23 @@ function schemaConfigCard(input: {
   probe?: SlotProbeView | null;
   /** cube 有沒有實作 `probe()`（沒有的話不畫「測試連線」鈕）。 */
   canTest?: boolean;
+  /**
+   * 這顆 cube 有沒有決策能力（`systemone.decide`）。
+   *
+   * 有的話畫的是「測試決策模型」—— 它會開對話框、跑三種題型與速度測試；
+   * 決策模型不適合用一次性的 `probe()`（理由見 `services/decision-test.ts`）。
+   */
+  canDecisionTest?: boolean;
+  /**
+   * 這顆 cube 有沒有宣告 `ai.provider`（AI 插槽要求的 API）。
+   *
+   * 有的話畫的是「測試 AI 模型」—— 量首字延遲與生成速度，太慢就說不建議用。
+   * `probe()` 只送 `max_tokens: 1`，量不到「等第一個字要多久」（理由見
+   * `services/ai-test.ts`）。
+   */
+  canAiTest?: boolean;
+  /** 這顆 AI Cube 有 `capabilities()`：儲存前必須先完成能力偵測。 */
+  canCapabilityTest?: boolean;
   locks?: Map<string, { value: unknown; lockedAt: number }>;
 }): string {
   const errors = input.configErrors;
@@ -1529,16 +1554,79 @@ function schemaConfigCard(input: {
 
   // 「測試連線」是同一個 <form> 的第二顆送出鈕（`formaction`），沒有 JavaScript
   // 也能用；它送出的欄位跟存檔完全一樣 —— 測到的就是等一下會存的那一組值。
-  const testButton = input.canTest
-    ? `<button class="btn btn-ghost btn-sm" type="submit" formaction="/bindings/${esc(input.slot)}/test">測試連線</button>
+  //
+  // 決策模型與 AI 插槽換成另一顆鈕：它們要跑幾次請求並在對話框裡逐步顯示（純 CPU
+  // 的模型每題可能十幾秒、慢的 AI 模型光暖機也要十幾秒），一次性的 `probe()` 撐不
+  // 起這種進度。三顆不並存 —— 模型測試已經涵蓋「端點通不通」，多一顆只會讓人不知
+  // 道該按哪個。
+  const testButton = input.canAiTest
+    ? `<button id="${AI_TEST_BUTTON_ID}" class="btn btn-outline btn-sm" type="button">測試 AI 模型</button>
+        <span class="text-xs text-base-content/50">用表單上的值量暖機、推理能力、速度與品質（基礎 6 題，可再深入 5 題）；${
+          input.canCapabilityTest ? "測完才能儲存" : "不會儲存"
+        }。</span>`
+    : input.canDecisionTest
+      ? `<button id="${DECISION_TEST_BUTTON_ID}" class="btn btn-outline btn-sm" type="button">測試決策模型</button>
+        <span class="text-xs text-base-content/50">用表單上的值跑暖機＋是非／選項／評分各一題，量速度並判斷適不適合；不會儲存。</span>`
+      : input.canTest
+        ? `<button class="btn btn-ghost btn-sm" type="submit" formaction="/bindings/${esc(input.slot)}/test">測試連線</button>
         <span class="text-xs text-base-content/50">測試用表單上的值真的連一次，不會儲存。</span>`
-    : `<span class="text-xs text-base-content/50">這顆 Cube 沒有提供連線測試；存檔後會自動做一次契約驗證。</span>`;
+        : `<span class="text-xs text-base-content/50">這顆 Cube 沒有提供連線測試；存檔後會自動做一次契約驗證。</span>`;
+
+  const savedProfile =
+    input.canCapabilityTest && input.values._capabilities && typeof input.values._capabilities === "object"
+      ? (input.values._capabilities as Record<string, unknown>)
+      : null;
+  const profileJson = savedProfile ? JSON.stringify(savedProfile) : "";
+  const summary = Array.isArray(savedProfile?.summary)
+    ? savedProfile.summary.map(String).filter(Boolean)
+    : [];
+  const probedAt = Number(savedProfile?.probedAt) || 0;
+  // 看圖能力是**平台量**的（品質步驟的看圖題），存在 profile 的 platform.vision 底下：
+  // Cube 自己不知道這件事，所以只能在這裡補一行，不能塞進它的 summary。
+  const visionRaw =
+    savedProfile?.platform && typeof savedProfile.platform === "object"
+      ? (savedProfile.platform as Record<string, unknown>).vision
+      : undefined;
+  const visionText =
+    visionRaw === "ok"
+      ? "👁 看得懂圖片"
+      : visionRaw === "wrong"
+        ? "👁 看得到圖片，但答錯"
+        : visionRaw === "unsupported"
+          ? "👁 不支援圖片（端點不收圖）"
+          : "";
+  const capabilityCard = input.canCapabilityTest
+    ? `<div class="card mb-3 max-w-2xl border border-base-300 bg-base-100">
+        <div class="card-body gap-2">
+          <div class="flex items-center justify-between gap-3">
+            <h3 class="font-semibold">模型能力</h3>
+            <span class="text-xs text-base-content/50">${
+              probedAt ? `上次偵測：${esc(new Date(probedAt).toLocaleString("zh-TW", { hour12: false }))}` : "尚未偵測"
+            }</span>
+          </div>
+          ${
+            summary.length > 0
+              ? `<ul class="list-inside list-disc text-xs text-base-content/70">${summary
+                  .map((line) => `<li>${esc(line)}</li>`)
+                  .join("")}</ul>`
+              : `<p class="text-xs text-base-content/60">還沒有這顆模型的測試結果。按下面的「測試 AI 模型」完成後才能儲存。</p>`
+          }
+          ${
+            visionText
+              ? `<p class="text-xs font-medium text-base-content/80" data-vision>${esc(visionText)}</p>`
+              : ""
+          }
+          <p class="text-xs text-base-content/50">換了端點或模型就要重新偵測；助手只選「無／低／中／高」，實際怎麼對應由這裡的結果決定。</p>
+        </div>
+      </div>`
+    : "";
 
   return `${immutableLocksCard({
     doc: input.doc,
     locks: input.locks ?? new Map(),
     slot: input.slot,
-  })}<form method="post" action="/bindings/${esc(input.slot)}/settings" class="card max-w-2xl border border-base-300 bg-base-100">
+  })}${capabilityCard}<form method="post" action="/bindings/${esc(input.slot)}/settings" class="card max-w-2xl border border-base-300 bg-base-100"
+    ${input.canCapabilityTest ? 'data-requires-capability="1"' : ""}>
     <div class="card-body gap-5">
       <div>
         <h2 class="font-semibold">${esc(input.doc.title || "Cube 設定")}</h2>
@@ -1559,8 +1647,16 @@ function schemaConfigCard(input: {
         locks: input.locks,
       })}
       <div class="flex flex-wrap items-center gap-3 border-t border-base-300 pt-4">
-        <button class="btn btn-primary btn-sm" type="submit">儲存設定</button>
+        <button id="slot-save" class="btn btn-primary btn-sm" type="submit"
+          ${input.canCapabilityTest && !savedProfile ? "disabled" : ""}>儲存設定</button>
         ${testButton}
+        <input type="hidden" name="_capabilities" value="${esc(profileJson)}" />
+        ${
+          // 這行一開始是空的、由 AI_TEST_BOOT 依「有沒有測過」填字：
+          // 沒測過＝「請先按測試」；測過又改了設定＝「要重新測試」。只在這裡寫死一句，
+          // 第二種情況就永遠看不到解釋（儲存鈕變灰但不知道為什麼）。
+          input.canCapabilityTest ? `<span class="hidden text-xs text-warning" data-capability-lock></span>` : ""
+        }
       </div>
     </div>
   </form>
@@ -1663,6 +1759,18 @@ export function adminSlotPage(input: {
   probe?: SlotProbeView | null;
   /** cube 有沒有實作 `probe()`（畫「測試連線」鈕用）。 */
   canTest?: boolean;
+  /**
+   * 這顆 cube 有沒有決策能力（`systemone.decide`）：有的話設定頁畫的是「測試決策
+   * 模型」與它的對話框，不是一次性的「測試連線」。
+   */
+  canDecisionTest?: boolean;
+  /**
+   * 這顆 cube 有沒有 `ai.provider` 能力：有的話設定頁畫的是「測試 AI 模型」與它
+   * 的對話框（量首字延遲與生成速度），不是一次性的「測試連線」。
+   */
+  canAiTest?: boolean;
+  /** 這顆 AI Cube 有 `capabilities()`：儲存前必須先完成能力偵測。 */
+  canCapabilityTest?: boolean;
   /** Cube 提供的設定 schema；有就畫欄位表，沒有就畫 JSON textarea。 */
   doc?: ConfigSchemaDoc | null;
   /**
@@ -1787,7 +1895,7 @@ export function adminSlotPage(input: {
           </div>
         </div>`
       : // 可一鍵更新＝藍（跟綁定頁的藍框同一件事）；被阻擋的（`db`）留橘，因為
-        // 它要搬資料並重啟、按了也不會成功，那是「注意」不是「有新版」。
+        // 它換的是 App 的資料庫、要人看一眼，那是「注意」不是「有新版」。
         `<div class="alert alert-info">
           <div class="w-full">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1893,6 +2001,9 @@ export function adminSlotPage(input: {
             configErrors: input.configErrors ?? [],
             probe: input.probe,
             canTest: input.canTest,
+            canDecisionTest: input.canDecisionTest,
+            canAiTest: input.canAiTest,
+            canCapabilityTest: input.canCapabilityTest,
             locks: input.locks,
           })
         : `${jsonConfigCard({ slot: def.key, config })}${
@@ -1923,7 +2034,20 @@ export function adminSlotPage(input: {
       `目前狀態：${state === "ok" ? "就緒" : state === "warn" ? "待設定（綁了但設定不完整）" : state === "error" ? "異常（看頁面上的錯誤訊息）" : "未綁定"}。`,
       "兩個分頁：綁定＝從已發布的版本裡挑一個，並可選「繼承平台綁定」；設定＝改那顆 Cube 的設定 JSON／欄位表，AI 插槽還有 API Key。",
       "綁定分頁的版本選項如果是灰色，滑過去會寫缺哪個插槽或哪個 API；那是契約要求，不是壞掉。",
-      "按「測試連線」會用目前（含未存檔）的設定真的打一次，AI 插槽測試會記在用量裡。",
+      // 模型測試的插槽沒有「測試連線」鈕（同一顆按鈕被模型測試取代），這一句要
+      // 跟著條件寫，否則畫面上會說有一顆不存在的按鈕。
+      ...(input.canAiTest
+        ? [
+            "「測試 AI 模型」會用表單上的值真的送一輪請求：暖機、推理能力、首字延遲、生成速度，再跑品質題（先 6 題基礎，可按「繼續深入測試」再加 5 題程式／繪圖／看圖）。跳出對話框顯示目前測到哪一步與已花時間；首字太慢、每秒 token 太少或品質太低都會說明原因。測試不會儲存，按存檔才寫入能力結果。",
+          ]
+        : input.canTest
+          ? ["按「測試連線」會用目前（含未存檔）的設定真的打一次，AI 插槽測試會記在用量裡。"]
+          : []),
+      ...(input.canDecisionTest && !input.canAiTest
+        ? [
+            "決策模型插槽的「測試決策模型」會用表單上的值真跑暖機＋是非／選項／評分各一題：跳出對話框顯示目前測到哪一步與已花時間，量三題耗時，中位數太慢就判定這個模型不適合。測試不會儲存，也不佔用 AI 的額度。",
+          ]
+        : []),
       "存檔是立即生效的，不需要重啟平台。",
     ],
   };
@@ -1940,6 +2064,8 @@ export function adminSlotPage(input: {
       ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined, warn: warn ?? undefined })}
       ${slotTabs(tab, def.key)}
       ${tab === "bind" ? bindCard : configCard}
+      ${tab === "config" && input.canAiTest ? aiTestDialog(def.key, input.canCapabilityTest) + AI_TEST_BOOT : ""}
+      ${tab === "config" && input.canDecisionTest && !input.canAiTest ? decisionTestDialog(def.key) + DECISION_TEST_BOOT : ""}
       ${tab === "config" && input.slotPanel ? input.slotPanel : ""}
     `,
   });
@@ -2610,10 +2736,13 @@ export function adminAssistantsPage(input: {
   pages: { pageKey: string; assistantId: string }[];
   /** 官方資源的版本狀態（沒給時只顯示「官方（版本未記錄）」）。 */
   resourceStates?: OfficialResourceStates;
+  /** 新增助手的預設推理強度；跟著 AI Cube 的 `defaultReasoning`。 */
+  defaultReasoning?: ReasoningLevel;
   ok?: string | null;
   error?: string | null;
 }): string {
   const { user, assistants, pages, ok, error } = input;
+  const defaultReasoning = input.defaultReasoning ?? "medium";
   const states = input.resourceStates;
   const byId = new Map(assistants.map((assistant) => [assistant.id, assistant]));
   const rows = assistants.map((assistant) => {
@@ -2779,6 +2908,7 @@ export function adminAssistantsPage(input: {
         <input type="hidden" name="historyMode" value="none" />
         <input type="hidden" name="historyMaxMessages" value="20" />
         <input type="hidden" name="historyScope" value="page" />
+        <input type="hidden" name="reasoning" value="${defaultReasoning}" />
       </form>
       <div class="mt-5">
         ${table(["助手", "說明", "服務範圍", "工具", "使用頁面", "對話歷史", "狀態", "來源／版本", ""], rows, "尚未建立任何助手。")}
@@ -2860,16 +2990,31 @@ export function adminAssistantEditPage(input: {
   // 名字清單 —— 多一顆工具，這一頁就會多一個勾選框。
   const toolChecks = listToolSpecs();
   const toolChecksHtml = toolChecks
-    .map(
-      (tool) => `<label class="label cursor-pointer items-start justify-start gap-2">
+    .map((tool) => {
+      // 需要插槽的工具：沒綁定時執行階段會把這顆工具**篩掉**（模型看不到它，
+      // 自己做完）。先在這裡講清楚，免得管理員勾了卻等不到它被叫。
+      const needSlot = slotRequirementOf(tool.name);
+      // 兩層都能用的插槽工具（目前只有 `decide`）：勾了它，**前處理**也會用得到，
+      // 不只是 agent 那一輪。這件事要在畫面上講，否則「勾工具」的語意會少一半。
+      const alsoPreprocess =
+        needSlot && (tool.layers ?? []).includes("preprocess")
+          ? `<br /><span class="text-[11px] text-base-content/60">前處理層也會用它（裁工具時會問決策模型）。</span>`
+          : "";
+      return `<label class="label cursor-pointer items-start justify-start gap-2">
         <input class="checkbox checkbox-sm checkbox-primary mt-1" type="checkbox" name="toolNames" value="${esc(tool.name)}"
           ${assistantUsesTool(assistant.toolNames, tool.name) ? "checked" : ""} />
         <span class="label-text text-xs">
           <code class="font-mono">${esc(tool.name)}</code><br />
           <span class="text-base-content/60">${esc(tool.description)}</span>
+          ${
+            needSlot
+              ? `<br /><span class="text-[11px] text-warning">要先在「綁定與版本」綁定 <code>${esc(needSlot)}</code> 插槽，否則執行時不會出現這顆工具（AI 會自己做完）。</span>`
+              : ""
+          }
+          ${alsoPreprocess}
         </span>
-      </label>`,
-    )
+      </label>`;
+    })
     .join("");
   const modalityChecks = ["text", "image", "audio"]
     .map(
@@ -2988,6 +3133,21 @@ export function adminAssistantEditPage(input: {
               只有「留在瀏覽器」時才有差別。
             </p>
           </fieldset>
+          <div class="mt-3 max-w-md">
+            <label class="form-control"><span class="label-text">推理強度</span>
+              <select class="select select-bordered select-sm" name="reasoning">
+                <option value="none" ${assistant.reasoning === "none" ? "selected" : ""}>無（不要思考；回應最快）</option>
+                <option value="low" ${assistant.reasoning === "low" ? "selected" : ""}>低</option>
+                <option value="medium" ${assistant.reasoning === "medium" ? "selected" : ""}>中（預設）</option>
+                <option value="high" ${assistant.reasoning === "high" ? "selected" : ""}>高（最強）</option>
+              </select>
+            </label>
+            <p class="mt-1 text-xs text-base-content/60">
+              助手只表達「想要多少推理」；實際效果由 AI Cube 依那顆模型上次測試的能力決定：
+              非推理模型一律不思考；只支援開關的模型，<b>無／低＝關</b>、<b>中／高＝開</b>；
+              支援分級的模型直接送對應等級。
+            </p>
+          </div>
           <div class="flex flex-wrap gap-4">
             <label class="label cursor-pointer justify-start gap-2">
               <input class="checkbox checkbox-sm" type="checkbox" name="useTools" value="1" ${assistant.useTools ? "checked" : ""} />

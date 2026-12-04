@@ -12,6 +12,7 @@ import {
 import type { EnvelopeClaims, ExecutionPlan } from "@aicubes/shared";
 import type { Deps } from "../config";
 import { runToolCall } from "../tools";
+import { loadSlotCube } from "../services/slot-cube";
 
 /** 內部區信封的固定 audience；公開區簽發與內部區驗證都使用此值。 */
 export const INTERNAL_AUDIENCE = "ai-cubes:internal";
@@ -155,14 +156,24 @@ export async function handleInternalRun(
     return jsonError(403, "internal.plan_tampered", "plan hash does not match envelope");
   }
 
-  const refs = [plan.agent, plan.ai, plan.policy].map(
-    (cube) => `${cube.id}@${cube.version}#${cube.checksum}`,
-  );
+  // 計畫裡准許的 cube：三顆核心 ＋（有綁的）決策插槽。決策插槽是**選配**，
+  // `null` 就不列 —— 它有沒有被簽進信封，在 `execute.ts` 簽章時就決定了，
+  // 這裡只驗「計畫沒有多帶一顆信封沒准的」。
+  const planCubes = [plan.agent, plan.ai, plan.policy, ...(plan.systemone ? [plan.systemone] : [])];
+  const refs = planCubes.map((cube) => `${cube.id}@${cube.version}#${cube.checksum}`);
   if (!refs.every((ref) => claims.allow.cubes.includes(ref))) {
     return jsonError(403, "internal.cube_not_allowed", "plan contains a cube outside the envelope");
   }
 
-  for (const cube of [plan.agent, plan.ai, plan.policy]) {
+  // 工具的放行也分兩層：`allow.tools` 給 agent、`allow.preprocessTools` 給前處理。
+  // 舊信封（v2.00 之前簽的，存活 60 秒）沒有這個欄位，當成空清單。
+  const preprocessAllowed = claims.allow.preprocessTools ?? [];
+  const preprocessNames = plan.preprocessTools ?? [];
+  if (!preprocessNames.every((tool) => preprocessAllowed.includes(tool.name))) {
+    return jsonError(403, "internal.tool_not_allowed", "plan contains a tool outside the preprocess envelope");
+  }
+
+  for (const cube of planCubes) {
     const cacheKey = `${cube.id}@${cube.version}#${cube.checksum}`;
     if (!verifiedCubes.has(cacheKey)) {
       if (!verifyCubeChecksum(config.paths, cube.id, cube.version, cube.checksum)) {
@@ -275,7 +286,13 @@ export async function handleInternalRun(
         const name = String(request.name ?? "");
         if (!id || !name) return;
         const outcome = await runToolCall(
-          { store: tenantStore, runId: plan.runId },
+          {
+            store: tenantStore,
+            runId: plan.runId,
+            // 插槽動作的入口：工具只說「我要 coder」，綁定解析、契約驗證、金鑰解密
+            // 與關閉都由載入器負責（`services/slot-cube.ts`）。沒綁定回 null。
+            loadSlot: (slot) => loadSlotCube(deps, slot),
+          },
           { name, args: request.args, allowed: claims.allow.tools },
         );
         await writeAudit(tenantStore, {
@@ -367,6 +384,8 @@ export async function handleInternalRun(
             config: plan.agent.config,
             secrets: {},
           },
+          // 推理強度走 run 計畫（助手設定的），worker 會把它附在每個 AI 插槽請求上。
+          reasoning: plan.reasoning,
           ai: {
             id: plan.ai.id,
             entry: aiEntry,

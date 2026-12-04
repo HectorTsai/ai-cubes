@@ -63,3 +63,18 @@ describe("parseAssistantForm：平台工具白名單", () => {
     expect(parseAssistantForm(form(BASE)).toolNames).toEqual([]);
   });
 });
+
+describe("parseAssistantForm：推理強度", () => {
+  test("四級都認得；舊值 off／auto 在邊界收斂", () => {
+    expect(parseAssistantForm(form({ ...BASE, reasoning: "none" })).reasoning).toBe("none");
+    expect(parseAssistantForm(form({ ...BASE, reasoning: "low" })).reasoning).toBe("low");
+    expect(parseAssistantForm(form({ ...BASE, reasoning: "high" })).reasoning).toBe("high");
+    expect(parseAssistantForm(form({ ...BASE, reasoning: "off" })).reasoning).toBe("none");
+    expect(parseAssistantForm(form({ ...BASE, reasoning: "auto" })).reasoning).toBe("medium");
+  });
+
+  test("沒帶或亂填＝ medium：舊表單與市集 payload 不會突然把思考關掉", () => {
+    expect(parseAssistantForm(form(BASE)).reasoning).toBe("medium");
+    expect(parseAssistantForm(form({ ...BASE, reasoning: "很慢" })).reasoning).toBe("medium");
+  });
+});

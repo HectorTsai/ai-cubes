@@ -20,7 +20,7 @@ import type { CubeContext, CubeSettingContext } from "@aicubes/cube-sdk";
 function settingCtx(logs: string[] = []): CubeSettingContext {
   return {
     id: "official.ai.openai-compatible",
-    version: "2.2.0",
+    version: "2.2.1",
     log: (...args: unknown[]) => logs.push(args.map((item) => String(item)).join(" ")),
   };
 }
@@ -184,6 +184,25 @@ describe("saveSetting()：存檔時就把 schema 說不出來的錯擋下來", (
     );
     expect(result.ok).toBe(false);
     expect(result.errors?.[0]?.key).toBe("apiKey");
+    expect(result.errors?.[0]?.message).toContain("空白或換行");
+  });
+
+  test("金鑰有非英文字元（注音、全形、emoji）：擋下來並指出第幾個字", () => {
+    const cases: [string, string][] = [
+      ["ㄉ22abc", "第 1 個字"],
+      ["ｓｋ-abc", "第 1 個字"],
+      ["sk-😀", "第 4 個字"],
+    ];
+    for (const [apiKey, position] of cases) {
+      const result = cube.saveSetting(
+        { baseUrl: "https://api.openai.com/v1", apiKey, model: "m" },
+        settingCtx(),
+      );
+      expect(result.ok).toBe(false);
+      expect(result.errors?.[0]?.key).toBe("apiKey");
+      // 講清楚是哪一個字：使用者才不用逐字猜「金鑰哪裡不對」。
+      expect(result.errors?.[0]?.message).toContain(position);
+    }
   });
 
   test("金鑰那一格貼成網址：擋下來並說出該填在哪一格", () => {
@@ -297,5 +316,244 @@ describe("round trip：存檔 → 讀回 → 執行", () => {
     )) as { ok: boolean; details: { label: string; value: string }[] };
     expect(result.ok).toBe(true);
     expect(result.details.find((item) => item.label === "端點")?.value).toBe("https://api.openai.com/v1");
+  });
+});
+
+/**
+ * 金鑰打錯一個字時，四個入口（存檔、抓模型、測試、執行）都要說同一句人話。
+ *
+ * 以前金鑰裡有注音符號時，`fetch` 會拋 `Header 'Authorization' has invalid value`
+ * —— 設定頁只把這句話原樣貼在紅字裡，看起來像平台的 bug，實際上是「金鑰打錯」。
+ */
+describe("金鑰放不進 HTTP 標頭：每個入口都先講清楚", () => {
+  const brokenKey = "ㄉ22abc";
+
+  test("options()（抓模型）：丟出「第幾個字」而不是 Bun 的原始錯誤", async () => {
+    const ctx = createCtx({ baseUrl: "https://api.openai.com/v1" }, { apiKey: brokenKey });
+    await expect(cube.options(ctx, "models")).rejects.toThrow(/第 1 個字/);
+  });
+
+  test("probe()（測試設定）：回 ok:false，理由同一句", async () => {
+    const result = (await cube.probe(
+      createCtx({ baseUrl: "https://api.openai.com/v1", model: "m" }, { apiKey: brokenKey }),
+    )) as { ok: boolean; reason: string };
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain("第 1 個字");
+  });
+
+  test("create()（真的去執行）：建立時就丟，不是等使用者送出訊息才失敗", async () => {
+    await expect(
+      cube.create(createCtx({ baseUrl: "https://api.openai.com/v1", model: "m" }, { apiKey: brokenKey })),
+    ).rejects.toThrow(/第 1 個字/);
+  });
+
+  test("正常金鑰：options() 把 data[].id 去重排序後回成選項", async () => {
+    const urls: string[] = [];
+    const fakeFetch = ((url: string) => {
+      urls.push(String(url));
+      return Promise.resolve(
+        new Response(JSON.stringify({ data: [{ id: "b-model" }, { id: "a-model" }, { id: "a-model" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    }) as unknown as typeof fetch;
+    const options = (await cube.options(
+      createCtx({ baseUrl: "https://api.openai.com/v1/" }, { apiKey: "Bearer sk-abc" }, fakeFetch),
+      "models",
+    )) as { value: string; label: string }[];
+
+    expect(urls).toEqual(["https://api.openai.com/v1/models"]);
+    expect(options).toEqual([
+      { value: "a-model", label: "a-model" },
+      { value: "b-model", label: "b-model" },
+    ]);
+  });
+});
+
+/** 一份「能力偵測結果」；`forConfig` 預設對上 createCtx 的 baseUrl／model／extraBody。 */
+function capabilityProfile(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    probedAt: 1,
+    forConfig: { baseUrl: "https://api.example.com/v1", model: "m", extraBody: {} },
+    reasoning: true,
+    defaultThinking: true,
+    enable: true,
+    disable: true,
+    efforts: [],
+    ...overrides,
+  };
+}
+
+describe("插槽請求的推理強度（v1.96）", () => {
+  async function bodyFor(
+    config: Record<string, unknown>,
+    reasoning?: "none" | "low" | "medium" | "high",
+  ) {
+    let body: Record<string, unknown> = {};
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      return completion();
+    }) as unknown as typeof fetch;
+    const instance = await cube.create(createCtx(config, { apiKey: "sk-test" }, fetchImpl));
+    await instance.chat({
+      messages: [{ role: "user", content: "hi" }],
+      ...(reasoning ? { reasoning } : {}),
+    });
+    return body;
+  }
+
+  test("有 profile、只認開關：none／low → 關，medium／high → 開", async () => {
+    const config = {
+      baseUrl: "https://api.example.com/v1",
+      model: "m",
+      extraBody: {},
+      _capabilities: capabilityProfile(),
+    };
+    expect((await bodyFor(config, "none")).chat_template_kwargs).toEqual({ enable_thinking: false });
+    expect((await bodyFor(config, "low")).chat_template_kwargs).toEqual({ enable_thinking: false });
+    expect((await bodyFor(config, "medium")).chat_template_kwargs).toEqual({ enable_thinking: true });
+    expect((await bodyFor(config, "high")).chat_template_kwargs).toEqual({ enable_thinking: true });
+  });
+
+  test("支援分級：直接送 reasoning_effort；none 退到最低等級", async () => {
+    const config = {
+      baseUrl: "https://api.example.com/v1",
+      model: "m",
+      extraBody: {},
+      // 這個模型可以分級、但沒有「完全關閉」的開關：none 要退到最低等級。
+      _capabilities: capabilityProfile({ efforts: ["low", "medium", "high"], disable: false }),
+    };
+    expect((await bodyFor(config, "low")).reasoning_effort).toBe("low");
+    expect((await bodyFor(config, "medium")).reasoning_effort).toBe("medium");
+    expect((await bodyFor(config, "high")).reasoning_effort).toBe("high");
+    expect((await bodyFor(config, "none")).reasoning_effort).toBe("low");
+  });
+
+  test("非推理模型：任何等級都不送思考參數", async () => {
+    const config = {
+      baseUrl: "https://api.example.com/v1",
+      model: "m",
+      extraBody: {},
+      _capabilities: capabilityProfile({
+        reasoning: false,
+        defaultThinking: false,
+        enable: false,
+        disable: false,
+      }),
+    };
+    for (const level of ["none", "low", "medium", "high"] as const) {
+      const body = await bodyFor(config, level);
+      expect(body.chat_template_kwargs).toBeUndefined();
+      expect(body.reasoning_effort).toBeUndefined();
+    }
+  });
+
+  test("沒有 profile（或指紋不符）：不送任何推理參數", async () => {
+    const base = { baseUrl: "https://api.example.com/v1", model: "m", extraBody: {} };
+    expect((await bodyFor(base, "none")).chat_template_kwargs).toBeUndefined();
+    const stale = { ...base, model: "other", _capabilities: capabilityProfile() };
+    expect((await bodyFor(stale, "high")).chat_template_kwargs).toBeUndefined();
+    expect((await bodyFor(stale, "high")).reasoning_effort).toBeUndefined();
+  });
+
+  test("沒帶 reasoning 時用 defaultReasoning", async () => {
+    const config = {
+      baseUrl: "https://api.example.com/v1",
+      model: "m",
+      extraBody: {},
+      defaultReasoning: "none",
+      _capabilities: capabilityProfile(),
+    };
+    const body = await bodyFor(config);
+    expect(body.chat_template_kwargs).toEqual({ enable_thinking: false });
+  });
+
+  test("extraBody 已經有 chat_template_kwargs：關思考只多一個鍵，不把其他設定吃掉", async () => {
+    const extraBody = { chat_template_kwargs: { custom: "keep" }, top_k: 20 };
+    const config = {
+      baseUrl: "https://api.example.com/v1",
+      model: "m",
+      extraBody,
+      _capabilities: capabilityProfile({
+        forConfig: { baseUrl: "https://api.example.com/v1", model: "m", extraBody },
+      }),
+    };
+    const body = await bodyFor(config, "none");
+    expect(body.chat_template_kwargs).toEqual({ custom: "keep", enable_thinking: false });
+    expect(body.top_k).toBe(20);
+  });
+});
+
+describe("capabilities()：用行為偵測推理能力", () => {
+  function probeFetch(options: { ignoreEffort?: boolean } = {}) {
+    return (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const kwargs = (body.chat_template_kwargs ?? {}) as Record<string, unknown>;
+      const effort = String(body.reasoning_effort ?? "");
+      if (kwargs.enable_thinking === false) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: "594" }, finish_reason: "stop" }],
+            usage: { prompt_tokens: 1, completion_tokens: 3 },
+          }),
+          { headers: { "content-type": "application/json" } },
+        );
+      }
+      const words =
+        options.ignoreEffort || !effort ? 400 : effort === "low" ? 80 : effort === "medium" ? 240 : 500;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: { content: "594", reasoning_content: "想 ".repeat(words) },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: words + 3 },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+  }
+
+  test("只認開關的模型：reasoning=true、disable=true、efforts=[]", async () => {
+    const result = (await cube.capabilities!(
+      createCtx(
+        { baseUrl: "https://api.example.com/v1", model: "m", extraBody: {} },
+        { apiKey: "sk-test" },
+        probeFetch({ ignoreEffort: true }),
+      ),
+    )) as { ok: boolean; profile?: Record<string, unknown> };
+    expect(result.ok).toBe(true);
+    expect(result.profile?.reasoning).toBe(true);
+    expect(result.profile?.disable).toBe(true);
+    expect(result.profile?.efforts).toEqual([]);
+  });
+
+  test("有分級的模型：efforts 會列出真的有差的三級", async () => {
+    const result = (await cube.capabilities!(
+      createCtx(
+        { baseUrl: "https://api.example.com/v1", model: "m", extraBody: {} },
+        { apiKey: "sk-test" },
+        probeFetch(),
+      ),
+    )) as { ok: boolean; profile?: Record<string, unknown> };
+    expect(result.ok).toBe(true);
+    expect(result.profile?.efforts).toEqual(["low", "medium", "high"]);
+  });
+
+  test("非推理模型：reasoning=false，建議預設 none", async () => {
+    const fetchImpl = (async () => completion()) as unknown as typeof fetch;
+    const result = (await cube.capabilities!(
+      createCtx(
+        { baseUrl: "https://api.example.com/v1", model: "m", extraBody: {} },
+        { apiKey: "sk-test" },
+        fetchImpl,
+      ),
+    )) as { ok: boolean; profile?: Record<string, unknown> };
+    expect(result.ok).toBe(true);
+    expect(result.profile?.reasoning).toBe(false);
+    expect(result.profile?.recommendedDefault).toBe("none");
   });
 });

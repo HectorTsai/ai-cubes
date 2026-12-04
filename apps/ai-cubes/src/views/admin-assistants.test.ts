@@ -32,6 +32,7 @@ function assistant(patch: Partial<AssistantRecord> & { id: string; slug: string 
     allowedModalities: ["text"],
     maxInputBytes: 32768,
     maxMessages: 32,
+    reasoning: "medium",
     history: { mode: "none", maxMessages: 20, scope: "page" },
     source: null,
     sourceVersion: null,
@@ -58,6 +59,16 @@ function page(input: {
 }
 
 describe("頁面 → 助手：/ 就是預設", () => {
+  test("新增助手的推理強度預設跟著 AI Cube 的 defaultReasoning", () => {
+    const html = adminAssistantsPage({
+      user: ADMIN,
+      assistants: [],
+      pages: [],
+      defaultReasoning: "none",
+    });
+    expect(html).toContain('name="reasoning" value="none"');
+  });
+
   test("設定 `/` 之後那一列標成「預設」，也不再顯示警告", () => {
     const html = page({ pages: [{ pageKey: "/", assistantId: PAGE_HELPER.id }] });
     expect(html).toContain("預設");
@@ -131,6 +142,20 @@ describe("對話歷史：紀錄範圍", () => {
     expect(html).toContain("全站共用一份（聊天助手）");
     expect(html).toContain("誰來回答");
   });
+
+  test("編輯頁有「推理強度」下拉，帶出目前的值（四級，不能被洗回預設）", () => {
+    const html = adminAssistantEditPage({
+      user: ADMIN,
+      assistant: assistant({ id: "ast_r", slug: "fast-helper", name: "快助手", reasoning: "high" }),
+      skills: [],
+    });
+    expect(html).toContain('name="reasoning"');
+    expect(html).toContain('value="high" selected');
+    expect(html).not.toContain('value="medium" selected');
+    // 助手只表達意圖；實際效果由 AI Cube 依模型能力決定。
+    expect(html).toContain("非推理模型一律不思考");
+    expect(html).toContain("無／低＝關");
+  });
 });
 
 describe("助手編輯頁：可用工具（平台提供）", () => {
@@ -164,5 +189,18 @@ describe("助手編輯頁：可用工具（平台提供）", () => {
     const block = html.slice(html.indexOf('value="platform_status"'), html.indexOf('value="platform_status"') + 200);
     expect(block).not.toContain("checked");
     expect(html).not.toContain("平台目前沒有提供任何工具");
+  });
+
+  test("需要插槽的工具要標示「先綁定」：沒綁時工具不會出現在模型面前，不是錯誤", () => {
+    const html = adminAssistantEditPage({
+      user: ADMIN,
+      assistant: assistant({ id: "ast_t3", slug: "coder-helper", toolNames: ["platform_status"] }),
+      skills: [],
+    });
+    expect(html).toContain('value="ask_coder"');
+    const block = html.slice(html.indexOf('value="ask_coder"'), html.indexOf('value="ask_coder"') + 1200);
+    expect(block).toContain("要先在「綁定與版本」綁定");
+    expect(block).toContain("<code>coder</code>");
+    expect(block).toContain("AI 會自己做完");
   });
 });

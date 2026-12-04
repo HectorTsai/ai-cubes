@@ -13,8 +13,8 @@
  *   還有幾個工作區在用舊版。
  * - **先驗再換**：契約、相依插槽、必填設定都先驗；任何一項不過就保持舊版本，
  *   並把原因帶回畫面。
- * - **db 插槽不自動換**：換版本要走 `rebindPlatformDatabase()`（可能搬檔、要重啟），
- *   那是資料庫插槽頁的流程，不能在這邊假裝一鍵完成。
+ * - **db 插槽不自動換**：換一顆 db-cube 等於換掉 **App 的資料庫**（資料留在原本
+ *   那個庫，平台不做搬移 —— 規劃書 §3.2），要人看一眼再按，不能跟著批次改綁。
  */
 import {
   getInstallation,
@@ -82,7 +82,7 @@ export async function rebindPlatformCubeVersion(
         slot: row.slot,
         from: row.version,
         to: version,
-        reason: "資料庫插槽換版本會處理資料搬移並要求重啟，請到資料庫插槽頁切換",
+        reason: "資料庫插槽換版本等於換掉 App 的資料庫（資料不跟著搬），請到插槽頁確認後再切換",
       });
       continue;
     }

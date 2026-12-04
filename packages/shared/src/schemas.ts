@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { satisfies, validRange } from "./semver";
-import { SLOT_PLACES } from "./types";
+import { SLOT_PLACES, REASONING_LEVELS, migrateSlotPlace, normalizeReasoningLevel } from "./types";
 import type { CubeCapability } from "./types";
 
 /** 開放式類型：任何 `<slot>-cube`，例如 sandbox-cube。 */
@@ -13,7 +13,15 @@ export const slotSchema = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{1,40}$/, "slot 只能使用小寫英數字與連字號");
 
-const slotPlaceSchema = z.enum(SLOT_PLACES);
+/**
+ * 插槽的歸屬群組。先過 `migrateSlotPlace()`：市集上還掛著舊版（記身體部位）的插槽
+ * 定義，直接擋下來會讓那些資源「裝不進去」，而它們只是 `place` 這一欄過時 —— 那是
+ * 純 UI 欄位，不值得讓整個安裝失敗。
+ */
+const slotPlaceSchema = z.preprocess(
+  (value) => (typeof value === "string" ? migrateSlotPlace(value) : value),
+  z.enum(SLOT_PLACES),
+);
 
 /**
  * 英文副名：顯示在中文名下面那一行的小字（全小寫 kebab-case）。
@@ -407,6 +415,17 @@ export const assistantSchema = z
     allowedModalities: z.array(modalitySchema).min(1).default(["text"]),
     maxInputBytes: z.coerce.number().int().min(256).max(1_048_576).default(32768),
     maxMessages: z.coerce.number().int().min(1).max(50).default(32),
+    /**
+     * 推理強度（v1.96）：`none`／`low`／`medium`／`high`，預設 `medium`。
+     *
+     * 助手只表達「想要多少推理」；實際要關掉思考、打開思考或送哪一級，由 AI Cube
+     * 依那顆模型上次測試的能力（`_capabilities`）決定。舊資料的 `auto`／`off` 在
+     * 這裡收斂成 `medium`／`none`，不改資料庫。
+     */
+    reasoning: z.preprocess(
+      (value) => normalizeReasoningLevel(value),
+      z.enum(REASONING_LEVELS),
+    ),
     /** 對話歷史政策（見 `assistantHistorySchema`）；沒宣告＝`none`。 */
     history: assistantHistorySchema.default({}),
     enabled: z.boolean().default(true),
@@ -446,7 +465,7 @@ export const PLATFORM_SETTING_KEYS = {
   registration: "site.registration",
   passwordMinLength: "auth.password_min_length",
   /**
-   * 下線申請的審查方式（單節點規格 §4〈審查方式〉）：`manual`（預設）／`auto`。
+   * 下線申請的審查方式：`manual`（預設）／`auto`。
    *
    * 集中在這裡而不是散在程式裡：`getSetting` 收自由字串，打錯不會報錯，只會
    * 安靜地永遠是預設值。

@@ -3,7 +3,7 @@
   "id": "official.embedding.openai-compatible",
   "name": "OpenAI 相容嵌入",
   "nameEn": "openai-compatible-embedding-cube",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "type": "embedding-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
@@ -30,8 +30,7 @@
   "description": "把文字變成向量：任何 OpenAI /embeddings 相容端點。平台只用它建自己的 Skill／Assistant 索引。",
   "defaultConfig": {
     "baseUrl": "https://api.openai.com/v1",
-    "model": "text-embedding-3-small",
-    "dimensions": 1536
+    "model": "text-embedding-3-small"
   },
   "icon": "icon.png"
 }

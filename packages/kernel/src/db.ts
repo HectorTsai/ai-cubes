@@ -120,8 +120,8 @@ export async function openStore(path: string): Promise<PlatformStore> {
 /**
  * 開資料庫：`data/system.db`，21 張表，用 `bun:sqlite` 直接開。
  *
- * 它不是 db-cube、不能改綁、不進插槽目錄（所以 AI 看不到它）—— 見
- * `docs/規格草案-系統資料庫.md` §2.1。路徑固定，「庫在哪」不再是狀態。
+ * 它不是 db-cube、不能改綁、不進插槽目錄（所以 AI 看不到它）—— 路徑固定，
+ * 「庫在哪」不再是狀態。
  */
 export async function openSystemStore(path: string): Promise<PlatformStore> {
   return openStore(path);

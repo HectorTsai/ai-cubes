@@ -1,6 +1,6 @@
 import { pathToFileURL } from "node:url";
-import { slotApiMethods } from "@aicubes/shared";
-import type { ToolResult, ToolSpec } from "@aicubes/shared";
+import { normalizeReasoningLevel, slotApiMethods } from "@aicubes/shared";
+import type { ReasoningLevel, ToolResult, ToolSpec } from "@aicubes/shared";
 
 export interface CubeRuntimeSpec {
   id: string;
@@ -14,6 +14,13 @@ export interface WorkerBundle {
   tenantId: string;
   agent: CubeRuntimeSpec;
   ai: CubeRuntimeSpec;
+  /**
+   * 這次執行的推理強度（來自 Assistant，見 `ExecutionPlan.reasoning`）。
+   *
+   * 由**平台**填進每個 AI 插槽請求 —— agent cube 不必知道 assistant 的設定，
+   * AI Cube 也不必知道呼叫者是誰。少一個欄位＝`medium`。
+   */
+  reasoning?: ReasoningLevel;
   skills: { id: string; slug: string; name: string; content: string }[];
   /**
    * 這次執行可用的工具規格。實際執行在**宿主**（那裡才有 store、權限與稽核），
@@ -42,6 +49,12 @@ const g = globalThis as unknown as {
 
 function post(message: unknown): void {
   g.postMessage(message);
+}
+
+/** 在插槽請求上補 `reasoning`（物件才補；不是物件就原樣傳給 Cube 自己判）。 */
+function withReasoning(request: unknown, reasoning: ReasoningLevel): unknown {
+  if (!request || typeof request !== "object") return request;
+  return { ...(request as Record<string, unknown>), reasoning };
 }
 
 function makeLogger(scope: string) {
@@ -142,13 +155,16 @@ async function run(bundle: WorkerBundle): Promise<void> {
   // 插槽 API 由 `packages/shared/src/slot-api.ts` 定義：方法名就是路由最後一段。
   // 這裡只交出那幾個方法 —— agent cube 拿到的 `ctx.ai` 因此**就是**
   // `/api/ai-slot/*` 這組 API，而不是「恰好叫 streamChat 的某個函式」。
+  const reasoning = normalizeReasoningLevel(bundle.reasoning);
   const ai: Record<string, unknown> = {};
   for (const method of slotApiMethods("ai")) {
     const handler = (aiInstance as Record<string, unknown> | null)?.[method];
     if (typeof handler !== "function") {
       throw new Error(`ai cube 沒有實作插槽 API：${method}（見 slot-api.ts）`);
     }
-    ai[method] = handler.bind(aiInstance);
+    // 把「這次執行的推理強度」附在請求上；`signal` 之類的後續參數原樣傳下去。
+    ai[method] = (request: unknown, ...rest: unknown[]) =>
+      handler.call(aiInstance, withReasoning(request, reasoning), ...rest);
   }
 
   const agentCtx = {

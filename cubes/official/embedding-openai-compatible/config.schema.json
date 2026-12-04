@@ -20,7 +20,8 @@
       "type": "string",
       "title": "模型",
       "x-immutable": true,
-      "description": "向量空間由模型決定：換模型＝索引全部重算，所以綁定後鎖住。"
+      "x-options-source": "models",
+      "description": "向量空間由模型決定：換模型＝索引全部重算，所以存檔後鎖住。按「抓取選項」會問端點的 /models，清單由這顆 Cube 自己產生。"
     },
     "dimensions": {
       "type": "integer",
@@ -28,7 +29,8 @@
       "maximum": 8192,
       "title": "維度",
       "x-immutable": true,
-      "description": "回傳向量的長度。跟模型一起鎖住：兩者不同就是兩套座標系。"
+      "x-options-source": "dimension",
+      "description": "留空＝自動採用端點回傳的長度（建議，多數端點不給選）。只有想用 OpenAI 的截短維度才要填；按「抓取選項」會送一段測試文字、量出這顆模型真正回傳幾維。"
     }
   },
   "required": [

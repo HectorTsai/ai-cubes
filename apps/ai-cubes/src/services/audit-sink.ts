@@ -161,13 +161,14 @@ export interface AuditBindingResult {
 /**
  * 讓 `audit` 插槽的**既有綁定**保持有效：載入它、必要時跟隨內建 cube 換版。
  *
- * **不代綁。** 這是擴充插槽（`place: "rack"`），預設就是空的：剛 setup 完的
+ * **不代綁。** 這是開發插槽（`place: "dev"`），預設就是空的：剛 setup 完的
  * 平台不該自己佔一個插槽位子，讓卡片看起來像「已就緒」。要稽核就由管理員到
  * `/admin/bindings/audit` 選一顆 —— 那條路徑由 admin 路由寫好綁定再
  * `reloadPlatformSlot()`，不需要這裡憑空建立。
  *
- * 跟 `db` 的自動綁定不同：`db` 沒有綁定平台就跑不起來；稽核沒有綁定只是
- * 「現在不記錄」，平台照常運作（寫入端見 `configureAuditSink(null)`）。
+ * 跟平台自己的資料庫不同：平台的 21 張表固定在 `data/system.db`、不經過任何插槽
+ * （規劃書 §3），所以 `db` 插槽沒有綁定也不會讓平台跑不起來 —— 它只是「App 現在
+ * 沒有庫可用」。稽核同理：沒有綁定只是「現在不記錄」（寫入端見 `configureAuditSink(null)`）。
  *
  * ## 內建 cube 換版時會跟著升級
  *
@@ -183,7 +184,7 @@ export async function ensureAuditBinding(deps: Deps): Promise<AuditBindingResult
   if (existing && existing.binding_mode !== "bound") return null;
 
   // 連綁定列都沒有＝管理員還沒選 Cube（第一次啟動、剛 setup 完都是這個狀態）。
-  // 不代綁：擴充插槽預設留空，畫面才會誠實顯示「未綁定」。
+  // 不代綁：開發插槽預設留空，畫面才會誠實顯示「未綁定」。
   if (!existing) return null;
 
   const version = await findAuditVersion(deps);
@@ -451,8 +452,7 @@ function parseDetail(raw: string | null): Record<string, string | number | boole
 }
 
 /**
- * 舊的 `audit_logs` 已經不存在了（`docs/規格草案-工作區資料庫.md` §7：內部測試
- * 階段沒有資料要保，改 schema 就刪庫重來），所以搬遷這一步**拿掉了**。
+ * 舊的 `audit_logs` 已經不存在了，所以搬遷這一步**拿掉了**。
  *
  * 留著它反而是風險：每次開機都會 `SELECT * FROM audit_logs`，而那張表在全新的
  * 工作區庫裡不存在 —— 綁了 audit 插槽的平台會在啟動時炸掉。

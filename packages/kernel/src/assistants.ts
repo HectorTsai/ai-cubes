@@ -1,8 +1,8 @@
 import type { PlatformStore } from "./platform-store";
 import { resourceContentHash } from "./resource-source";
 import type { ResourceSourceMeta } from "./resource-source";
-import { Errors, newId } from "@aicubes/shared";
-import type { PageModel } from "@aicubes/shared";
+import { Errors, newId, normalizeReasoningLevel } from "@aicubes/shared";
+import type { PageModel, ReasoningLevel } from "@aicubes/shared";
 
 /**
  * Assistant 是「唯一面對使用者的入口層」（規劃書 §8.1）。
@@ -59,6 +59,8 @@ export interface AssistantRecord {
   allowedModalities: string[];
   maxInputBytes: number;
   maxMessages: number;
+  /** 推理強度：`auto`＝交給模型；`off`＝直接回答（見 `assistantSchema`）。 */
+  reasoning: ReasoningLevel;
   history: AssistantHistory;
   enabled: boolean;
   /** 市集條目 id（`assistant.<slug>`）；本機建立的是 `null`。 */
@@ -87,6 +89,7 @@ interface AssistantRow {
   max_input_bytes: number;
   max_messages: number;
   history_json: string | null;
+  reasoning: string | null;
   enabled: number;
   source: string | null;
   source_version: string | null;
@@ -146,6 +149,8 @@ function mapAssistant(row: AssistantRow): AssistantRecord {
     allowedModalities: parseList(row.allowed_modalities),
     maxInputBytes: row.max_input_bytes,
     maxMessages: row.max_messages,
+    // 舊資料列（v4 之前）沒有這個欄位：`auto`，也就是維持原本行為。
+    reasoning: normalizeReasoningLevel(row.reasoning),
     history: parseAssistantHistory(row.history_json),
     enabled: row.enabled === 1,
     source: row.source,
@@ -193,6 +198,8 @@ export interface AssistantInput {
   allowedModalities: string[];
   maxInputBytes: number;
   maxMessages: number;
+  /** 省略時：建立＝`auto`，更新＝保留原值。 */
+  reasoning?: ReasoningLevel;
   /** 省略時：建立＝`none`，更新＝保留原值（見 `DEFAULT_ASSISTANT_HISTORY`）。 */
   history?: AssistantHistory;
   enabled: boolean;
@@ -212,8 +219,8 @@ export async function createAssistant(
     `INSERT INTO assistants
       (id, slug, name, description, system_prompt, scope_description, out_of_scope_reply,
        skill_slugs, use_tools, tool_names, allowed_modalities, max_input_bytes, max_messages,
-       history_json, enabled, created_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       history_json, reasoning, enabled, created_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     input.slug,
     input.name,
@@ -228,6 +235,7 @@ export async function createAssistant(
     input.maxInputBytes,
     input.maxMessages,
     JSON.stringify(input.history ?? DEFAULT_ASSISTANT_HISTORY),
+    input.reasoning ?? "medium",
     input.enabled ? 1 : 0,
     createdBy,
     now,
@@ -250,7 +258,7 @@ export async function updateAssistant(
         SET slug = ?, name = ?, description = ?, system_prompt = ?, scope_description = ?,
             out_of_scope_reply = ?, skill_slugs = ?, use_tools = ?, tool_names = ?,
             allowed_modalities = ?, max_input_bytes = ?, max_messages = ?, history_json = ?,
-            enabled = ?, updated_at = ?
+            reasoning = ?, enabled = ?, updated_at = ?
       WHERE id = ?`,
     input.slug,
     input.name,
@@ -266,6 +274,7 @@ export async function updateAssistant(
     input.maxInputBytes,
     input.maxMessages,
     JSON.stringify(input.history ?? existing.history),
+    input.reasoning ?? existing.reasoning,
     input.enabled ? 1 : 0,
     Date.now(),
     id,

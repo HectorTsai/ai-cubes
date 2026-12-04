@@ -39,6 +39,18 @@
       "maximum": 32768,
       "default": 4096
     },
+    "defaultReasoning": {
+      "type": "string",
+      "enum": [
+        "none",
+        "low",
+        "medium",
+        "high"
+      ],
+      "title": "預設推理強度",
+      "description": "助手沒有指定（或系統直接呼叫）時使用的等級；建立新助手時也會帶入這個值。實際效果仍由這顆模型的測試結果決定。",
+      "default": "medium"
+    },
     "extraBody": {
       "type": "object",
       "title": "額外請求參數",
@@ -48,6 +60,10 @@
       "additionalProperties": true
     }
   },
-  "required": ["baseUrl", "apiKey", "model"],
+  "required": [
+    "baseUrl",
+    "apiKey",
+    "model"
+  ],
   "additionalProperties": false
 }

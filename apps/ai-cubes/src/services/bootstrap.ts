@@ -9,6 +9,7 @@ import {
   hashSkillContent,
   listAssistants,
   listCubeVersions,
+  listImmutableSettings,
   listInstallationSecrets,
   listSkills,
   listSlots,
@@ -19,6 +20,7 @@ import {
   setBinding,
   stampAssistantSource,
   stampSkillSource,
+  recordImmutableSettings,
   upsertInstallationSecret,
   verifyAgainstScope,
   verifySlotCapability,
@@ -105,7 +107,7 @@ export interface SlotStatus {
   /**
    * 綁定中的 Cube 名稱（`manifest.name`，例如「JSONL 稽核日誌」）。
    *
-   * 只寫「已就緒」的話看不出這個插槽到底綁了誰 —— 擴充插槽（`audit`）尤其
+   * 只寫「已就緒」的話看不出這個插槽到底綁了誰 —— 選配插槽（`audit`，在平台那一組）尤其
    * 容易被讀成「還沒綁」。畫面優先用它描述綁定，取不到（安裝已遺失）才退回
    * 狀態字；沒綁定就是 `null`。
    */
@@ -133,7 +135,7 @@ export interface SlotStatus {
  * 一個插槽的「有新版本」資訊。
  *
  * `blockedReason` 不為 `null` 代表**偵測得到但一鍵更新不做**（目前只有 `db`：
- * 換資料庫版本要把平台資料搬過去並重啟，不能在同一個 process 裡熱切換）。
+ * 換一顆 db-cube 等於換掉 App 的資料庫，資料不會跟著搬過去 —— 這種事要人看一眼）。
  * 畫面照樣標顏色，只是把按鈕換成原因，讓管理員知道「有新版，但要自己走那條路」。
  */
 export interface SlotUpdate {
@@ -148,9 +150,12 @@ export interface SlotUpdate {
   blockedReason: string | null;
 }
 
-/** `db` 換版本等於換資料庫，必須走搬移＋重啟，不能跟其他插槽一起熱切換。 */
+/**
+ * `db` 不進「一鍵更新」：換一顆 db-cube 等於換掉 **App 的資料庫**（App 的資料留在舊庫，
+ * 平台不做搬移 —— 規劃書 §3.2），這種事要人看一眼再按，不能跟其他插槽一起批次改綁。
+ */
 const UPDATE_BLOCKED: Record<string, string> = {
-  db: "資料庫插槽要搬移平台資料並重啟，請從插槽頁手動改綁",
+  db: "資料庫插槽要手動改綁：換版本等於換掉 App 的資料庫，請從插槽頁處理",
 };
 
 /**
@@ -269,7 +274,7 @@ export async function slotStatuses(store: PlatformStore, paths: Paths): Promise<
         nameEn: def.nameEn ?? def.key,
         hint: def.hint,
         cubeType: def.cubeType,
-        place: def.place ?? "rack",
+        place: def.place ?? "dev",
         core: def.core,
         extraLinks: def.extraLinks ?? [],
         // `source` 讓畫面分得出「專屬」與「繼承」，也知道是不是被 `none` 擋掉。
@@ -335,11 +340,15 @@ export interface SlotUpdateResult {
  *   舊欄位不丟，AI 插槽的 `baseUrl`／`model` 才不會被重置）。
  * - 金鑰 = 舊 installation 的全部金鑰複製到新 installation（不搬就等於清空，
  *   更新完 AI 插槽會立刻變成「待設定」）。
+ * - 鎖 = `x-immutable` 欄位的 `immutable_settings` 也要搬（鎖記在 installation 上，
+ *   而更新換的就是 installation）：不搬等於更新一次就默默拆掉「這個值一改，舊資料
+ *   全部對不上」的保護 —— 嵌入插槽的 `model`／`dimensions` 正是這種，換了不報錯，
+ *   但既有向量全部失去意義。
  *
  * 每一個插槽都先跑 `verifyAgainstScope()`（跟手動綁定同一道關卡），失敗就保留
  * 原綁定、只回報原因；不會因為其中一個壞掉就整批中止。
  *
- * `db` 由 `SlotUpdate.blockedReason` 擋下 —— 它要搬資料並重啟。
+ * `db` 由 `SlotUpdate.blockedReason` 擋下 —— 它換的是**App 的資料庫**，要人看一眼。
  */
 export async function applySlotUpdates(
   deps: Deps,
@@ -397,6 +406,11 @@ export async function applySlotUpdates(
     const installationId = await ensureSystemInstallation(deps, version, config);
     for (const secret of await listInstallationSecrets(deps.store, current.id)) {
       await upsertInstallationSecret(deps.store, installationId, secret.key, secret.valueEnc);
+    }
+    // 鎖跟著值一起搬（見上面的說明）。`recordImmutableSettings()` 是
+    // `INSERT ... DO NOTHING`，搬過來之後不覆寫任何既有的鎖。
+    for (const lock of (await listImmutableSettings(deps.store, current.id)).values()) {
+      await recordImmutableSettings(deps.store, installationId, [lock.key], { [lock.key]: lock.value });
     }
     // 政策要沿用，否則「更新一次插槽」就會把開發者政策打回 `off`，開發者
     // 工作區下一次解析就落到「插槽不存在」（跟金鑰沒搬過去是同一類事故）。

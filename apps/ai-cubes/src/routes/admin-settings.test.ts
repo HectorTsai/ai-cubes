@@ -207,6 +207,15 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
   });
 
   test("存檔會把表單上的金鑰寫進 secrets（畫面說存好＝真的存好）", async () => {
+    const profile = JSON.stringify({
+      probedAt: 1,
+      forConfig: { baseUrl, model: "mock-1", extraBody: {} },
+      reasoning: true,
+      defaultThinking: true,
+      enable: true,
+      disable: true,
+      efforts: [],
+    });
     const res = await app.request("/bindings/ai/settings", {
       method: "POST",
       body: new URLSearchParams({
@@ -215,6 +224,7 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
         temperature: "0.5",
         maxTokens: "2048",
         apiKey: "sk-saved-for-real",
+        _capabilities: profile,
       }),
     });
     expect(res.status).toBe(302);
@@ -226,6 +236,24 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
       installationId,
     ))!.config_json;
     expect(JSON.parse(config)).toMatchObject({ baseUrl, model: "mock-1", temperature: 0.5 });
+    // 能力偵測結果跟著設定一起存（測試本身不寫 DB，存檔才是唯一落庫的地方）。
+    expect(JSON.parse(config)._capabilities?.forConfig?.model).toBe("mock-1");
+  });
+
+  test("AI 插槽沒有能力偵測結果就不給存（避免拿舊模型的結論亂套）", async () => {
+    const res = await app.request("/bindings/ai/settings", {
+      method: "POST",
+      body: new URLSearchParams({
+        baseUrl,
+        model: "mock-1",
+        temperature: "0.5",
+        maxTokens: "2048",
+        apiKey: "sk-no-probe",
+      }),
+    });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("請先按「測試 AI 模型」");
   });
 
   test("沒有金鑰就存檔：不可以回「設定已儲存」，要說缺哪一個必填欄位", async () => {
@@ -267,6 +295,16 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
   });
 
   test("存檔會把「額外請求參數」存成物件（不是一坨字串）", async () => {
+    const extraBody = { chat_template_kwargs: { enable_thinking: false } };
+    const profile = JSON.stringify({
+      probedAt: 1,
+      forConfig: { baseUrl, model: "mock-1", extraBody },
+      reasoning: true,
+      defaultThinking: true,
+      enable: true,
+      disable: true,
+      efforts: [],
+    });
     const res = await app.request("/bindings/ai/settings", {
       method: "POST",
       body: new URLSearchParams({
@@ -275,7 +313,8 @@ describe("插槽設定存檔：金鑰不能默默消失", () => {
         temperature: "0.7",
         maxTokens: "4096",
         apiKey: "sk-extra",
-        extraBody: '{"chat_template_kwargs":{"enable_thinking":false}}',
+        extraBody: JSON.stringify(extraBody),
+        _capabilities: profile,
       }),
     });
     expect(res.status).toBe(302);

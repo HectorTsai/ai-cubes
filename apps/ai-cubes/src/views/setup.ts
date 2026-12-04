@@ -1,7 +1,7 @@
 import { esc, themeHead, themeToggle } from "./layout";
 
 /**
- * setup 精靈：**0 → 1 → 2 → 3 → 4**（`docs/規格草案-系統資料庫.md` §6）。
+ * setup 精靈：**0 → 1 → 2 → 3 → 4**。
  *
  * - 0 初始化：建庫（21 表）＋種貨架＋裝插槽定義＋官方 Skill／Assistant（畫面跑動畫）
  * - 1 歡迎＋端點名稱
@@ -233,15 +233,17 @@ export function setupPage(state: SetupViewState, error?: string): string {
   <!--uno-->
 </head>
 <body class="min-h-screen bg-base-200">
-  <div class="mx-auto flex min-h-screen w-full max-w-2xl flex-col justify-center px-4 py-10">
-    <div class="mb-4 flex items-center justify-between gap-2">
+  <header class="sticky top-0 z-30 border-b border-base-300 bg-base-100">
+    <div class="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-4 py-3">
       <div class="flex items-center gap-2.5">
         <span class="grid h-9 w-9 place-items-center rounded-xl bg-primary-solid text-base font-black text-primary-content">A</span>
         <span class="text-base font-semibold tracking-tight">Ai-Cubes</span>
       </div>
       ${themeToggle()}
     </div>
+  </header>
 
+  <div class="mx-auto w-full max-w-2xl px-4 py-10">
     <div class="alert alert-error items-center rounded-xl px-3.5 py-2.5 text-xs font-medium" role="alert">
       <span>⚠️ 請確保此服務尚未對公網暴露</span>
     </div>

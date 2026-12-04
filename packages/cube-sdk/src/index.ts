@@ -170,6 +170,13 @@ export interface CubeModule {
   ) => CubeSaveResult | Promise<CubeSaveResult>;
   /** 設定頁「測試連線」。 */
   probe?: (ctx: CubeContext) => unknown | Promise<unknown>;
+  /**
+   * 設定頁「偵測模型能力」（AI 插槽用）：只探測、不寫任何設定。
+   *
+   * 回傳形狀由那顆 Cube 決定（AI Cube 目前回 `{ ok, profile }`），平台只負責
+   * 把結果原樣收下、在存檔時一起寫進設定。
+   */
+  capabilities?: (ctx: CubeContext) => unknown | Promise<unknown>;
   /** 設定頁「動態選項」（`x-options-source`）。 */
   options?: (ctx: CubeContext, source: string) => unknown | Promise<unknown>;
 }

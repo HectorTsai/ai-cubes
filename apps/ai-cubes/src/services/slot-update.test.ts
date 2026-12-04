@@ -18,7 +18,9 @@ import {
   getInstallation,
   getInstallationSecret,
   installSlot,
+  listImmutableSettings,
   openStore,
+  recordImmutableSettings,
   resolvePaths,
   setBinding,
   upsertInstallationSecret,
@@ -222,7 +224,35 @@ describe("綁定版本更新", () => {
     ).toBeNull();
   });
 
-  test("db 插槽偵測得到，但不會被一鍵更新（要搬資料＋重啟）", async () => {
+  test("一鍵更新：`x-immutable` 的鎖跟著搬（不是默默拆掉保護）", async () => {
+    await insertVersion(store, { id: "cv_lock_100", cubeId: "official.ai.demo", version: "1.0.0" });
+    await insertVersion(store, { id: "cv_lock_110", cubeId: "official.ai.demo", version: "1.1.0" });
+    const installation = await createInstallation(store, {
+      versionId: "cv_lock_100",
+      config: { model: "nomic-embed-text", dimensions: 768 },
+    });
+    await bindSlot(store, { slot: "ai", installationId: installation.id });
+    await recordImmutableSettings(store, installation.id, ["model", "dimensions"], {
+      model: "nomic-embed-text",
+      dimensions: 768,
+    });
+
+    const results = await applySlotUpdates(deps);
+    expect(results).toHaveLength(1);
+    expect(results[0].ok).toBe(true);
+
+    const binding = await getBinding(store, "ai");
+    const next = await getInstallation(store, binding!.installation_id!);
+    // 鎖是「記在 installation 上」的，而更新換的就是 installation。
+    // 不搬的話，換一次版本就等於免費解鎖：改模型不報錯，但既有向量全部對不上。
+    expect(next!.id).not.toBe(installation.id);
+    const locks = await listImmutableSettings(store, next!.id);
+    expect([...locks.keys()].sort()).toEqual(["dimensions", "model"]);
+    expect(locks.get("model")?.value).toBe("nomic-embed-text");
+    expect(locks.get("dimensions")?.value).toBe(768);
+  });
+
+  test("db 插槽偵測得到，但不會被一鍵更新（換版本等於換掉 App 的資料庫）", async () => {
     await insertVersion(store, {
       id: "cv_db_100",
       cubeId: "official.db.demo",

@@ -316,3 +316,21 @@ export {
   type WidgetRef,
   type ServerWidget,
 };
+
+// 外觀模板（`ui.json`）：型別、校驗器、以及跟視圖共用的 class 紀律正則。
+export {
+  parseUiTemplate,
+  classProblem,
+  PALETTE_CLASS,
+  HEX_COLOR,
+  DARK_VARIANT_CLASS,
+  CLASS_FORBIDDEN,
+  UI_TAGS,
+  UI_PARTS,
+  CONTROL_KINDS,
+  type UiTemplate,
+  type UiNode,
+  type UiPart,
+  type ControlKind,
+  type ParseUiTemplateResult,
+} from "./ui-template";

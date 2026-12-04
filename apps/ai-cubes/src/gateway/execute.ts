@@ -18,9 +18,10 @@ import type { AssistantRecord } from "@aicubes/kernel";
 import type { Deps } from "../config";
 import { handleInternalRun, INTERNAL_AUDIENCE } from "../routes/internal-api";
 import { isPlatformReady } from "../services/bootstrap";
-import { listToolSpecs } from "../tools";
+import { listRunnableToolSpecs } from "../tools";
 import { findApiKey } from "../services/api-key-auth";
 import { evaluatePolicy } from "./policy";
+import { runPreprocess } from "./preprocess";
 import { resolveCubeRuntime } from "../services/cube-runtime";
 import { executeOnUpline, uplineProvidedSlots } from "./upline-run";
 
@@ -217,6 +218,20 @@ function enforceAssistantInput(
   }
 }
 
+/**
+ * 前處理要用的「這次使用者問了什麼」：最後一則 `role: "user"` 的訊息。
+ *
+ * 只給前處理的決策題當 `state` 用（不外流、不進稽核）；沒有就回空字串。
+ */
+function lastUserText(request: RunRequest): string {
+  const messages = request.input.messages;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === "user" && typeof message.content === "string") return message.content;
+  }
+  return "";
+}
+
 export async function executeRun(deps: Deps, input: ExecuteInput): Promise<ExecuteResult> {
   const actor = await resolveActor(deps, input);
   // 本機沒有 `ai`／`agent`（由上線提供）→ 整場交給上線跑。見 `gateway/upline-run.ts`：
@@ -309,7 +324,10 @@ async function executeInWorkspace(
       // 這裡只交出「平台上目前有哪些工具」；**要不要給這個助手**由 kernel 依
       // 助手設定的 `toolNames` 白名單過濾（`selectTools()`），再簽進信封。
       // 所以加一顆工具不會讓所有助手自動獲得能力 —— 那是助手自己的設定。
-      listToolSpecs(),
+      //
+      // 選配插槽（`requiresSlot`）沒綁定時，那顆工具**不列進來**：模型看不到就
+      // 會自己做完，而不是先叫一次、再收到「沒有綁定」然後停下來。
+      await listRunnableToolSpecs(async (slot) => (await resolveSlotDetail(deps.store, slot)).resolved),
     );
   } catch (error) {
     // skill 錯誤要原樣回傳（404），不要被吞成 platform.not_ready。
@@ -317,6 +335,16 @@ async function executeInWorkspace(
     const message = (error as Error).message;
     throw Errors.platformNotReady(message);
   }
+
+  // 前處理（`preprocess` 層）：agent 之前那一段，平台自己的固定管線。
+  //
+  // 目前只有一步「裁工具」：助手勾了 `decide` 時，用決策模型問「這一輪需要哪幾顆
+  // 工具」，只把需要的交給 agent。**必須在 planHash／簽信封之前**跑完 —— 簽完才改
+  // 計畫，等於簽了一份和實際執行不一樣的授權。
+  //
+  // 失敗一律退回「全部工具」（見 `runPreprocess()` 的註解）：前處理壞掉不該讓使用者
+  // 安靜地少能力。
+  await runPreprocess(deps, { plan, question: lastUserText(input.request) });
 
   const aiDetail = await resolveSlotDetail(deps.store, "ai");
   const aiInstallation = aiDetail.installation;
@@ -368,12 +396,21 @@ async function executeInWorkspace(
     tenant: workspaceId,
     keyId: actor.apiKeyId,
     allow: {
-      cubes: [plan.agent, plan.ai, plan.policy].map(
+      // 這次准許用到的 cube：三顆核心 ＋（有綁且 active 的）決策插槽。
+      // 決策插槽是「兩層都能用」的封閉輸出能力，所以它跟核心一樣要進這份清單；
+      // 沒綁就不列（`plan.systemone` 是 `null`）。
+      cubes: [plan.agent, plan.ai, plan.policy, ...(plan.systemone ? [plan.systemone] : [])].map(
         (cube) => `${cube.id}@${cube.version}#${cube.checksum}`,
       ),
-      models: [model],
+      // 這一份是「這次可能會用到的模型」，兩層都列：agent 的推理模型 ＋ 決策模型。
+      models: [
+        model,
+        ...(plan.systemone ? [String(plan.systemone.config.model ?? "unknown")] : []),
+      ],
       // 宿主執行工具的唯一放行依據（plans 已經簽進同一個信封）。
+      // **兩層分開簽**：agent 那一輪只認 `tools`，前處理那一輪只認 `preprocessTools`。
       tools: plan.tools.map((tool) => tool.name),
+      preprocessTools: plan.preprocessTools.map((tool) => tool.name),
     },
     limits: plan.limits,
     policy: {

@@ -130,6 +130,12 @@ const DETAIL_KEYS = new Set<string>([
   "freedBytes",
   "deletedCount",
   "retentionDays",
+  // 決策（`decision.decide`）與前處理（`run.preprocess`）：題型、選了第幾個、信心、
+  // 留了幾顆工具。**不含題目與選項的文字**（自由文字一律不進稽核）。
+  "step",
+  "chosenIndex",
+  "confidence",
+  "keptCount",
 ]);
 
 const DAY_FILE = /^(\d{4})-(\d{2})-(\d{2})\.jsonl$/;

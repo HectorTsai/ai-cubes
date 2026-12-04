@@ -15,7 +15,7 @@
  * 插槽跟 Cube 一樣有版本、可更新，平台不必重新發佈（規劃書 §4.1）。
  */
 
-import { Errors, slotDefinitionSchema } from "@aicubes/shared";
+import { Errors, resolveSlotPlace, slotDefinitionSchema } from "@aicubes/shared";
 import type { CubeCapability, SlotDefinition, SlotExtraLink } from "@aicubes/shared";
 import type { PlatformStore } from "./platform-store";
 
@@ -82,7 +82,7 @@ function normalize(
   }
   return {
     ...rest,
-    place: rest.place ?? "rack",
+    place: resolveSlotPlace(rest.place),
     sortOrder: rest.sortOrder ?? 100,
     capabilities: rest.capabilities ?? [],
     optionalCapabilities: rest.optionalCapabilities ?? [],
@@ -242,7 +242,7 @@ export async function installSlot(
       definition.hint,
       definition.cubeType,
       definition.core ? 1 : 0,
-      definition.place ?? "rack",
+      definition.place ?? "dev",
       JSON.stringify(definition.capabilities),
       JSON.stringify(definition.optionalCapabilities),
       JSON.stringify(definition.extraLinks),
@@ -274,7 +274,7 @@ export async function installSlot(
     definition.hint,
     definition.cubeType,
     definition.core ? 1 : 0,
-    definition.place ?? "rack",
+    definition.place ?? "dev",
     JSON.stringify(definition.capabilities),
     JSON.stringify(definition.optionalCapabilities),
     JSON.stringify(definition.extraLinks),

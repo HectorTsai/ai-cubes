@@ -1,37 +1,33 @@
 /**
  * Ai-Cubes 插槽狀態機器人。
  *
- * 機器人身上的每一塊，是一個插槽或一個捷徑（見 `services/slots.ts`）：
+ * 插槽的分組由**插槽定義**（`slots.place`）決定，這支檔案不認識任何插槽的 key：
  *
- *   頭＝ai、身體＝agent、左腳＝db、右腳＝store、
- *   左上＝auth（鑰匙）、右上＝policy（警章）、
- *   右腳旁＝schedule（鬧鐘）、
- *   左手＝Skill 管理、右手＝Assistant 管理（捷徑，不是插槽）
+ *   head     頭＝Agent（`agent` 調度 ＋ `ai` 推理）
+ *   platform 身體＝平台插槽（核心 `embedding`／`systemone`／`policy`／`schedule`，
+ *            選配 `audit`／`upline`／`downstream`／`marketplace`）
+ *   dev      機器人下方那一排＝開發插槽（`db`／`store`／`auth`／`coder`）
  *
- * **身上七個位子＝七個核心插槽**（`core: true`，不可刪除）。這不是巧合，是規則：
- * 可用肢體用完了就是上限，之後的插槽一律是選配、放下方擴充排（`place: "rack"`）。
- * 市集插槽就是這樣退下來的（v1.3.0 起 `core: false`、`place: "rack"`）：它給的是
- * **下線的貨**，不是這台機器人能不能執行的一部分。
- * 哪個插槽畫在哪個位子由**插槽定義**（`slots.place`）決定，這支檔案不認識
- * 任何插槽的 key —— 加一個核心插槽不必改這裡。
+ * 頭與身體是**入口**：點下去開那一組的插槽清單（`slotDialogs()`），再點一列才進
+ * 那個插槽的頁面。開發插槽不上身體，直接排在下方（`extensionRack()`）。
+ * **手腳是純裝飾**：不代表插槽、沒有 `data-state`、不包連結、不進眼睛。
+ *
+ * 分組只決定「出現在哪一份清單」，**不改變就緒判定的意思**：眼睛與 `isPlatformReady()`
+ * 看的是 `core: true`（六顆），不是「身上那幾顆」。選配插槽（含平台組的
+ * `audit`／`upline`／`downstream`／`marketplace` 與開發組的四顆）的異常不影響眼睛，
+ * 入口的顏色也只算那一組的核心。
  *
  * SVG 裡每個部位是獨立的 `<g data-slot>`，顏色一律走 CSS 的 `[data-state]`
  * 規則（ok / warn / error / unset）—— 部位裡的填色與線條都用 `currentColor`，
  * 所以一整台同色系，不會有「白線」把身體切成兩半。
  *
- * **左右手是真的插槽**（左手 `embedding`、右手 `systemone`）：有綁定就有`data-state`、
- * 沒綁就是灰虛線，而且跟頭身體兩腳一樣**進眼睛**。手永遠畫出來（切掉會變成斷手）；
- * 骨架頁沒有插槽狀態可畫，那兩隻手就是純裝飾（不進 `<a>`、不進眼睛）。
- *
- * 眼睛不屬於任何部位：它是**身上全部核心插槽的總狀態**，只有全部就緒才是綠的
- * （見 `eyeState`）。核心插槽的定義就是「平台就緒的必要條件」（`isPlatformReady()`
- * 用 `core: true` 判斷），所以綠眼睛＝平台真的可以執行；選配插槽（`place: "rack"`）
- * 的異常不影響眼睛。**排程也在眼睛裡**：沒有排程就沒有週期性工作，它壞掉時
- * 「能不能動」的答案就是不能。市集不在眼睛裡 —— 它管的是「我給下線什麼」。
+ * **排程也在眼睛裡**：沒有排程就沒有週期性工作，它壞掉時「能不能動」的答案就是不能。
+ * 市集不在眼睛裡 —— 它管的是「我給下線什麼」。
  *
  * 這支檔案只產生 HTML 字串：沒有 DOM、沒有事件、不知道任何位址。
  */
 
+import type { SlotPlace } from "@aicubes/shared";
 import { slotHref } from "../services/slots";
 import { slotIconName } from "../services/marketplace-icons";
 import type { SlotStatus } from "../services/bootstrap";
@@ -184,19 +180,36 @@ const GEOMETRY: Record<string, string> = {
 };
 
 /**
- * 畫的順序：先腳邊配件、再腳、再手、再身體、最後頭與徽章（關節被身體蓋住才像同一台）。
+ * 機器人的兩個**入口**（不再是六個部位）。
  *
- * 配件排在最前面：袋子與鬧鐘的提把／鈴會碰到腳踝，先畫它們，腳就壓在上面，
- * 看起來是「掛著」而不是「貼在前面」。
+ * 肢體（手腳）留著純裝飾：少了手腳就不像機器人，但它們不再代表任何插槽。插槽的
+ * 分組改成「誰在用它」（`SLOT_PLACES`：`head`／`platform`／`dev`），頭與身體各是
+ * 一個入口，點下去開那一組的插槽清單（`slotDialogs()`）。`dev` 那一組不上身體，
+ * 直接排在機器人下方（`extensionRack()`）。
  */
-const DRAW_ORDER: readonly string[] = [
-  "footLeft",
-  "footRight",
-  "handLeft",
-  "handRight",
-  "body",
-  "head",
+interface RobotZone {
+  /** 對話框 id 綴與 `data-zone` 的值（`robot-slots-<key>`）。 */
+  key: "head" | "platform";
+  /** 這個入口收哪一組插槽（`slots.place`）。 */
+  place: SlotPlace;
+  /** 畫哪一塊幾何（`GEOMETRY` 的 key）。 */
+  geometry: "head" | "body";
+  /** 對話框標題與 aria 用的名字。 */
+  label: string;
+}
+
+const ZONES: readonly RobotZone[] = [
+  { key: "head", place: "head", geometry: "head", label: "Agent" },
+  { key: "platform", place: "platform", geometry: "body", label: "平台插槽" },
 ];
+
+/**
+ * 純裝飾的肢體：先畫（關節被身體蓋住才像同一台），不掛連結、不帶狀態。
+ *
+ * 沒有 `data-state` 時 `--c-neutral` 就是灰的（`services/uno.ts` 的 `.robot .part`），
+ * 看起來是「這台的手腳」而不是「六個待綁定的插槽」。
+ */
+const DECOR_ORDER = ["footLeft", "footRight", "handLeft", "handRight"] as const;
 
 // ---------- 渲染 ----------
 
@@ -207,30 +220,25 @@ const STATE_TEXT: Record<string, string> = {
   unset: "未綁定",
 };
 
-/** 位置的中文說法（給 tooltip 用，不給人看程式碼裡的名字）。 */
-const PLACE_TEXT: Record<string, string> = {
-  head: "頭部",
-  body: "身體",
-  handLeft: "左手",
-  handRight: "右手",
-  footLeft: "左腳",
-  footRight: "右腳",
-  rack: "擴充排",
+/** 狀態色的文字 class（對話框的列用：底色不變，只讓狀態那一行字變色）。 */
+const STATE_CLASS: Record<string, string> = {
+  ok: "text-success",
+  warn: "text-warning",
+  error: "text-error",
+  unset: "text-base-content/50",
 };
 
 /**
- * 「有新版」角標要畫在哪：每塊零件右上角**外側**一點（viewBox 座標）。
+ * 「有新版」角標要畫在哪：入口右上角**外側**一點（viewBox 座標）。
  *
  * 刻意放在零件外面：畫在裡面會壓到臉、眼睛或關節，而且零件填色是半透明的，藍色
  * 襯在後面會透出來（等於把狀態色染掉）。放在外側就是一顆獨立的小藍標。
+ *
+ * 一個入口可能有多顆插槽，角標是**整個入口的**：任何一顆有新版就畫。
  */
 const UPDATE_MARK: Record<string, Pt> = {
   head: [468, 84],
-  body: [502, 250],
-  handLeft: [170, 284],
-  handRight: [550, 284],
-  footLeft: [266, 456],
-  footRight: [454, 456],
+  platform: [502, 250],
 };
 
 /** 藍色角標：實心圓 ＋ 向上的箭頭（↑＝有更新可以升上去）。 */
@@ -259,7 +267,12 @@ export function slotState(status: SlotStatus | undefined): RobotState {
 }
 
 /**
- * 眼睛的總狀態 —— 它是**身上全部核心插槽的聚合**，不是任何一個插槽的顏色：
+ * 聚合狀態 —— 眼睛、以及**每個入口**都用這一個函式。
+ *
+ * 眼睛是全部核心插槽的聚合；頭那個入口是「agent ＋ agent ai」兩顆的聚合；身體那個
+ * 是平台群組**核心**插槽的聚合（選配的 `audit`／`upline`／`downstream`／`marketplace`
+ * 也在同一組，但**不算進去**：它們沒綁是正常狀態，算進來會讓每一台新裝的機器人
+ * 一開始就是紅的）。
  *
  *   任一異常 → 紅（核心插槽壞掉，平台跑不起來）
  *   全部未綁 → 灰（還沒開始組裝）
@@ -267,12 +280,9 @@ export function slotState(status: SlotStatus | undefined): RobotState {
  *   全部就緒 → 綠（現在真的在正常執行）
  *
  * 眼睛回答的是「**平台能不能執行**」，而平台自己的答案就是 `isPlatformReady()`：
- * 它把 `core: true` 的插槽全部綁定才算就緒（`services/bootstrap.ts`）。所以
- * `states` 收的是**身上**的插槽（`place !== "rack"`），而身上正好就是核心插槽
- * 該佔的七個位子 —— 兩邊是同一件事。
- *
- * 下方擴充排（`place: "rack"`）是選配插槽：它們壞掉不會讓眼睛變色，那些異常只
- * 出現在擴充排與總覽摘要裡。加選配插槽時不要把它塞進 `states`。
+ * 它把 `core: true` 的插槽全部綁定才算就緒（`services/bootstrap.ts`）。所以眼睛收
+ * 的是**全部 `core: true`** 的插槽 —— 這裡刻意不看 `place`：入口怎麼分組是畫面的
+ * 事，就緒判定是平台的事，兩者混在一起改一次分組就會悄悄改掉眼睛的意思。
  */
 export function eyeState(states: RobotState[]): RobotState {
   if (states.includes("error")) return "error";
@@ -281,14 +291,27 @@ export function eyeState(states: RobotState[]): RobotState {
   return "ok";
 }
 
+/** 某個入口收了哪些插槽（`dev` 那一組不上身體，回空陣列）。 */
+function zoneSlots(slots: SlotStatus[], zone: RobotZone): SlotStatus[] {
+  return slots.filter((slot) => slot.place === zone.place);
+}
+
+/** 入口的顏色：**只看核心插槽**，選配的不參與（理由見 `eyeState()` 的說明）。 */
+function zoneStateOf(slots: SlotStatus[], zone: RobotZone): RobotState {
+  return eyeState(zoneSlots(slots, zone).filter((slot) => slot.core).map(slotState));
+}
+
 /**
- * 整隻機器人：**只負責「看」與「走過去」**。
+ * 整隻機器人：**只負責「看」與「開清單」**。
  *
- * 點插槽部位 → `slotHref(slot)`：每個插槽都有自己的頁面 `/bindings/<key>`
- * （`views/admin.ts:adminSlotPage`）。`ai` 另有一頁 `/admin/ai` 調端點與金鑰，
- * 但在這裡跟其他插槽一樣：先點進插槽頁，再從那裡連過去。
- * 左右手跟其他部位一樣連到自己的插槽頁（`/bindings/embedding`、`/bindings/systemone`）。
- * 骨架頁沒有插槽狀態：手照畫，但只是身體的一部分，點了沒有任何反應。
+ * 兩個入口（頭＝`agent`／`ai`，身體＝平台插槽）各自連到一個 `<dialog>`；清單本身由
+ * `slotDialogs()` 產生，每一列再連到那一插槽自己的頁面 `/bindings/<key>`
+ * （`views/admin.ts:adminSlotPage`）。`ai` 另有一頁 `/admin/ai` 調端點與金鑰，但
+ * 在這裡跟其他插槽一樣：先點進插槽頁，再從那裡連過去。
+ *
+ * 沒有 JavaScript 時這兩個入口不會開清單（`<dialog>` 沒有 `showModal()` 就永遠不
+ * 顯示）；總覽頁下方的「插槽狀態」表格仍然每一列都能點，所以不會走不到綁定頁。
+ *
  * 這裡沒有任何表單，也不認識任何 cube 的欄位 —— 設定頁長什麼樣子由 cube
  * 自己帶的 schema 決定。
  */
@@ -332,65 +355,57 @@ export interface RobotViewOptions {
 
 export function robotSVG(slots: SlotStatus[], options: RobotViewOptions = {}): string {
   const withState = options.withState ?? true;
-  // 只收身上的部位：`DRAW_ORDER` 不含 rack，擴充插槽天然進不了眼睛。
-  const states: RobotState[] = [];
 
-  const groups = DRAW_ORDER.map((place) => {
-    // 哪個插槽畫在這個部位，由**插槽定義**決定（`slots.place`）：
-    // 這支檔案不再認識任何插槽的 key，加一個插槽不必改這裡。
-    const status = slots.find((slot) => slot.place === place);
-    if (status) {
-      const state = slotState(status);
-      states.push(state);
+  // 肢體：純裝飾。永遠畫（切掉就變成斷手斷腳），但不掛連結、不帶狀態。
+  const decor = DECOR_ORDER.map(
+    (part) => `<g class="part part-${part}" aria-hidden="true">${GEOMETRY[part]}</g>`,
+  ).join("\n  ");
 
-      const statusText = options.statusTextOf?.(status) ?? status.error ?? STATE_TEXT[state] ?? state;
-      // 只有狀態字（「已就緒」）看不出綁了誰，尤其擴充插槽很容易被讀成「還沒綁」。
-      // 有名字就寫出來，滑過去就知道是哪一顆 Cube。
-      const boundNote = status.bound && status.cubeName ? `，綁定 ${status.cubeName}` : "";
-      const action =
-        options.actionTextOf?.(status) ??
-        options.actionText ??
-        (status.error ? "點開查看" : state === "warn" ? "點開補設定" : "點開綁定與設定");
-      // 有新版可更新：部位右上角多一顆藍色角標（`updateMark`），狀態色照舊 ——
-      // 兩件事同時成立，把部位塗藍會把「就緒」吃掉。文字也講一次，不靠顏色。
-      // `data-update` 只是給測試／除錯用的標記，樣式不吃它。
-      const updateNote = status.update
-        ? `，有新版本 ${status.update.toVersion}（目前 ${status.update.fromVersion}）`
-        : "";
-      const title = esc(`${status.name}（${PLACE_TEXT[place] ?? place}）：${statusText}${boundNote}${updateNote}`);
-      const aria = esc(`${status.name}：${statusText}${boundNote}${updateNote}，${action}`);
-      const href = options.hrefOf?.(status) ?? slotHref(status.slot);
-      const attrs = options.anchorAttrs?.(status) ?? "";
-      return `<a class="part-link" href="${esc(href)}"${attrs ? ` ${attrs}` : ""} aria-label="${aria}">
-      <g class="part part-${place}" data-slot="${esc(status.slot)}"${withState ? ` data-state="${state}"` : ""}${
-        status.update ? ` data-update="1"` : ""
-      }>
-        <title>${title}</title>${GEOMETRY[place]}${status.update ? updateMark(place) : ""}
+  // 眼睛收的是**全部核心插槽**，不是「身上那些」：分組（`place`）改了不該順便
+  // 改掉眼睛的意思，所以這裡只看 `core`。
+  const eye = eyeState(slots.filter((slot) => slot.core).map(slotState));
+
+  const zones = ZONES.map((zone) => {
+    const members = zoneSlots(slots, zone);
+    const state = zoneStateOf(slots, zone);
+    const core = members.filter((slot) => slot.core);
+    const ready = core.filter((slot) => slotState(slot) === "ok").length;
+    const update = members.filter((slot) => slot.update);
+    const updateNote = update.length
+      ? `，有 ${update.length} 顆插槽可更新（${update
+          .map((slot) => `${slot.name} ${slot.update!.toVersion}`)
+          .join("、")}）`
+      : "";
+
+    // 一個插槽定義都沒裝（骨架頁剛起步）時只畫幾何：包成連結會點到一個空清單。
+    if (members.length === 0) {
+      return `<g class="part part-${zone.geometry}" data-zone="${zone.key}" aria-hidden="true">${GEOMETRY[zone.geometry]}</g>`;
+    }
+
+    const count = core.length ? `核心 ${ready}/${core.length} 就緒` : "沒有核心插槽";
+    const title = esc(`${zone.label}：${STATE_TEXT[state] ?? state}（${count}）${updateNote}`);
+    const aria = esc(`${zone.label}：${STATE_TEXT[state] ?? state}，${count}${updateNote}，點開插槽清單`);
+    const dialogId = `robot-slots-${zone.key}`;
+    return `<a class="part-link" href="#${dialogId}" data-robot-dialog="${zone.key}" aria-haspopup="dialog" aria-label="${aria}">
+      <g class="part part-${zone.geometry}" data-zone="${zone.key}"${
+        withState ? ` data-state="${state}"` : ""
+      }${update.length ? ` data-update="1"` : ""}>
+        <title>${title}</title>${GEOMETRY[zone.geometry]}${update.length ? updateMark(zone.key) : ""}
       </g>
     </a>`;
-    }
-
-    // 左右手：**真的插槽**（`embedding`／`systemone`）。手永遠要畫（少了手就是
-    // 斷手），但沒裝插槽定義時（骨架頁）只能畫成純裝飾：不包連結、不進眼睛。
-    if (place === "handLeft" || place === "handRight") {
-      return `<g class="part part-${place}">
-      <title>${esc(PLACE_TEXT[place] ?? place)}（尚未安裝插槽定義）</title>${GEOMETRY[place]}
-    </g>`;
-    }
-    return "";
   }).join("\n  ");
 
-  const eye = eyeState(states);
   const svgClass = options.svgClass ? `robot ${options.svgClass}` : "robot";
 
   return `<svg class="${svgClass}" viewBox="40 26 660 600" role="img" aria-labelledby="robot-title robot-desc">
     <title id="robot-title">${esc(options.title ?? "Ai-Cubes 插槽狀態")}</title>
     <desc id="robot-desc">${esc(
       options.desc ??
-        "機器人的每個部位是一個插槽，顏色代表狀態：綠＝就緒、橘＝待設定、紅＝異常、灰虛線＝未綁定。部位右上角有藍色向上箭頭＝這個插槽的 Cube 有更新的已發佈版本（狀態色不變，滑過或點開可看版本）。點部位進入它的綁定與設定頁。六個部位是六個核心插槽：頭（ai）、身體（agent）、左手（embedding）、右手（systemone）、左腳（policy）、右腳（schedule）。眼睛是全部核心插槽的整體狀態，全部就緒才會變綠；下方選配插槽（市集、稽核、資料庫）的異常不影響眼睛。",
+        "機器人有兩個入口，顏色代表那一組最差的狀態：綠＝就緒、橘＝待設定、紅＝異常、灰虛線＝未綁定。頭是 Agent（agent 調度與 agent ai 推理兩顆插槽），身體是平台插槽（policy、schedule、embedding、systemone 四顆核心，以及 audit、upline、downstream、marketplace 這些選配）。點頭或身體會開那一組的插槽清單，再點一列進入那一插槽的綁定與設定頁。入口右上角有藍色向上箭頭＝這一組有插槽的 Cube 有更新的已發佈版本（狀態色不變）。眼睛是全部核心插槽的整體狀態，全部就緒才會變綠。下方是開發插槽（auth、db、store、coder 等），它們的異常不影響眼睛。",
     )}</desc>
     <ellipse class="ground" cx="360" cy="598" rx="178" ry="18"/>
-    ${groups}
+    ${decor}
+    ${zones}
     <g class="eyes"${withState ? ` data-eye="${eye}"` : ""}>
       <circle class="eye" cx="328" cy="152" r="15"/>
       <circle class="eye" cx="392" cy="152" r="15"/>
@@ -406,9 +421,156 @@ const UPDATE_PIN = `<svg class="rack-chip-pin" viewBox="0 0 20 20" aria-hidden="
           <path d="M10 14.2V6.4M6.3 9.5L10 5.5L13.7 9.5"/>
         </svg>`;
 
+/** 對話框 id：`robot-slots-<zone.key>`。測試與開窗程式都靠它找元素。 */
+export function slotDialogId(zone: string): string {
+  return `robot-slots-${zone}`;
+}
+
 /**
- * 機器人下方的擴充排：一排**直立 chip**，**點下去跟身上的部位一樣**，進那一插槽
+ * 對話框裡的一列（插槽清單的一項）。
+ *
+ * 一列＝一顆插槽：圖示、名稱（英文副名），下面一行是**狀態 ＋ 綁定中的 Cube**，
+ * 右邊是版本。整列連到那一插槽自己的頁面（`/bindings/<key>`）。
+ *
+ * `extraLinks`（插槽自己的附屬頁面，例如 `audit` → 稽核紀錄）不能放進那條 `<a>`
+ * 裡（`<a>` 不能包 `<a>`），所以擺在列的右側、是**另一個**連結。
+ */
+function slotRow(status: SlotStatus, options: RobotViewOptions): string {
+  const state = slotState(status);
+  const statusText = options.statusTextOf?.(status) ?? status.error ?? STATE_TEXT[state] ?? state;
+  // 只有狀態字（「已就緒」）看不出綁了誰。有名字就寫出來，一眼知道是哪一顆 Cube。
+  const boundNote = status.bound && status.cubeName ? `綁定 ${status.cubeName}` : "";
+  const meta = [statusText, boundNote].filter(Boolean).join(" · ");
+  const action = options.actionTextOf?.(status) ?? options.actionText ?? "點開綁定與設定";
+  const updateNote = status.update
+    ? `，有新版本 ${status.update.toVersion}（目前 ${status.update.fromVersion}）`
+    : "";
+  const title = esc(`${status.name}（${status.nameEn}）：${meta}${updateNote}，${action}`);
+  const href = options.hrefOf?.(status) ?? slotHref(status.slot);
+  const attrs = options.anchorAttrs?.(status) ?? "";
+  const links =
+    status.extraLinks.length > 0
+      ? `<span class="flex shrink-0 flex-wrap items-center gap-1.5">${status.extraLinks
+          .map(
+            (link) =>
+              `<a class="link text-xs text-primary" href="${esc(link.href)}" title="${esc(link.label)}">${esc(link.label)}</a>`,
+          )
+          .join("")}</span>`
+      : "";
+  return `<li class="flex items-center gap-2 rounded-lg border border-base-300 bg-base-100 px-2.5 py-2" data-state="${state}" data-slot="${esc(status.slot)}">
+      <a class="flex min-w-0 flex-1 items-center gap-2.5" href="${esc(href)}"${attrs ? ` ${attrs}` : ""} title="${title}">
+        <img class="h-8 w-8 shrink-0" src="/assets/icons/${esc(slotIconName(status.slot))}.png" alt="" width="32" height="32" />
+        <span class="min-w-0 flex-1">
+          <span class="block truncate text-sm font-medium">${esc(status.name)}<span class="ml-1 font-mono text-[11px] font-normal text-base-content/45">${esc(status.nameEn)}</span></span>
+          <span class="block truncate text-xs ${STATE_CLASS[state] ?? ""}" data-note>${esc(meta)}</span>
+        </span>
+        ${status.update ? `<span class="shrink-0 text-[10px] font-semibold text-info">↑ 新版</span>` : ""}
+        ${status.version ? `<span class="shrink-0 font-mono text-[11px] text-base-content/45">v${esc(status.version)}</span>` : ""}
+      </a>
+      ${links}
+    </li>`;
+}
+
+/**
+ * 機器人兩個入口的插槽清單（原生 `<dialog>`）。
+ *
+ * **頭**列 agent 與 agent ai；**身體**列平台插槽，而且分「核心／選配」兩段 ——
+ * `audit`／`upline`／`downstream`／`marketplace` 沒綁是**正常狀態**，跟四顆必綁的
+ * 核心插槽混在一起排，會被讀成「這一頁壞了」。
+ *
+ * 為什麼用對話框而不是展開一整區：這一頁的主體是機器人與下方的開發插槽，把 8 顆平台
+ * 插槽都攤開會讓「這台能不能執行」被淹掉。清單是「點進去看」的細節，不是首屏。
+ *
+ * 沒有 JavaScript 時 `<dialog>` 不會被打開；總覽頁下方的插槽狀態表格仍然每一列
+ * 都能點，所以走不到綁定頁這件事不會發生。
+ */
+export function slotDialogs(slots: SlotStatus[], options: RobotViewOptions = {}): string {
+  const dialogs = ZONES.map((zone) => {
+    const members = zoneSlots(slots, zone);
+    const core = members.filter((slot) => slot.core);
+    const optional = members.filter((slot) => !slot.core);
+    // 只有同時有核心與選配時才分段：兩段標題在只有一顆插槽的頭上看起來很蠢。
+    const section = (label: string, rows: SlotStatus[]): string =>
+      rows.length === 0
+        ? ""
+        : `<li class="list-none"><div class="mb-1.5 flex items-center gap-2">
+              <span class="text-[10px] font-semibold tracking-[0.18em] text-base-content/45">${esc(label)}</span>
+              <span class="rounded-sm border border-base-300 bg-base-200 px-1.5 py-px font-mono text-[10px] leading-tight text-base-content/60">${esc(String(rows.length))}</span>
+            </div>
+            <ul class="space-y-2">${rows.map((status) => slotRow(status, options)).join("")}</ul>
+          </li>`;
+    const split = optional.length > 0;
+    const list =
+      members.length === 0
+        ? `<p class="mt-4 text-sm text-base-content/60">還沒有安裝這一組的插槽定義。</p>`
+        : `<ul class="mt-4 space-y-3">${
+            split
+              ? `${section("核心插槽", core)}${section("選配插槽", optional)}`
+              : section("", members)
+          }</ul>`;
+    const ready = core.filter((slot) => slotState(slot) === "ok").length;
+    const hint = core.length
+      ? `核心 ${ready}/${core.length} 就緒${optional.length ? `，選配 ${optional.length} 顆` : ""}。`
+      : "";
+    // `ui-dialog-wide`：一列要放圖示、中文名＋英文副名、狀態、版本與更新角標，
+    // 28rem 會把狀態那一行擠成一句看不懂的省略號。
+    return `<dialog id="${slotDialogId(zone.key)}" class="ui-dialog ui-dialog-wide" aria-labelledby="${slotDialogId(zone.key)}-title">
+      <div class="ui-dialog-card">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h2 id="${slotDialogId(zone.key)}-title" class="text-base font-semibold">${esc(zone.label)}</h2>
+            <p class="mt-1 text-xs leading-5 text-base-content/60">${esc(hint)}點一列進入那一插槽的綁定與設定。</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" data-robot-dialog-close aria-label="關閉">✕</button>
+        </div>
+        ${list}
+        <div class="mt-5 flex justify-end">
+          <button type="button" class="btn btn-ghost btn-sm" data-robot-dialog-close>關閉</button>
+        </div>
+      </div>
+    </dialog>`;
+  }).join("\n");
+
+  return `${dialogs}
+${SLOT_DIALOG_BOOT}`;
+}
+
+/**
+ * 開窗的程式：**原生 JS**，不放 Alpine。
+ *
+ * 這一頁只有兩個入口，用 `querySelectorAll` 綁一次就好；`<dialog>` 本身已經給了
+ * 遮罩、ESC 關閉與焦點鎖定，不需要自己實作。
+ *
+ * 沒有 `<dialog>`／`showModal` 的瀏覽器（很舊）就讓連結照原樣跳 —— 寧可跳到
+ * `#robot-slots-*`（看不到東西），也不要在那裡拋錯讓整頁的腳本停掉。
+ */
+const SLOT_DIALOG_BOOT = `<script>
+(function () {
+  function closeOf(button) {
+    var dialog = button.closest('dialog');
+    if (dialog) dialog.close();
+  }
+  document.querySelectorAll('[data-robot-dialog]').forEach(function (trigger) {
+    trigger.addEventListener('click', function (event) {
+      var dialog = document.getElementById('robot-slots-' + trigger.getAttribute('data-robot-dialog'));
+      if (!dialog || typeof dialog.showModal !== 'function') return;
+      event.preventDefault();
+      dialog.showModal();
+    });
+  });
+  document.querySelectorAll('[data-robot-dialog-close]').forEach(function (button) {
+    button.addEventListener('click', function () { closeOf(button); });
+  });
+})();
+</script>`;
+
+/**
+ * 機器人**下方**那一排：開發插槽（`place: "dev"`），一排直立 chip，點下去進那一插槽
  * 自己的頁面（`/bindings/<key>`）。
+ *
+ * 為什麼開發插槽不在機器人身上：它們不是平台執行流程的一部分（`auth` 是擁有者 App
+ * 的帳號系統、`db`／`store` 是 App 的資料庫、`coder` 是一顆工具用的模型插槽），
+ * 壞掉不影響平台能不能跑。把它們畫進機器人會讓「這台能不能執行」看不出來。
  *
  * chip 的形狀（平台規劃書 §5.1）：上下長、左右短，右上與左下斜角切邊（`clip-path`），
  * 外框一圈狀態色、面板是同一狀態色的淡底 —— **底色就是狀態**，所以不再畫狀態圓點：
@@ -420,28 +582,26 @@ const UPDATE_PIN = `<svg class="rack-chip-pin" viewBox="0 0 20 20" aria-hidden="
  * 圖示走 `services/marketplace-icons.ts` 的同一份對照表（`db` → `database.png`），
  * 不另外維護第二份「插槽 → 圖」。
  *
- * 未來新增的插槽一律放這裡（`place: "rack"`），不佔身上的部位 —— 身體只有那
- * 麼大，硬塞進去只會讓每一塊都看不清。完全沒有擴充插槽時，顯示一個虛線的位置
- * 說明，讓「這裡之後會長出東西」看得見。有插槽時先一行小標 ＋ 數量
- * （「擴充插槽 2」），讓這一排讀起來是一架子插槽，不是幾張飄著的卡片。
+ * 完全沒有開發插槽時顯示一個虛線的位置說明，讓「這裡之後會長出東西」看得見。
+ * 有插槽時先一行小標 ＋ 數量（「開發插槽 4」），讓這一排讀起來是一架子插槽，
+ * 不是幾張飄著的卡片。
  *
- * 插槽帶來的附屬頁面（`extraLinks`，目前只有 audit → 稽核紀錄）排在 chip
- * **裡面**、狀態下方。掛在外面會把整排往下拉長，掛在裡面只是那一張 chip 長一點；
- * 一個插槽可以帶多條，一條一行往下疊（chip 的 `min-height` 會跟著長高）。
+ * 插槽帶來的附屬頁面（`extraLinks`）排在 chip **裡面**、狀態下方。掛在外面會把整排
+ * 往下拉長，掛在裡面只是那一張 chip 長一點；一個插槽可以帶多條，一條一行往下疊。
  *
- * 擴充插槽的異常**不會**傳染給眼睛（眼睛只代表基本 aicubes）：壞掉的 chip 自己
- * 轉紅、出現在總覽摘要，但機器人眼睛該綠還是綠。
+ * 開發插槽的異常**不會**傳染給眼睛（眼睛只代表核心插槽能不能執行）：壞掉的 chip
+ * 自己轉紅、出現在總覽摘要，但機器人眼睛該綠還是綠。
  */
 export function extensionRack(
   slots: SlotStatus[],
   options: { hrefOf?: (status: SlotStatus) => string } = {},
 ): string {
-  // 擴充排 = 定義裡 `place: "rack"` 的插槽。沒有就畫一條提示，不畫空框。
-  const rack = slots.filter((slot) => slot.place === "rack");
+  // 開發插槽 = 定義裡 `place: "dev"` 的插槽。沒有就畫一條提示，不畫空框。
+  const rack = slots.filter((slot) => slot.place === "dev");
   if (rack.length === 0) {
     return `<div class="flex flex-wrap items-center justify-center gap-2">
       <span class="rounded-lg border border-dashed border-base-300 px-3 py-1.5 text-[11px] text-base-content/50">
-        擴充插槽：預留給之後新增的插槽（通訊、排程⋯⋯），之後會排在這裡
+        開發插槽：給 cube／工具／擁有者 App 用的插槽（資料庫、儲存、驗證、程式碼）會排在這裡
       </span>
     </div>`;
   }
@@ -449,7 +609,7 @@ export function extensionRack(
   const items = rack.map((status) => {
     const state = slotState(status);
     const statusText = status.error ?? STATE_TEXT[state] ?? state;
-    // 「已就緒」本身沒有說綁了誰 —— 擴充插槽看起來就像「還沒綁定」。所以晶片
+    // 「已就緒」本身沒有說綁了誰 —— 開發插槽看起來就像「還沒綁定」。所以晶片
     // 多一行寫出綁定的 Cube 名稱；沒綁定（或安裝已遺失）時不畫這一行。
     const boundNote = status.bound && status.cubeName ? `綁定 ${status.cubeName}` : "";
     const update = status.update;
@@ -495,7 +655,7 @@ export function extensionRack(
 
   // 小標 ＋ 數量：這一排讀起來是「一架子插槽」，而不是幾張飄著的卡片。
   const label = `<div class="mb-2.5 flex items-center justify-center gap-2">
-    <span class="text-[10px] font-semibold tracking-[0.18em] text-base-content/45">擴充插槽</span>
+    <span class="text-[10px] font-semibold tracking-[0.18em] text-base-content/45">開發插槽</span>
     <span class="rounded-sm border border-base-300 bg-base-200 px-1.5 py-px font-mono text-[10px] leading-tight text-base-content/60">${esc(String(rack.length))}</span>
   </div>`;
 

@@ -43,7 +43,7 @@ function slotDefinition(key: string): SlotDefinition {
       name: "稽核插槽",
       cubeType: "audit-cube",
       core: false,
-      place: "rack",
+      place: "platform",
       capabilities: [{ capability: "audit.entry", version: "^1.0" }],
       extraLinks: [{ href: "/admin/audit", label: "稽核紀錄" }],
     };
@@ -52,7 +52,7 @@ function slotDefinition(key: string): SlotDefinition {
     ...base,
     name: "資料庫插槽",
     cubeType: "db-cube",
-    place: "footLeft",
+    place: "dev",
     capabilities: [{ capability: "db.provider", version: "^1.0" }],
   };
 }
@@ -218,7 +218,7 @@ describe("插槽頁：綁定中的 Cube 有新版", () => {
     nameEn: "db-slot",
     hint: "",
     cubeType: "db-cube",
-    place: "footLeft",
+    place: "dev",
     core: true,
     bound: true,
     installationId: "inst-test",
@@ -265,12 +265,12 @@ describe("插槽頁：綁定中的 Cube 有新版", () => {
           fromVersion: "1.3.0",
           toVersion: "1.4.0",
           toVersionId: "ver-140",
-          blockedReason: "資料庫插槽要搬移平台資料並重啟，請從插槽頁手動改綁",
+          blockedReason: "資料庫插槽要手動改綁：換版本等於換掉 App 的資料庫，請從插槽頁處理",
         },
       },
     });
     expect(html).toContain("有新版本 1.4.0（目前 1.3.0）");
-    expect(html).toContain("搬移平台資料");
+    expect(html).toContain("換掉 App 的資料庫");
     expect(html).not.toContain('action="/bindings/update"');
   });
 
@@ -470,5 +470,143 @@ describe("插槽設定頁：金鑰欄的回填與「存了但沒完成」的提�
     expect(html).toContain("alert-warning");
     expect(html).toContain("還缺 密碼");
     expect(html).not.toContain("alert-success");
+  });
+});
+
+/**
+ * 決策模型插槽的測試鈕（v1.92）：畫的是會開對話框的「測試決策模型」，
+ * 不是一次性的「測試連線」。
+ *
+ * 兩顆鈕不並存：決策測試已經涵蓋「端點通不通」，多一顆 `probe()` 鈕只會讓人
+ * 不知道該按哪個；而且決策測試要逐步顯示進度，`probe()` 的「一次呼叫、一個結果」
+ * 撐不起來（見 `services/decision-test.ts`）。
+ */
+describe("插槽設定頁：決策模型的測試鈕", () => {
+  test("有決策能力：畫「測試決策模型」＋對話框，沒有 formaction 的測試連線", () => {
+    const html = page({ doc: DOC, canDecisionTest: true, canTest: true });
+    expect(html).toContain("測試決策模型");
+    expect(html).toContain('id="decision-test"');
+    expect(html).toContain('data-endpoint="/bindings/db/decision-test"');
+    expect(html).toContain("data-test-current");
+    // 測試走 JS（要逐步顯示），所以這顆是 type=button，不是會送出的 submit。
+    expect(html).toContain('id="decision-test-start"');
+    expect(html).not.toContain('formaction="/bindings/db/test"');
+  });
+
+  test("沒有決策能力：維持原本的「測試連線」，也不多畫對話框", () => {
+    const html = page({ doc: DOC, canDecisionTest: false, canTest: true });
+    expect(html).toContain('formaction="/bindings/db/test"');
+    expect(html).not.toContain('id="decision-test"');
+    expect(html).not.toContain("測試決策模型");
+  });
+
+  test("連 probe() 都沒有時，一句話說明（不會畫一顆按了才說不支援的鈕）", () => {
+    const html = page({ doc: DOC, canDecisionTest: false, canTest: false });
+    expect(html).toContain("這顆 Cube 沒有提供連線測試");
+    expect(html).not.toContain("測試決策模型");
+  });
+});
+
+/**
+ * AI 插槽的測試鈕（v1.93）：畫的是會開對話框的「測試 AI 模型」，
+ * 量首字延遲與生成速度，太慢就說不建議用。
+ *
+ * 三顆鈕互斥（AI 模型／決策模型／測試連線）：模型測試已經涵蓋「端點通不通」，
+ * 而它要逐步顯示進度，`probe()` 的「一次呼叫、一個結果」撐不起來
+ * （見 `services/ai-test.ts`）。
+ */
+describe("插槽設定頁：AI 模型的測試鈕", () => {
+  test("有 ai.provider 能力：畫「測試 AI 模型」＋對話框，沒有 formaction 的測試連線", () => {
+    const html = page({ doc: DOC, canAiTest: true, canTest: true });
+    expect(html).toContain("測試 AI 模型");
+    expect(html).toContain('id="ai-test"');
+    expect(html).toContain('data-endpoint="/bindings/db/ai-test"');
+    expect(html).toContain("data-test-current");
+    // 測試走 JS（要逐步顯示），所以這顆是 type=button，不是會送出的 submit。
+    expect(html).toContain('id="ai-test-start"');
+    expect(html).not.toContain('formaction="/bindings/db/test"');
+  });
+
+  test("只有決策能力：畫「測試決策模型」，不畫 AI 的對話框", () => {
+    const html = page({ doc: DOC, canAiTest: false, canDecisionTest: true, canTest: true });
+    expect(html).toContain("測試決策模型");
+    expect(html).not.toContain('id="ai-test"');
+    expect(html).not.toContain("測試 AI 模型");
+  });
+
+  test("兩種能力都給：AI 的鈕優先，不會同時畫兩個對話框", () => {
+    const html = page({ doc: DOC, canAiTest: true, canDecisionTest: true, canTest: true });
+    expect(html).toContain("測試 AI 模型");
+    expect(html).not.toContain("測試決策模型");
+    expect(html).not.toContain('id="decision-test"');
+  });
+
+  test("模型能力卡：看圖結果（平台量的）顯示出來，Cube 的 summary 照樣在", () => {
+    const html = page({
+      doc: DOC,
+      canCapabilityTest: true,
+      canAiTest: true,
+      values: {
+        host: "db.local",
+        _capabilities: {
+          probedAt: 1,
+          forConfig: { baseUrl: "x", model: "m" },
+          summary: ["會思考", "可以關閉思考"],
+          platform: { vision: "ok" },
+        },
+      },
+    });
+    expect(html).toContain("會思考");
+    expect(html).toContain("看得懂圖片");
+    expect(html).toContain("data-vision");
+  });
+
+  test("看圖結果是不支援時，卡片寫「端點不收圖」而不是「看得懂」", () => {
+    const html = page({
+      doc: DOC,
+      canCapabilityTest: true,
+      canAiTest: true,
+      values: {
+        host: "db.local",
+        _capabilities: {
+          probedAt: 1,
+          forConfig: { baseUrl: "x", model: "m" },
+          summary: ["不支援推理分級"],
+          platform: { vision: "unsupported" },
+        },
+      },
+    });
+    expect(html).toContain("不支援圖片");
+    // 只看卡片那一行：boot 腳本裡本來就有「看得懂圖片」這串字（三種狀態的說法）。
+    expect(html).not.toContain("👁 看得懂圖片");
+  });
+
+  test("都沒有能力：維持原本的「測試連線」", () => {
+    const html = page({ doc: DOC, canAiTest: false, canDecisionTest: false, canTest: true });
+    expect(html).toContain('formaction="/bindings/db/test"');
+    expect(html).not.toContain("測試 AI 模型");
+    expect(html).not.toContain('id="ai-test"');
+  });
+
+  test("還沒測：儲存鈕鎖住，原因那一行留給前端填（一句話說不完兩種情況）", () => {
+    const html = page({ doc: DOC, canCapabilityTest: true, canAiTest: true });
+    expect(html).toContain('data-requires-capability="1"');
+    // 提示位要一直存在：只在「還沒測」時渲染，測過又改設定就沒有字能解釋儲存鈕為何變灰。
+    expect(html).toContain("data-capability-lock");
+    expect(html).toContain("disabled>儲存設定");
+  });
+
+  test("測過了：儲存鈕不再鎖，提示位仍在（改設定時要換一句話）", () => {
+    const html = page({
+      doc: DOC,
+      canCapabilityTest: true,
+      canAiTest: true,
+      values: {
+        host: "db.local",
+        _capabilities: { probedAt: 1, forConfig: { baseUrl: "x", model: "m" }, summary: [] },
+      },
+    });
+    expect(html).not.toContain("disabled>儲存設定");
+    expect(html).toContain("data-capability-lock");
   });
 });

@@ -1,7 +1,5 @@
 export * from "./config";
 export * from "./platform-store";
-export * from "./cube-store";
-export * from "./platform-tables";
 export * from "./db";
 export * from "./schema";
 export * from "./settings";

@@ -38,6 +38,33 @@ export interface AiSlotToolSpec {
   parameters?: Record<string, unknown>;
 }
 
+/**
+ * 助手要的推理強度（插槽 API 的四級意圖）。
+ *
+ * 平台只傳這四個字，實際要關掉思考、打開思考或送哪一級，由這顆 Cube 依
+ * `ctx.config._capabilities`（上次能力偵測的結果）決定。
+ */
+export type AiReasoningLevel = "none" | "low" | "medium" | "high";
+
+/**
+ * 上次能力偵測的結果（`cube_installations.config_json` 的 `_capabilities`）。
+ *
+ * `forConfig` 是「這份結果是針對哪一組設定測的」：執行時拿它跟目前的設定比，
+ * 換了模型／端點就自動失效，不會拿上一個模型的結果亂套。
+ */
+export interface AiCapabilityProfile {
+  probedAt: number;
+  forConfig: { baseUrl: string; model: string; extraBody: Record<string, unknown> };
+  reasoning: boolean;
+  defaultThinking: boolean;
+  enable: boolean;
+  disable: boolean;
+  efforts: AiReasoningLevel[];
+  summary?: string[];
+  recommendedDefault?: AiReasoningLevel;
+  evidence?: Record<string, unknown>;
+}
+
 /** `chat` 與 `stream` 共用的請求。 */
 export interface AiSlotRequest {
   messages: AiSlotMessage[];
@@ -45,6 +72,13 @@ export interface AiSlotRequest {
   temperature?: number;
   maxTokens?: number;
   tools?: AiSlotToolSpec[];
+  /**
+   * 推理強度（v1.96，插槽 API 的請求欄位）。
+   *
+   * `none`／`low`／`medium`／`high` 是「意圖」；翻譯成端點參數是這顆 Cube 的
+   * 事（見 `bodyOf()` 與 `resolveReasoningMode()`）。
+   */
+  reasoning?: AiReasoningLevel;
 }
 
 /** 用量：平台拿去記帳；串流沒有 `usage` 時用估的。 */
@@ -220,6 +254,35 @@ function normalizeApiKey(raw: unknown): string {
 }
 
 /**
+ * 金鑰能不能塞進 HTTP 標頭：回一句「哪裡不對」或 `null`。
+ *
+ * `fetch`（Bun、Node、瀏覽器）只收 Latin-1 的標頭值。金鑰裡只要有一個注音符號
+ * 「ㄉ」、一個全形字、一個 emoji 或一個控制字元，請求**在送出去之前**就被丟掉，
+ * 拋的是 `Header 'Authorization' has invalid value` —— 一句沒頭沒尾的英文，
+ * 使用者看到的是「抓不到模型」，完全猜不到問題在「金鑰打錯一個字」。
+ *
+ * 所以在每一個會組 `Bearer` 的地方（`create()`／`probe()`／`options()`）與存檔時
+ * （`saveSetting()`）都先問一次這支，把同一句話講清楚。**不自動刪字元**：金鑰
+ * 被默默改掉會變成另一種更難查的錯（打不通、但畫面上看起來很正常）。
+ */
+function apiKeyProblemOf(raw: string): string | null {
+  if (!raw) return null;
+  if (/\s/.test(raw)) {
+    return "API Key 中間有空白或換行：可能是複製到兩行，或貼到了別的內容";
+  }
+  const chars = [...raw];
+  for (let index = 0; index < chars.length; index += 1) {
+    const code = chars[index].codePointAt(0) ?? 0;
+    if (code > 0x7e || code < 0x20 || code === 0x7f) {
+      const label = code > 0x20 && code !== 0x7f ? `「${chars[index]}」` : "控制字元";
+      const hex = code.toString(16).toUpperCase().padStart(4, "0");
+      return `API Key 第 ${index + 1} 個字是${label}（U+${hex}），不能放進 HTTP 標頭：多半是輸入法沒切回英文，或貼到了別的內容`;
+    }
+  }
+  return null;
+}
+
+/**
  * 存檔時對端點的判斷：回一句「哪裡不對」或 `null`。
  *
  * 「是不是網址、是不是 http(s)」由平台的 schema 驗證（`format: uri`）負責 ——
@@ -272,6 +335,372 @@ function readExtraBody(raw: unknown): ExtraBodyRead {
   return { value: parsed as Record<string, unknown>, problem: null };
 }
 
+/* ─────────────────────────── 推理能力偵測與換算 ─────────────────────────── */
+
+/** 粗略 token 估法：中日韓一字一 token，其餘四字一 token（跟測試頁一致）。 */
+function estimateTokens(text: string): number {
+  let cjk = 0;
+  for (const char of text) {
+    if (/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/u.test(char)) cjk += 1;
+  }
+  return cjk + Math.ceil(Math.max(0, text.length - cjk) / 4);
+}
+
+/** 穩定序列化（比較 `forConfig` 用；key 排序，物件內容一樣就一樣）。 */
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const row = value as Record<string, unknown>;
+    return `{${Object.keys(row)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(row[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+/** 把助手／請求上的值收斂成四級（舊平台的 `auto`／`off` 也收）。 */
+function levelOf(raw: unknown): AiReasoningLevel {
+  if (raw === "none" || raw === "low" || raw === "medium" || raw === "high") return raw;
+  if (raw === "off") return "none";
+  return "medium";
+}
+
+/**
+ * 讀出並驗證 `_capabilities`；`forConfig` 跟目前設定不同就當作沒有。
+ *
+ * 這樣換了模型／端點之後，舊的測試結果不會被套到新模型上。
+ */
+function readCapabilityProfile(
+  raw: unknown,
+  current: { baseUrl: string; model: string; extraBody: Record<string, unknown> },
+): AiCapabilityProfile | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const row = raw as Record<string, unknown>;
+  const forConfig = row.forConfig;
+  if (!forConfig || typeof forConfig !== "object" || Array.isArray(forConfig)) return null;
+  const saved = forConfig as Record<string, unknown>;
+  if (normalizeBaseUrl(saved.baseUrl) !== current.baseUrl) return null;
+  if (String(saved.model ?? "") !== current.model) return null;
+  if (stableJson(saved.extraBody ?? {}) !== stableJson(current.extraBody)) return null;
+  if (
+    typeof row.reasoning !== "boolean" ||
+    typeof row.defaultThinking !== "boolean" ||
+    typeof row.enable !== "boolean" ||
+    typeof row.disable !== "boolean"
+  ) {
+    return null;
+  }
+  const efforts = Array.isArray(row.efforts)
+    ? row.efforts.filter(
+        (item): item is AiReasoningLevel => item === "low" || item === "medium" || item === "high",
+      )
+    : [];
+  return {
+    probedAt: Number(row.probedAt) || 0,
+    forConfig: {
+      baseUrl: current.baseUrl,
+      model: current.model,
+      extraBody: current.extraBody,
+    },
+    reasoning: row.reasoning,
+    defaultThinking: row.defaultThinking,
+    enable: row.enable,
+    disable: row.disable,
+    efforts,
+    summary: Array.isArray(row.summary) ? row.summary.map(String) : undefined,
+    recommendedDefault:
+      row.recommendedDefault === "none" ||
+      row.recommendedDefault === "low" ||
+      row.recommendedDefault === "medium" ||
+      row.recommendedDefault === "high"
+        ? row.recommendedDefault
+        : undefined,
+    evidence:
+      row.evidence && typeof row.evidence === "object" && !Array.isArray(row.evidence)
+        ? (row.evidence as Record<string, unknown>)
+        : undefined,
+  };
+}
+
+/** 這次要送出的中性模式：`off` / `on` / `low` / `medium` / `high` / `null`（不送）。 */
+type ReasoningMode = AiReasoningLevel | "on" | "off" | null;
+
+const EFFORT_ORDER: AiReasoningLevel[] = ["low", "medium", "high"];
+
+function nearestEffort(level: AiReasoningLevel, efforts: AiReasoningLevel[]): AiReasoningLevel | null {
+  if (efforts.length === 0) return null;
+  const wanted = EFFORT_ORDER.indexOf(level);
+  return efforts.reduce((best, item) =>
+    Math.abs(EFFORT_ORDER.indexOf(item) - wanted) < Math.abs(EFFORT_ORDER.indexOf(best) - wanted)
+      ? item
+      : best,
+  );
+}
+
+/**
+ * 助手要的等級 × 模型能力 → 實際要送的中性模式。
+ *
+ * - 非推理模型：一律不送（模型本來就不會想）。
+ * - 只支援開／關：`none`／`low` → 關（關不掉就不送）；`medium`／`high` → 開。
+ * - 支援分級：直接送對應等級；`none` → 關，關不掉就退到最低等級。
+ */
+function resolveReasoningMode(
+  level: AiReasoningLevel,
+  profile: AiCapabilityProfile | null,
+): ReasoningMode {
+  if (!profile || !profile.reasoning) return null;
+  if (level === "none") {
+    if (profile.disable) return "off";
+    if (profile.efforts.length > 0) return nearestEffort("low", profile.efforts);
+    return null;
+  }
+  if (profile.efforts.length > 0) {
+    if (profile.efforts.includes(level)) return level;
+    return nearestEffort(level, profile.efforts);
+  }
+  if (level === "low") return profile.disable ? "off" : null;
+  return profile.enable ? "on" : null;
+}
+
+/** 把 `extraBody` 與這次的額外欄位合併（`chat_template_kwargs` 逐 key 疊）。 */
+function mergeBodyPatch(
+  extraBody: Record<string, unknown>,
+  patch: Record<string, unknown>,
+): Record<string, unknown> {
+  const body: Record<string, unknown> = { ...extraBody };
+  for (const [key, value] of Object.entries(patch)) {
+    if (
+      key === "chat_template_kwargs" &&
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value)
+    ) {
+      const existing = body.chat_template_kwargs;
+      body.chat_template_kwargs = {
+        ...(existing && typeof existing === "object" && !Array.isArray(existing)
+          ? (existing as Record<string, unknown>)
+          : {}),
+        ...(value as Record<string, unknown>),
+      };
+    } else {
+      body[key] = value;
+    }
+  }
+  return body;
+}
+
+/** 中性模式 → 端點參數。`null` 代表這次不送任何推理參數。 */
+function bodyWithReasoning(
+  extraBody: Record<string, unknown>,
+  mode: ReasoningMode,
+): Record<string, unknown> {
+  if (!mode) return { ...extraBody };
+  if (mode === "low" || mode === "medium" || mode === "high") {
+    // `reasoning_effort` 是 OpenAI 相容端點最常見的分級參數；不認得它的端點會忽略，
+    // 而那份「會忽略」已經在能力偵測時被記進 profile（efforts 會是空的）。
+    return { ...extraBody, reasoning_effort: mode };
+  }
+  return mergeBodyPatch(extraBody, { chat_template_kwargs: { enable_thinking: mode === "on" } });
+}
+
+/** 一次能力探測的結果（給 `detectCapabilities()` 用）。 */
+interface CapabilityProbe {
+  ok: boolean;
+  status?: number;
+  error?: string;
+  ms: number;
+  thinking: boolean;
+  score: number;
+  answer: string;
+}
+
+/** 能力偵測的題目：需要一點推理、答案短，才能看出「有沒有在想」。 */
+const CAPABILITY_PROBE_PROMPT = "計算 (17×23+29×7) 是多少？只回答最終數字。";
+
+/**
+ * 偵測這顆模型的能力（設定頁「測試 AI 模型」的能力步驟）。
+ *
+ * 全部用**行為**判斷：同一個題目、不同參數，比較 reasoning 的長度／token 數。
+ * 端點不一定回 `reasoning_content`（OpenAI o 系列只回 `reasoning_tokens`），
+ * 所以兩邊都看；兩邊都沒有時才用「總 token 減答案 token」推。
+ */
+async function detectCapabilities(ctx: CubeContext): Promise<
+  | { ok: true; profile: AiCapabilityProfile }
+  | { ok: false; reason: string }
+> {
+  const baseUrl = normalizeBaseUrl(ctx.config.baseUrl);
+  const model = String(ctx.config.model || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
+  const apiKey = normalizeApiKey(ctx.secrets?.apiKey);
+  const keyProblem = apiKeyProblemOf(apiKey);
+  if (keyProblem) return { ok: false, reason: keyProblem };
+  if (!apiKey) return { ok: false, reason: "這顆 AI Cube 還沒有 API Key：請先到「設定」填上" };
+  const extraBody = readExtraBody(ctx.config.extraBody).value;
+  const http = typeof ctx.fetch === "function" ? ctx.fetch : fetch;
+  const headers = {
+    "content-type": "application/json",
+    authorization: `Bearer ${apiKey}`,
+  };
+
+  const probe = async (patch: Record<string, unknown>): Promise<CapabilityProbe> => {
+    const started = Date.now();
+    try {
+      const res = await http(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          ...mergeBodyPatch(extraBody, patch),
+          model,
+          messages: [{ role: "user", content: CAPABILITY_PROBE_PROMPT }],
+          temperature: 0,
+          max_tokens: 1024,
+          stream: false,
+        }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      const text = await res.text().catch(() => "");
+      const ms = Date.now() - started;
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: res.status,
+          error: `端點回應 ${res.status}：${text.slice(0, 200).trim() || "（沒有內容）"}`,
+          ms,
+          thinking: false,
+          score: 0,
+          answer: "",
+        };
+      }
+      let json: unknown;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        return { ok: false, error: "端點回應的不是 JSON", ms, thinking: false, score: 0, answer: "" };
+      }
+      const payload = (json ?? {}) as {
+        choices?: {
+          message?: {
+            content?: unknown;
+            reasoning_content?: unknown;
+            reasoning?: unknown;
+            analysis?: unknown;
+          };
+        }[];
+        usage?: {
+          completion_tokens?: number;
+          completion_tokens_details?: { reasoning_tokens?: number };
+        };
+      };
+      const message = payload.choices?.[0]?.message ?? {};
+      const answer = typeof message.content === "string" ? message.content : "";
+      const reasoningText = [message.reasoning_content, message.reasoning, message.analysis]
+        .filter((value): value is string => typeof value === "string")
+        .join("");
+      const reasoningTokens =
+        Number(payload.usage?.completion_tokens_details?.reasoning_tokens ?? 0) || 0;
+      const completionTokens = Number(payload.usage?.completion_tokens ?? 0) || 0;
+      const inferred = Math.max(0, completionTokens - estimateTokens(answer));
+      const score =
+        reasoningTokens > 0
+          ? reasoningTokens
+          : reasoningText
+            ? Math.ceil(reasoningText.length / 4)
+            : inferred;
+      const thinking = reasoningText.length > 0 || reasoningTokens > 0 || inferred >= 24;
+      return { ok: true, ms, thinking, score, answer };
+    } catch (cause) {
+      const error = cause as { name?: string; message?: string } | null | undefined;
+      return {
+        ok: false,
+        error: error?.name === "TimeoutError" ? "逾時（20 秒）" : error?.message ?? String(cause),
+        ms: Date.now() - started,
+        thinking: false,
+        score: 0,
+        answer: "",
+      };
+    }
+  };
+
+  // 基準：不帶參數，先確認端點正常。跑兩次是為了量「同一個設定下的自然變異」：
+  // 推理長度本來就會浮動，沒有這個基準，一點雜訊就會被誤判成「支援分級」。
+  const base = await probe({});
+  if (!base.ok) return { ok: false, reason: `能力偵測失敗：${base.error}` };
+  const baseAgain = await probe({});
+  const off = await probe({ chat_template_kwargs: { enable_thinking: false } });
+  // 低／高各跑兩次：推理長度本身會浮動（35B 同一級數可以從 250 跳到 434），
+  // 只跑一次會把「自然變異」誤判成「支援分級」。
+  const low = await probe({ reasoning_effort: "low" });
+  const lowAgain = await probe({ reasoning_effort: "low" });
+  const medium = await probe({ reasoning_effort: "medium" });
+  const high = await probe({ reasoning_effort: "high" });
+  const highAgain = await probe({ reasoning_effort: "high" });
+
+  const thinkingDefault = base.thinking;
+  const reasoning =
+    base.thinking || [low, medium, high].some((item) => item.ok && item.thinking);
+  const thinkingOff = off.ok ? off.thinking : false;
+  const disable = reasoning && !thinkingOff && (thinkingDefault || (high.ok && high.thinking));
+  const enable = reasoning;
+  const probes = { low, medium, high };
+  const usable = (["low", "medium", "high"] as const).filter((level) => probes[level].ok);
+  // 只有「低 → 高」的差距**明顯大於自然變異**才算支援分級：
+  //   - 低取兩次的最大、高取兩次的最小，再比
+  //   - 高 ≥ 低 × 1.7
+  //   - 差距 ≥ max(48 tokens, 2 × 基準兩次的差)
+  // 48 是量出來的（2026-12-03，Lemonade / DUI-AI）：
+  //   - gpt-oss-20b 真的吃 reasoning_effort：low 10、medium 69、high 84（估計 token），
+  //     高−低 = 74；用 128 會把它誤判成「不支援分級」，助手四級就全部沒反應。
+  //   - 35B 忽略這個參數，但同一級數的自然變異可以到 250–434；只跑一次會把變異
+  //     誤判成分級，所以低／高各跑兩次，用最保守的一組（低最大、高最小）來比。
+  const noise = Math.abs(baseAgain.score - base.score);
+  const lowSamples = [low, lowAgain].filter((item) => item.ok);
+  const highSamples = [high, highAgain].filter((item) => item.ok);
+  const lowScore = lowSamples.length ? Math.max(...lowSamples.map((item) => item.score)) : 0;
+  const highScore = highSamples.length ? Math.min(...highSamples.map((item) => item.score)) : 0;
+  const graded =
+    reasoning &&
+    usable.length >= 2 &&
+    lowSamples.length === 2 &&
+    highSamples.length === 2 &&
+    highScore >= lowScore * 1.7 &&
+    highScore - lowScore >= Math.max(48, noise * 2);
+  const efforts: AiReasoningLevel[] = graded ? [...usable] : [];
+
+  const summary: string[] = [];
+  if (!reasoning) {
+    summary.push("測不到思考：當成非推理模型，所有等級都不送思考參數");
+  } else {
+    summary.push(thinkingDefault ? "會思考（預設就在想）" : "會思考（預設不主動想）");
+    summary.push(disable ? "可以關閉思考" : "無法完全關閉思考");
+    summary.push(efforts.length ? `支援分級：${efforts.join("／")}` : "不支援分級（只認開／關）");
+  }
+
+  const evidence = {
+    default: { ms: base.ms, thinking: base.thinking, score: base.score },
+    defaultAgain: { ms: baseAgain.ms, thinking: baseAgain.thinking, score: baseAgain.score },
+    off: { ok: off.ok, ms: off.ms, thinking: off.thinking, score: off.score },
+    low: { ok: low.ok, ms: low.ms, thinking: low.thinking, score: low.score },
+    medium: { ok: medium.ok, ms: medium.ms, thinking: medium.thinking, score: medium.score },
+    high: { ok: high.ok, ms: high.ms, thinking: high.thinking, score: high.score },
+  };
+
+  return {
+    ok: true,
+    profile: {
+      probedAt: Date.now(),
+      forConfig: { baseUrl, model, extraBody },
+      reasoning,
+      defaultThinking: thinkingDefault,
+      enable,
+      disable,
+      efforts,
+      summary,
+      recommendedDefault: reasoning ? "medium" : "none",
+      evidence,
+    },
+  };
+}
+
 export default {
   async create(ctx: CubeContext): Promise<AiSlotInstance> {
     const baseUrl = normalizeBaseUrl(ctx.config.baseUrl);
@@ -295,8 +724,37 @@ export default {
      */
     const extraBody = readExtraBody(ctx.config.extraBody).value;
 
+    /**
+     * 上次「能力偵測」的結果（設定頁按「測試 AI 模型」時寫進來的）。
+     *
+     * 執行時拿 `forConfig` 跟目前設定比：換了模型或端點就當作沒有，不把上一個
+     * 模型的結論套到新模型上。**翻譯留在這顆 Cube**：平台只傳四級意圖
+     * （`none`／`low`／`medium`／`high`），要不要關、要不要開、送哪一級由這裡決定。
+     */
+    const capabilityProfile = readCapabilityProfile(ctx.config._capabilities, {
+      baseUrl,
+      model: defaultModel,
+      extraBody,
+    });
+    const defaultLevel = levelOf(ctx.config.defaultReasoning);
+
+    /**
+     * 這次請求實際送出的額外欄位：`config.extraBody` 再加上依能力換算後的推理模式。
+     *
+     * 為什麼不是由平台直接塞 `chat_template_kwargs`：那是**模型專屬**的參數名，
+     * 平台不該認識任何一家端點的開關（平台規劃書 §4）。插槽 API 只講四級意圖，
+     * 翻譯留在這顆 Cube。
+     */
+    const bodyOf = (req: AiSlotRequest): Record<string, unknown> =>
+      bodyWithReasoning(
+        extraBody,
+        resolveReasoningMode(levelOf(req.reasoning ?? defaultLevel), capabilityProfile),
+      );
+
     const apiKey = normalizeApiKey(ctx.secrets.apiKey);
     if (!apiKey) throw new Error("這顆 AI Cube 還沒有 API Key：請到「綁定與版本 → 設定」填上");
+    const createKeyProblem = apiKeyProblemOf(apiKey);
+    if (createKeyProblem) throw new Error(createKeyProblem);
 
     const headers = {
       "content-type": "application/json",
@@ -332,7 +790,7 @@ export default {
           method: "POST",
           headers,
           body: JSON.stringify({
-            ...extraBody,
+            ...bodyOf(req),
             model: req.model || defaultModel,
             messages: req.messages,
             temperature: req.temperature ?? ctx.config.temperature ?? 0.7,
@@ -389,7 +847,7 @@ export default {
           method: "POST",
           headers,
           body: JSON.stringify({
-            ...extraBody,
+            ...bodyOf(req),
             model: req.model || defaultModel,
             messages: req.messages,
             temperature: req.temperature ?? ctx.config.temperature ?? 0.7,
@@ -559,8 +1017,9 @@ export default {
 
     const rawApiKey = typeof values.apiKey === "string" ? values.apiKey.trim() : "";
     const apiKey = normalizeApiKey(rawApiKey);
-    if (/\s/.test(apiKey)) {
-      errors.push({ key: "apiKey", message: "API Key 中間有空白或換行：可能是複製到兩行，或貼到了別的內容" });
+    const apiKeyProblem = apiKeyProblemOf(apiKey);
+    if (apiKeyProblem) {
+      errors.push({ key: "apiKey", message: apiKeyProblem });
     } else if (/^https?:\/\//i.test(apiKey)) {
       errors.push({ key: "apiKey", message: "這一格是 API Key；網址請填在上面的「API 端點」" });
     }
@@ -604,6 +1063,9 @@ export default {
     if (source !== "models") throw new Error(`這個 Cube 沒有「${source}」這種選項來源`);
     const baseUrl = normalizeBaseUrl(ctx.config?.baseUrl);
     const apiKey = normalizeApiKey(ctx.secrets?.apiKey);
+    // 先講清楚，不要讓 `fetch` 拋一句 `Header 'Authorization' has invalid value`。
+    const optionsKeyProblem = apiKeyProblemOf(apiKey);
+    if (optionsKeyProblem) throw new Error(optionsKeyProblem);
     const headers: Record<string, string> = { accept: "application/json" };
     if (apiKey) headers.authorization = `Bearer ${apiKey}`;
     const http = typeof ctx.fetch === "function" ? ctx.fetch : fetch;
@@ -648,6 +1110,16 @@ export default {
   },
 
   /**
+   * 設定頁的「偵測推理能力」（AI 測試的能力步驟）。
+   *
+   * 只探測、不寫任何東西：結果由平台在存檔時一起寫進 `config_json` 的
+   * `_capabilities`。這樣「測試一個新模型」不會蓋掉舊設定的測試結果。
+   */
+  async capabilities(ctx: CubeContext) {
+    return detectCapabilities(ctx);
+  },
+
+  /**
    * 設定頁的「測試設定」：用表單上的值真的打一次（`max_tokens: 1`），不存任何東西。
    *
    * 只檢查格式沒有用 —— `https://api.openai.com/v1` 這種字串十個有九個打對了，
@@ -659,6 +1131,8 @@ export default {
     const baseUrl = normalizeBaseUrl(config.baseUrl);
     const model = String(config.model || "").trim();
     const apiKey = normalizeApiKey(ctx.secrets?.apiKey);
+    const probeKeyProblem = apiKeyProblemOf(apiKey);
+    if (probeKeyProblem) return { ok: false, reason: probeKeyProblem };
     if (!model) return { ok: false, reason: "還沒有填模型名稱" };
     const extraBody = readExtraBody(config.extraBody).value;
     const http = typeof ctx.fetch === "function" ? ctx.fetch : fetch;

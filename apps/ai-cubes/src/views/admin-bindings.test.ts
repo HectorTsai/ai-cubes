@@ -37,7 +37,7 @@ const DB: SlotUpdate = {
   fromVersion: "1.2.0",
   toVersion: "1.4.0",
   toVersionId: "cv_db_140",
-  blockedReason: "資料庫插槽要搬移平台資料並重啟，請從插槽頁手動改綁",
+  blockedReason: "資料庫插槽要手動改綁：換版本等於換掉 App 的資料庫，請從插槽頁處理",
 };
 
 const EMPTY_STATS = { cubes: 0, skills: 0, assistants: 0, runs7d: 0 };
@@ -68,7 +68,7 @@ describe("總覽：有新版橫幅", () => {
   test("被阻擋的插槽只寫原因，不進「全部更新」的數量，也沒有自己的按鈕", () => {
     const html = page([AGENT, DB]);
     expect(html).toContain("有 2 個插槽可以更新版本");
-    expect(html).toContain("搬移平台資料");
+    expect(html).toContain("換掉 App 的資料庫");
     expect(html).toContain("全部更新（1）");
     // 兩個表單：整批一次 ＋ agent 一次。db 不該有自己的 `name="slot"`。
     expect(html.match(/action="\/bindings\/update"/g)).toHaveLength(2);

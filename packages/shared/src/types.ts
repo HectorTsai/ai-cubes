@@ -1,11 +1,34 @@
 import type { ResourceEntitlement } from "./schemas";
 
 /**
- * 唯一一種角色：擁有者（單節點規格 §2）。
+ * 唯一一種角色：擁有者。
  *
  * 欄位留著是為了未來加角色是擴充而不是重寫；`guest` 不是角色，是「沒帶 key 的請求」。
  */
 export type Role = "owner";
+
+/**
+ * 推理強度（v1.96）：助手只表達**意圖**，實際對應到端點參數由 AI Cube 依模型能力
+ * 決定（`cubes/official/ai-openai-compatible` 的 `capabilities()`／`create()`）。
+ *
+ * - `none`：不要思考。
+ * - `low`／`medium`／`high`：想要的推理量。
+ */
+export const REASONING_LEVELS = ["none", "low", "medium", "high"] as const;
+
+export type ReasoningLevel = (typeof REASONING_LEVELS)[number];
+
+/**
+ * 把助手欄位裡的值收斂成四級。
+ *
+ * v1.95 只有 `auto`／`off`：`auto` 代表「交給模型」（思考型模型預設會想），收斂成
+ * `medium`；`off` 代表直接回答，收斂成 `none`。其他壞值一律 `medium`（維持舊行為）。
+ */
+export function normalizeReasoningLevel(value: unknown): ReasoningLevel {
+  if (value === "none" || value === "low" || value === "medium" || value === "high") return value;
+  if (value === "off") return "none";
+  return "medium";
+}
 
 /** 內建 Cube 類型；僅作為 autocomplete 與內建邏輯使用，不是白名單。 */
 export const CORE_CUBE_TYPES = [
@@ -45,26 +68,63 @@ export function isCoreCubeType(type: string): type is CoreCubeType {
 export type Slot = string;
 
 /**
- * 插槽在機器人身上的位置。純 UI；不影響綁定。
+ * 插槽在畫面上的**歸屬群組**（不是身體部位）。純 UI；不影響綁定與就緒判定。
  *
- * **「身上」＝核心插槽**：`head`／`body`／`footLeft`／`footRight`／`badgeLeft`／
- * `badgeRight` 是身體本體，`clockRight` 是右腳邊的配件（鬧鐘）。
- * 七個位子剛好給七個核心插槽 —— 這是刻意的上限：再多的插槽就是選配，放 `rack`。
- * 左右手（`handLeft`／`handRight`）不是插槽，是 Skill／Assistant 管理頁的捷徑，
- * 見 `apps/ai-cubes/src/services/slots.ts`。
+ * 分組的依據是「誰在用它」，不是「是不是核心插槽」：
+ *
+ * - `head`：agent 的兩顆（`agent` 調度、`ai` 推理）。機器人的頭點下去就是這兩顆。
+ * - `platform`：平台執行流程自己會呼叫的插槽 —— `policy`／`schedule`／`embedding`／
+ *   `systemone`（核心），以及選配的 `audit`／`upline`／`downstream`／`marketplace`。
+ * - `dev`：給 cube／工具／擁有者 App 用的插槽 —— `auth`／`db`／`store`／`coder`。
+ *
+ * 舊版（≤ v8.42）記的是**身體部位**（`body`／`handLeft`／`handRight`／`footLeft`／
+ * `footRight`／`rack`）。「可用肢體用完就是上限」以及「加一個插槽要先決定它長在
+ * 哪個肢體」都是那套模型的副作用，所以改成三組語意 —— 之後加插槽只需要決定它屬於
+ * 哪一組。舊值由 `packages/kernel/src/slots.ts` 的 `normalize()` 轉換。
  */
-export const SLOT_PLACES = [
-  "head",
-  "body",
-  "handLeft",
-  "handRight",
-  "footLeft",
-  "footRight",
-  /** 機器人下方的擴充排：不佔身體部位的插槽一律放這裡（`db`／`store`／`auth`／市集）。 */
-  "rack",
-] as const;
+export const SLOT_PLACES = ["head", "platform", "dev"] as const;
 
 export type SlotPlace = (typeof SLOT_PLACES)[number];
+
+/**
+ * 舊版 `place` 值 → 新值（`normalize()` 用）。
+ *
+ * **不能只改值域**：DB 裡已安裝的插槽定義還帶著這些舊值，升級後第一次讀取就會被
+ * `slotPlaceSchema` 擋掉（等於整個綁定頁壞掉）。`head` 是新舊同名，留著是為了讓這張
+ * 表自己就是完整的對照，不必回頭查歷史。
+ */
+export const LEGACY_SLOT_PLACES: Readonly<Record<string, SlotPlace>> = {
+  head: "head",
+  // `body` 舊版只給 `agent` 用，而 `agent` 的新家就是頭（跟 `ai` 一起）。
+  body: "head",
+  handLeft: "platform",
+  handRight: "platform",
+  footLeft: "platform",
+  footRight: "platform",
+  // `rack` 舊版混了「平台選配」（稽核／上下線／市集）與「開發」（驗證／資料庫／
+  // 儲存／程式碼），只憑值分不出來。一律先放 `dev`（下方那一排，仍然點得到），
+  // 等插槽定義更新到新版就會各自歸位 —— 那四個平台選配的定義版本都已經升了。
+  rack: "dev",
+};
+
+/**
+ * 把 `place` 換成新群組：已經是合法值就原樣回傳，認不得的值也原樣回傳（讓 schema
+ * 去擋，回錯訊息比默默改成 `dev` 好）。
+ *
+ * schema（市集 payload）與 kernel（DB 舊列）共用這一個函式 —— 兩邊各寫一份對照表
+ * 一定會有一邊忘記更新。
+ */
+export function migrateSlotPlace(value: string): string {
+  if ((SLOT_PLACES as readonly string[]).includes(value)) return value;
+  return LEGACY_SLOT_PLACES[value] ?? value;
+}
+
+/** 讀 DB 用：缺值或認不得的值都退成 `dev`（選配插槽那一排），不讓一列壞資料擋住整頁。 */
+export function resolveSlotPlace(value: string | undefined): SlotPlace {
+  if (!value) return "dev";
+  const migrated = migrateSlotPlace(value);
+  return (SLOT_PLACES as readonly string[]).includes(migrated) ? (migrated as SlotPlace) : "dev";
+}
 
 /** `bound` = 綁了這一顆；`none` = 明確留白。沒有「交還上層」了（單節點沒有繼承）。 */
 export type BindingMode = "bound" | "none";
@@ -239,6 +299,20 @@ export interface SkillPlan {
 }
 
 /**
+ * 執行層：同一條管線上的先後，不是兩個執行者。
+ *
+ * - `preprocess`：前處理（平台固定管線，**沒有模型驅動的迴圈**）。安全檢查、稽核、
+ *   選 skill、裁工具都在這一層；它可以呼叫**封閉輸出**的能力（決策模型、任務模型）。
+ * - `agent`：推理迴圈（`agent.runtime`），由模型決定下一步；開放輸出的能力
+ *   （自由文字、程式碼、可迴圈的調度）只有這一層能用。
+ *
+ * 哪些插槽給哪一層是**程式常數**（`packages/kernel/src/cubes.ts` 的
+ * `SLOT_AUDIENCE`），不放進插槽定義、也不放進市集資源 —— 「誰能用什麼模型」是
+ * 資安分類，不能讓一顆資源自己宣告。
+ */
+export type ExecutionLayer = "preprocess" | "agent";
+
+/**
  * 平台提供給 agent 的一顆工具（應用層規劃書 §5.3）。
  *
  * 工具**由平台執行**，不是 cube：Worker 只能「要求」宿主執行，
@@ -250,6 +324,14 @@ export interface ToolSpec {
   description: string;
   /** JSON Schema（object）；原樣轉成 `function.parameters` 送給模型。 */
   parameters: Record<string, unknown>;
+  /**
+   * 這顆工具能用在哪幾層（由它宣告的插槽推導，見 `SLOT_AUDIENCE`）。
+   *
+   * 省略＝兩層都能用（沒有插槽依賴的內建工具）。只有**開放輸出**的插槽
+   * （`ai`／`agent`／`coder`）會讓工具變成 agent-only。
+   * 這不是給模型看的欄位：AI Cube 只讀 `name`／`description`／`parameters`。
+   */
+  layers?: ExecutionLayer[];
 }
 
 /** 工具執行結果；`content` 會變成 `role: "tool"` 的訊息內容。 */
@@ -265,16 +347,40 @@ export interface ExecutionPlan {
   ai: CubePlanRef;
   policy: CubePlanRef;
   /**
+   * 決策插槽（`systemone`）的綁定；沒綁或不在 `active` 就是 `null`。
+   *
+   * 帶著它的理由跟其他三顆一樣：**這是這次執行准許用到的 cube**，要簽進信封
+   * （`allow.cubes`）並被 `planHash` 圈住。前處理層與 agent 層都可能用到它
+   * （封閉輸出＝兩層都能用），差別只在「誰決定要叫它」。
+   */
+  systemone: CubePlanRef | null;
+  /**
    * 本次執行使用的 Assistant（規劃書 §8.1）。`systemPrompt` 已含領域守門與安全規則，
    * 由內部區放在所有 system 訊息最前面。
    */
   assistant: { slug: string; name: string; systemPrompt: string } | null;
+  /**
+   * 這次執行的推理強度（來自 Assistant 的 `reasoning`，v1.96）。
+   *
+   * 平台只傳「意圖」的那四個字（`none`／`low`／`medium`／`high`），**怎麼翻成端點
+   * 參數是 AI Cube 的事**：它會拿這顆模型上次測試的結果（`_capabilities`）決定
+   * 這次要關掉思考、打開思考，還是送哪一級。平台不認識任何模型參數。
+   */
+  reasoning: ReasoningLevel;
   skills: SkillPlan[];
   /**
    * 本次執行允許使用的工具（§5.3）。空陣列＝不帶工具，agent 就是單純的單趟呼叫。
    * 這份清單同時是信封 `allow.tools` 的來源，宿主只認簽過名的名字。
    */
   tools: ToolSpec[];
+  /**
+   * 前處理層能叫的工具（v2.00）。**不給模型看**，也不簽進 `allow.tools`：它是
+   * 「平台管線可以叫哪幾顆」的白名單，簽進信封的 `allow.preprocessTools`。
+   *
+   * 兩份清單分開的理由：工具是能力邊界。`ask_coder` 這種會再叫一顆模型的工具
+   * 只該給 agent（`layers: ["agent"]`），前處理拿到它就等於繞過分層。
+   */
+  preprocessTools: ToolSpec[];
   limits: {
     maxSteps: number;
     maxTokens: number;
@@ -296,6 +402,11 @@ export interface EnvelopeClaims {
     cubes: string[];
     models: string[];
     tools: string[];
+    /**
+     * 前處理層能叫的工具（v2.00）。與 `tools` 分開簽：agent 那一輪只認 `tools`，
+     * 前處理那一輪只認這一份。同一顆工具兩層都能用時，兩份都會有它。
+     */
+    preprocessTools: string[];
   };
   limits: ExecutionPlan["limits"];
   policy: {

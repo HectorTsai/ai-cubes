@@ -16,7 +16,7 @@ const config = loadConfig();
 ensureDirs(config.paths);
 
 /**
- * 開機順序（`docs/規格草案-系統資料庫.md` §2）。
+ * 開機順序。
  *
  * 只有一個庫（`data/system.db`）：開得起來就是開得起來，沒有「工作區選哪個庫」
  * 這種問題，也沒有跨庫快取要清。

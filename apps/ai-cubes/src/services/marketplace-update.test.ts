@@ -48,7 +48,7 @@ const DB_SLOT: SlotDefinition = {
   hint: "資料的存取端點。",
   cubeType: "db-cube",
   core: true,
-  place: "footLeft",
+  place: "dev",
   capabilities: [{ capability: "db.platform", version: "^1.0" }],
   extraLinks: [],
 };

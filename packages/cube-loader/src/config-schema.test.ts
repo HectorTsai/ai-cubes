@@ -178,3 +178,21 @@ describe("writeOnly 留空＝不變更（表單不回填，沒重打就是不換
     expect(parsed.config).toEqual({});
   });
 });
+
+describe("非必填的數字欄位留空＝沒有這個值（不是 0）", () => {
+  test("留空不報錯、也不會留下 0 或空字串", () => {
+    const doc = docOf({ dimensions: { type: "integer", minimum: 64, maximum: 8192 } });
+
+    const parsed = parse(doc, { dimensions: "" });
+
+    expect(parsed.errors).toEqual([]);
+    // 「沒有值」與「值是 0」在執行時完全是兩件事：前者＝自動，後者會送到端點。
+    expect("dimensions" in parsed.config).toBe(false);
+  });
+
+  test("留空會把舊值清掉（要回到「自動」就是把這一格清空）", () => {
+    const doc = docOf({ dimensions: { type: "integer", minimum: 64, maximum: 8192 } });
+
+    expect(parse(doc, { dimensions: "  " }, { dimensions: 1024 }).config).toEqual({});
+  });
+});

@@ -1,3 +1,7 @@
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { openStore } from "./db";
 import {
@@ -35,12 +39,61 @@ function input(overrides: Partial<AssistantInput> = {}): AssistantInput {
     allowedModalities: ["text"],
     maxInputBytes: 4096,
     maxMessages: 8,
+    reasoning: "medium",
     enabled: true,
     ...overrides,
   };
 }
 
 describe("assistants CRUD", () => {
+  test("推理強度：建立時存下來，更新省略就保留原值", async () => {
+    const store = await openStore(":memory:");
+    const created = await createAssistant(store, input({ reasoning: "none" }), null);
+    expect(created.reasoning).toBe("none");
+
+    // 市集 payload 或部分表單沒帶這個欄位時，不該把管理員的選擇洗掉。
+    await updateAssistant(store, created.id, input({ name: "改名", reasoning: undefined }));
+    expect((await getAssistantBySlug(store, "order-helper"))?.reasoning).toBe("none");
+
+    await updateAssistant(store, created.id, input({ reasoning: "medium" }));
+    expect((await getAssistantBySlug(store, "order-helper"))?.reasoning).toBe("medium");
+    await store.close();
+  });
+
+  test("舊資料列的 reasoning 是 NULL：讀成 medium，不是壞掉", async () => {
+    const store = await openStore(":memory:");
+    const created = await createAssistant(store, input(), null);
+    await store.run("UPDATE assistants SET reasoning = '' WHERE id = ?", created.id);
+    expect((await getAssistantBySlug(store, "order-helper"))?.reasoning).toBe("medium");
+    await store.close();
+  });
+
+  test("v4 之前的庫（assistants 沒有 reasoning 欄位）：開機補欄位，舊列讀成 medium", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "aicubes-schema-"));
+    const dbPath = join(dir, "system.db");
+    // 手刻「舊版」assistants：其他欄位齊全、就是沒有 reasoning。
+    const raw = new Database(dbPath);
+    raw.exec(`CREATE TABLE assistants (
+      id VARCHAR(64) PRIMARY KEY, slug VARCHAR(128) NOT NULL UNIQUE, name VARCHAR(255) NOT NULL,
+      description TEXT NOT NULL DEFAULT '', system_prompt TEXT NOT NULL,
+      scope_description TEXT NOT NULL DEFAULT '', out_of_scope_reply TEXT NOT NULL DEFAULT '',
+      skill_slugs TEXT NOT NULL DEFAULT '[]', use_tools INTEGER NOT NULL DEFAULT 1,
+      allowed_modalities TEXT NOT NULL DEFAULT 'text', max_input_bytes BIGINT NOT NULL DEFAULT 32768,
+      max_messages INTEGER NOT NULL DEFAULT 32, enabled INTEGER NOT NULL DEFAULT 1,
+      created_by VARCHAR(64), created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL,
+      history_json TEXT, source VARCHAR(128), source_version VARCHAR(64), source_hash VARCHAR(64)
+    )`);
+    raw.exec(`INSERT INTO assistants (id, slug, name, system_prompt, created_at, updated_at)
+      VALUES ('ast_old', 'old-helper', '舊助手', '你是舊助手。', 0, 0)`);
+    raw.close();
+
+    const store = await openStore(dbPath);
+    const found = await getAssistantBySlug(store, "old-helper");
+    expect(found?.reasoning).toBe("medium");
+    await store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   test("建立、查詢與列出", async () => {
     const store = await openStore(":memory:");
     const created = await createAssistant(store, input(), "usr_admin");
@@ -152,6 +205,7 @@ describe("buildAssistantSystemPrompt", () => {
   test("包含領域範圍、固定拒絕句與安全規則", () => {
     const prompt = buildAssistantSystemPrompt({
       ...input(),
+        reasoning: "medium",
       id: "ast_1",
       history: { mode: "none", maxMessages: 20, scope: "page" },
       source: null,
@@ -171,6 +225,7 @@ describe("buildAssistantSystemPrompt", () => {
     const prompt = buildAssistantSystemPrompt(
       {
         ...input(),
+        reasoning: "medium",
         id: "ast_3",
         history: { mode: "none", maxMessages: 20, scope: "page" },
         source: null,
@@ -191,6 +246,7 @@ describe("buildAssistantSystemPrompt", () => {
     const prompt = buildAssistantSystemPrompt(
       {
         ...input(),
+        reasoning: "medium",
         id: "ast_5",
         history: { mode: "none", maxMessages: 20, scope: "page" },
         source: null,
@@ -223,6 +279,7 @@ describe("buildAssistantSystemPrompt", () => {
     const prompt = buildAssistantSystemPrompt(
       {
         ...input(),
+        reasoning: "medium",
         id: "ast_6",
         history: { mode: "none", maxMessages: 20, scope: "page" },
         source: null,
@@ -251,6 +308,7 @@ describe("buildAssistantSystemPrompt", () => {
     const prompt = buildAssistantSystemPrompt(
       {
         ...input(),
+        reasoning: "medium",
         id: "ast_7",
         history: { mode: "none", maxMessages: 20, scope: "page" },
         source: null,
@@ -272,6 +330,7 @@ describe("buildAssistantSystemPrompt", () => {
   test("沒有頁面路徑時不寫「目前頁面」段落", () => {
     const prompt = buildAssistantSystemPrompt({
       ...input(),
+        reasoning: "medium",
       id: "ast_4",
       history: { mode: "none", maxMessages: 20, scope: "page" },
       source: null,
@@ -288,6 +347,7 @@ describe("buildAssistantSystemPrompt", () => {
     const prompt = buildAssistantSystemPrompt({
       ...input({ scopeDescription: "" }),
       id: "ast_2",
+      reasoning: "medium",
       history: { mode: "none", maxMessages: 20, scope: "page" },
       source: null,
       sourceVersion: null,

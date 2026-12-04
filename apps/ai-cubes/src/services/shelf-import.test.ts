@@ -190,7 +190,7 @@ describe("四類 zip 匯入我的貨架", () => {
  * 所以也不用去官方下載了吧！setup 時貨架上已經有基本所需的商品了。所以還沒上線的
  * 新機就算沒有插槽，貨架裡應該有可以裝的」。
  *
- * 所以這組測試盯的正是那句話的兩半：種完貨架就能一次裝完（含十三個插槽定義），
+ * 所以這組測試盯的正是那句話的兩半：種完貨架就能一次裝完（含十四個插槽定義），
  * 以及重跑不會蓋掉管理員改過的東西。
  */
 describe("自舉：貨架 → 資源庫（不用去官方下載）", () => {
@@ -211,7 +211,7 @@ describe("自舉：貨架 → 資源庫（不用去官方下載）", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  test("種完貨架就一次裝完四類：十三個插槽定義到齊、Skill／Assistant 來源是貨架", async () => {
+  test("種完貨架就一次裝完四類：十四個插槽定義到齊、Skill／Assistant 來源是貨架", async () => {
     const seeded = seedShelf(deps, { assetsRoot: PROJECT_ROOT });
     expect(seeded.failed).toEqual([]);
     expect(seeded.added).toBeGreaterThanOrEqual(26);
@@ -222,10 +222,10 @@ describe("自舉：貨架 → 資源庫（不用去官方下載）", () => {
     expect(result.installed).toHaveLength(seeded.added);
 
     // 插槽定義：沒有它們連綁定頁都畫不出來（新機「沒有插槽」的那個情境）。
-    // 13 個＝六顆核心（ai／agent／embedding／systemone／policy／schedule）
-    // ＋七個選配（db／store／auth／marketplace／audit／upline／downstream）。
+    // 14 個＝六顆核心（ai／agent／embedding／systemone／policy／schedule）
+    // ＋八個選配（db／store／auth／marketplace／audit／upline／downstream／coder）。
     const slots = await store.all<{ key: string }>("SELECT `key` FROM slots");
-    expect(slots).toHaveLength(13);
+    expect(slots).toHaveLength(14);
 
     // Skill／Assistant 的來源就是貨架條目本身，不是「市集下載」。
     const skill = await store.get<{ source: string; source_version: string }>(
@@ -255,9 +255,9 @@ describe("自舉：貨架 → 資源庫（不用去官方下載）", () => {
     expect(again.skipped).toHaveLength(seeded.added);
 
     // 重跑不新增版本列（`cube_versions`／`slots` 都還是原本那些）。
-    // 15 個版本＝13 顆官方 Cube（含 embedding／systemone 兩顆新的）＋2 顆市集 Cube。
+    // 16 個版本＝16 顆官方 Cube（貨架上每一顆都裝進來，含新增的程式碼 Cube）。
     const versions = await store.get<{ n: number }>("SELECT COUNT(*) AS n FROM cube_versions");
-    expect(versions?.n).toBe(15);
+    expect(versions?.n).toBe(16);
   });
 
   test("管理員改過的 Skill 不會被貨架蓋回去", async () => {
@@ -297,9 +297,9 @@ describe("自舉：貨架 → 資源庫（不用去官方下載）", () => {
     seedShelf(deps, { assetsRoot: PROJECT_ROOT });
     const result = await installShelfEntries(deps, { kinds: ["slot"] });
     expect(result.failed).toEqual([]);
-    // 六顆核心＋七個選配，只有插槽這一類被裝進來。
-    expect(result.installed).toHaveLength(13);
-    expect(await store.all("SELECT `key` FROM slots")).toHaveLength(13);
+    // 六顆核心＋八個選配，只有插槽這一類被裝進來。
+    expect(result.installed).toHaveLength(14);
+    expect(await store.all("SELECT `key` FROM slots")).toHaveLength(14);
     // 其他三類一件都沒動。
     expect(await store.all("SELECT id FROM skills")).toHaveLength(0);
     expect(await store.all("SELECT id FROM assistants")).toHaveLength(0);

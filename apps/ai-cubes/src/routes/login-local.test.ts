@@ -21,7 +21,7 @@ import { bindSlot, testDeps } from "../services/test-support";
 const PROJECT_ROOT = join(import.meta.dir, "../../../..");
 
 /**
- * 平台登入＝擁有者的本機憑證（單節點規格 §2）。
+ * 平台登入＝擁有者的本機憑證。
  *
  * `auth` 插槽還沒就緒時退回**本機管理員憑證**（setup 存進 `users` 的 argon2id），
  * 不是「所有人都變成管理員」——後者已經移除（原 `VIRTUAL_ADMIN`）。公開註冊也
@@ -134,7 +134,7 @@ describe("平台登入：auth 就緒前用本機擁有者憑證", () => {
 });
 
 /**
- * setup 精靈（`docs/規格草案-系統資料庫.md` §6）：0 初始化 → 1 端點名稱 →
+ * setup 精靈：0 初始化 → 1 端點名稱 →
  * 2 擁有者 → 3 上線（可略過）→ 4 完成。
  *
  * 最後一步是同一個請求裡標記完成＋簽 cookie，否則建完帳號就被鎖在 `/overview`

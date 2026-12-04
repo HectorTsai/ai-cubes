@@ -207,13 +207,13 @@ describe("cube-settings", () => {
     expect(result.message).toContain("找不到 Cube 的入口檔案");
   });
 
-  test("settingsCapabilities 反映模組真的有沒有那兩個方法", async () => {
-    writeCube(cubesDir, `export default { probe() {}, options() {} };`);
+  test("settingsCapabilities 反映模組真的有沒有那三個方法", async () => {
+    writeCube(cubesDir, `export default { probe() {}, options() {}, capabilities() {} };`);
     const both = await settingsCapabilities(deps, installation());
-    expect(both).toEqual({ probe: true, options: true });
+    expect(both).toEqual({ probe: true, options: true, capabilities: true });
 
     writeCube(cubesDir, `export default { create() {} };`, "test.plain");
     const none = await settingsCapabilities(deps, installation({ cubeId: "test.plain" }));
-    expect(none).toEqual({ probe: false, options: false });
+    expect(none).toEqual({ probe: false, options: false, capabilities: false });
   });
 });

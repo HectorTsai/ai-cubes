@@ -114,24 +114,31 @@ async function loadSettingsCube(deps: Deps, installation: InstallationView): Pro
  * 這顆 Cube 支援哪些設定頁動作（給畫面決定「測試連線」鈕要不要出現）。
  *
  * 以版本 id 快取：同一個版本不會變，重複 import 只是在燒 I/O。載入失敗一律回
- * 兩個 `false` —— 畫面上少一顆按鈕，比整頁 500 好。
+ * `false` —— 畫面上少一顆按鈕，比整頁 500 好。
  */
-const capabilityCache = new Map<string, { probe: boolean; options: boolean }>();
+const capabilityCache = new Map<
+  string,
+  { probe: boolean; options: boolean; capabilities: boolean }
+>();
 
 export async function settingsCapabilities(
   deps: Deps,
   installation: InstallationView,
-): Promise<{ probe: boolean; options: boolean }> {
+): Promise<{ probe: boolean; options: boolean; capabilities: boolean }> {
   const key = installation.version.id;
   const cached = capabilityCache.get(key);
   if (cached) return cached;
   try {
     const cube = await loadSettingsCube(deps, installation);
-    const value = { probe: typeof cube.probe === "function", options: typeof cube.options === "function" };
+    const value = {
+      probe: typeof cube.probe === "function",
+      options: typeof cube.options === "function",
+      capabilities: typeof cube.capabilities === "function",
+    };
     capabilityCache.set(key, value);
     return value;
   } catch {
-    const value = { probe: false, options: false };
+    const value = { probe: false, options: false, capabilities: false };
     capabilityCache.set(key, value);
     return value;
   }

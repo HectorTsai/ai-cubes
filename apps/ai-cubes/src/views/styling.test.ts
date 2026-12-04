@@ -13,25 +13,17 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import type { ConfigField, ConfigSchemaDoc } from "@aicubes/cube-loader";
-import { unoCssFor } from "../services/uno";
+import { EMPTY_SHORTCUT_ALIASES as EMPTY_ALIASES, unoCssFor } from "../services/uno";
 import { configFormFields } from "./cube-settings";
 
 /**
  * 展開成空字串的 shortcut（`input-bordered` 這種「為了 DaisyUI 寫法相容」的別名）。
  *
- * 它們本來就不會產生 CSS —— 造型來自同一組裡的 `input` / `select` / `textarea`。
+ * 名單**不再是手抄的**：`services/uno.ts` 從 `config.shortcuts` 自己算出哪幾個
+ * 展開成空字串。以前這裡手抄一份，結果它把 `input-sm`／`select-sm`／`checkbox-sm`
+ * 這些其實有規則的也算進來（過寬只會少檢查，不會誤報，但「這份名單在講什麼」
+ * 就跟實際不符了）。
  */
-const EMPTY_ALIASES = new Set([
-  "input-bordered",
-  "input-sm",
-  "select-bordered",
-  "select-sm",
-  "textarea-bordered",
-  "textarea-sm",
-  "checkbox-sm",
-  "file-input-bordered",
-  "file-input-sm",
-]);
 
 /** 只留「像 class 名字」的字：`${...}`、三元運算、引號都不算。 */
 function realTokens(raw: string): string[] {

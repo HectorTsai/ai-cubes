@@ -197,7 +197,7 @@ export async function openDownstream(
   };
 }
 
-/** 下線申請的審查方式（單節點規格 §4〈審查方式〉）。 */
+/** 下線申請的審查方式。 */
 export type DownlineReview = "manual" | "auto";
 
 /** 目前用哪一種；沒設過就是 `manual`（安全的那一種）。 */

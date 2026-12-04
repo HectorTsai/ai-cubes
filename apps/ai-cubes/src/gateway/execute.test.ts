@@ -115,6 +115,26 @@ function startMockOpenAi() {
     hostname: "127.0.0.1",
     async fetch(request) {
       const url = new URL(request.url);
+      // 決策端點（`official.systemone.jev-compatible` 會接上 `/systemone`）：
+      // 每一題都回「第一個候選」，讓決策工具的整條路徑（工具 → 宿主 → 插槽 → 端點）
+      // 可以被 e2e 驗到，而不是只驗到「端點連不上」那條。
+      if (url.pathname.endsWith("/systemone")) {
+        const body = (await request.json().catch(() => ({}))) as {
+          questions?: Record<string, { criteria?: Record<string, string> }>;
+        };
+        const answers: Record<string, unknown> = {};
+        for (const [id, question] of Object.entries(body.questions ?? {})) {
+          const options = Object.keys(question?.criteria ?? {});
+          const choice = options[0] ?? "";
+          answers[id] = {
+            type: "choice",
+            choice,
+            probabilities: Object.fromEntries(options.map((option, index) => [option, index === 0 ? 0.8 : 0.2])),
+            confidence: 0.8,
+          };
+        }
+        return Response.json({ model: "mock-decide", answers, usage: { input_tokens: 1, output_tokens: 0 } });
+      }
       if (!url.pathname.endsWith("/chat/completions")) {
         return new Response("not found", { status: 404 });
       }
@@ -133,15 +153,31 @@ function startMockOpenAi() {
        * 還沒有任何 role:"tool" 的回填。其餘測試的訊息都不含這四個字，所以它們走的
        * 仍是原本的純文字路徑，不會被工具迴圈拖慢或改變斷言。
        */
-      const wantsTool =
-        Array.isArray(body.tools) &&
-        body.tools.length > 0 &&
+      const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+      const noToolResultYet = !(body.messages ?? []).some((message) => message.role === "tool");
+      const wantsStatusTool =
+        hasTools &&
+        noToolResultYet &&
         (body.messages ?? []).some(
           (message) => message.role === "user" && String(message.content ?? "").includes("查插槽"),
-        ) &&
-        !(body.messages ?? []).some((message) => message.role === "tool");
+        );
+      /**
+       * 決策工具的觸發條件一樣刻意寫得「明示」：訊息裡有「決策一下」、這一輪還沒有
+       * 工具回填、而且 `decide` 真的在這輪的工具清單裡（助手沒勾就不會出現）。
+       */
+      const wantsDecideTool =
+        hasTools &&
+        noToolResultYet &&
+        (body.tools ?? []).some((tool) => tool.function?.name === "decide") &&
+        (body.messages ?? []).some(
+          (message) => message.role === "user" && String(message.content ?? "").includes("決策一下"),
+        );
 
-      if (wantsTool) {
+      if (wantsStatusTool || wantsDecideTool) {
+        const toolName = wantsDecideTool ? "decide" : "platform_status";
+        const toolArgs = wantsDecideTool
+          ? '{"question":"哪一個顏色比較適合？","options":["紅","藍"]}'
+          : '{"include":"slots"}';
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
             controller.enqueue(
@@ -155,7 +191,7 @@ function startMockOpenAi() {
                           index: 0,
                           id: "call_mock_1",
                           type: "function",
-                          function: { name: "platform_status", arguments: "" },
+                          function: { name: toolName, arguments: "" },
                         },
                       ],
                     },
@@ -169,7 +205,7 @@ function startMockOpenAi() {
                 choices: [
                   {
                     index: 0,
-                    delta: { tool_calls: [{ index: 0, function: { arguments: '{"include":"slots"}' } }] },
+                    delta: { tool_calls: [{ index: 0, function: { arguments: toolArgs } }] },
                     finish_reason: null,
                   },
                 ],
@@ -339,11 +375,15 @@ describe("executeRun 執行路徑 e2e", () => {
     for (const slot of coreSlots) {
       const version = versions.find((candidate) => candidate.type === slot.cubeType);
       if (!version) throw new Error(`缺少官方 ${slot.key} cube`);
-      const installationId = await ensureSystemInstallation(
-        deps,
-        version,
-        slot.key === "ai" ? { baseUrl, model: "mock-1" } : {},
-      );
+      // `ai` 走假的推理端點；`systemone` 走假的決策端點（同一台 mock，路徑不同）。
+      // 決策插槽要真的指到本機，`decide` 工具的 e2e 才不會打外網（預設是雲端端點）。
+      const slotConfig =
+        slot.key === "ai"
+          ? { baseUrl, model: "mock-1" }
+          : slot.key === "systemone"
+            ? { baseUrl: `${baseUrl}/v1`, model: "mock-decide" }
+            : {};
+      const installationId = await ensureSystemInstallation(deps, version, slotConfig);
       await bindSlot(store, {
         slot: slot.key,
         installationId,
@@ -490,6 +530,80 @@ describe("executeRun 執行路徑 e2e", () => {
         expect(payload.output).toContain("Mock");
       } finally {
         // 後面的測試（例如稽核斷言）依賴原本的白名單，跑完要還原。
+        await setAssistantTools(["workspace_status"]);
+      }
+    },
+    30000,
+  );
+
+  test(
+    "決策工具：模型要求 → 宿主叫決策插槽 → 選擇回填（並寫 decision.decide 稽核）",
+    async () => {
+      // `decide` 是**兩層都能用**的工具：助手勾了它，agent 這一輪就看得到。
+      // 端點是同一台 mock 的 `/v1/systemone`（固定回第一個候選），所以這條測的是
+      // 整條路徑：工具規格 → 模型要求 → `runToolCall()` → `loadSlotCube()` →
+      // 插槽的 `decide()` → 答案回填 → 再回答。
+      await setAssistantTools(["decide"]);
+      try {
+        const before = chatRequests.length;
+        const { response } = await executeRun(deps, {
+          apiKey,
+          request: {
+            input: { messages: [{ role: "user", content: "決策一下：紅還是藍？" }] },
+            stream: false,
+          },
+        });
+        const payload = (await response.json()) as { status: string; output: string };
+        expect(payload.status).toBe("completed");
+        expect(payload.output).toContain("Mock");
+
+        // 第一步：工具規格真的送到模型面前。
+        expect((chatRequests[before]?.tools ?? []).map((tool) => tool.function?.name)).toContain(
+          "decide",
+        );
+        // 第二步：模型的工具呼叫被宿主執行，答案以 role:"tool" 回填。
+        const toolMessage = (chatRequests[before + 1]?.messages ?? []).find(
+          (message) => message.role === "tool",
+        );
+        expect(toolMessage?.content ?? "").toContain("決策結果：紅");
+
+        // 第三步：決策要留紀錄（選了第幾個、幾個候選）—— 這是「每次 decide 都留紀錄」那條線。
+        const rows = await listAudit(null, { action: "decision.decide" });
+        const row = rows.find((item) => item.result === "allow");
+        expect(row).toBeDefined();
+        const detail = JSON.parse(row!.detail_json) as Record<string, unknown>;
+        expect(detail.slot).toBe("systemone");
+        expect(detail.chosenIndex).toBe(0);
+        expect(detail.count).toBe(2);
+      } finally {
+        await setAssistantTools(["workspace_status"]);
+      }
+    },
+    30000,
+  );
+
+  test(
+    "選配插槽沒綁定：那顆工具不列給模型（不是叫了才回「沒有綁定」）",
+    async () => {
+      // 這台測試平台只綁核心插槽，沒有 `coder`。助手勾了 `ask_coder` 也一樣：
+      // 工具清單在簽信封之前就篩掉，模型只看到還叫得動的那幾顆。
+      await setAssistantTools(["platform_status", "ask_coder"]);
+      try {
+        const before = chatRequests.length;
+        const { response } = await executeRun(deps, {
+          apiKey,
+          request: {
+            input: { messages: [{ role: "user", content: "幫我查插槽綁定狀況" }] },
+            stream: false,
+          },
+        });
+        const payload = (await response.json()) as { status: string; output: string };
+        expect(payload.status).toBe("completed");
+
+        const names = (chatRequests[before]?.tools ?? []).map((tool) => tool.function?.name);
+        expect(names).toContain("platform_status");
+        expect(names).not.toContain("ask_coder");
+      } finally {
         await setAssistantTools(["workspace_status"]);
       }
     },

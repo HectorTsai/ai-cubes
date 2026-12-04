@@ -1,9 +1,10 @@
-import { Errors } from "@aicubes/shared";
+import { Errors, normalizeReasoningLevel } from "@aicubes/shared";
 import type {
   BindingMode,
   CubeManifest,
   CubeType,
   CubeVersionRecord,
+  ExecutionLayer,
   ExecutionPlan,
   InstallationStatus,
   PageModel,
@@ -43,7 +44,7 @@ export interface InstallationRow {
 
 /**
  * 插槽的綁定。**沒有 `workspace_id`、沒有 `developer_access`**：一個插槽一列，
- * 只有本機綁定、沒有繼承（單節點規格 §3.1）。
+ * 只有本機綁定、沒有繼承。
  */
 export interface BindingRow {
   slot: string;
@@ -281,7 +282,7 @@ export async function deleteBinding(store: PlatformStore, slot: string): Promise
 }
 
 /**
- * 解析一個插槽該用哪一顆（單節點規格 §3.3）。
+ * 解析一個插槽該用哪一顆。
  *
  * 只有一種來源：**自己那一條綁定**。沒有繼承、沒有三態政策 —— 那段邏輯隨多租戶
  * 一起拿掉了（v0.16 之後會多一種：上線宣告的 `provides`，見 P5）。
@@ -296,8 +297,7 @@ export interface SlotResolution {
   /**
    * 「這個插槽算不算有了」：本機綁了，或上線宣告提供它（`source = "upline"`）。
    *
-   * 有它，呼叫端就不必各自記得「上線來源沒有 installation 也算就緒」
-   * （單節點規格 v0.16／§3.3）。
+   * 有它，呼叫端就不必各自記得「上線來源沒有 installation 也算就緒」。
    */
   resolved: boolean;
 }
@@ -309,6 +309,42 @@ export interface SlotResolution {
  * 成孤兒）、政策與排程是「這台自己的決定」，借別人的等於把判斷權交出去。
  */
 export const UPLINE_SLOTS: readonly string[] = ["ai", "agent", "systemone"];
+
+/**
+ * 哪些插槽只有 agent 層能用（v2.00，**程式常數**）。
+ *
+ * 判準＝**輸出空間**：開放輸出（自由文字、程式碼、可以再迴圈的調度）只能給 agent，
+ * 封閉輸出（機率、向量、固定格式、查詢結果）兩層都能用。
+ *
+ * | 插槽 | 輸出 | 給誰 |
+ * | --- | --- | --- |
+ * | `ai`（推理模型） | 自由文字 | agent only |
+ * | `agent`（調度迴圈） | 開放動作、可迴圈 | agent only |
+ * | `coder`（任務模型） | 整份程式碼 | agent only |
+ * | `systemone`（決策模型） | 機率／標籤 | 兩層 |
+ * | `embedding`／`db`／`store`／`policy`／`schedule`／… | 封閉 | 兩層 |
+ *
+ * 為什麼是常數、不是插槽定義的欄位：這張表的內容是「誰能用什麼模型」，屬資安分類。
+ * 放進 DB（＝市集資源）就等於讓一顆插槽自己宣告「我可以給前處理用」，那正是這條
+ * 界線要擋的事。先例是上面的 `UPLINE_SLOTS`。
+ *
+ * 沒列到的插槽一律視為兩層可用：新增插槽時「預設寬鬆」比「預設鎖死」安全 ——
+ * 鎖死會讓新插槽的工具安靜地消失（沒有錯誤訊息），寬鬆只是多一個可用的工具，
+ * 而工具本身仍要過助手的 `toolNames` 白名單。
+ */
+export const SLOT_AUDIENCE: Readonly<Record<string, readonly ExecutionLayer[]>> = {
+  ai: ["agent"],
+  agent: ["agent"],
+  coder: ["agent"],
+};
+
+/** 一個插槽給哪幾層用；沒列在 `SLOT_AUDIENCE` 就是兩層都能用。 */
+export function slotAudience(slot: string | null | undefined): ExecutionLayer[] {
+  if (!slot) return ["preprocess", "agent"];
+  const layers = SLOT_AUDIENCE[slot];
+  return layers ? [...layers] : ["preprocess", "agent"];
+}
+
 
 /** 上線宣告它提供哪幾顆核心插槽（`/.well-known/aicubes` 的 `upline.provides`）。 */
 export interface UplineSlotSource {
@@ -598,25 +634,42 @@ export function assistantUsesTool(toolNames: readonly string[], name: string): b
 }
 
 /**
- * 選出這次執行要帶的**平台工具**（§5.3）。
+ * 選出這次執行要帶的**平台工具**（§5.3），依執行層分開。
  *
- * 規則只有一條：**助手設定勾了哪幾顆，就帶哪幾顆**（`assistant.toolNames`）。
- * 沒勾＝這個助手不能用工具；沒有 assistant＝一顆都不帶（沒有「誰被授權」這件事，
- * 就不要預設放行）。
+ * 規則只有兩條：
+ * 1. **助手設定勾了哪幾顆，就帶哪幾顆**（`assistant.toolNames`）。沒勾＝這個助手
+ *    不能用工具；沒有 assistant＝一顆都不帶（沒有「誰被授權」這件事，就不要預設放行）。
+ * 2. **工具本身的可用層要包含這一層**（`ToolSpec.layers`，由插槽的
+ *    `SLOT_AUDIENCE` 推導）。`ask_coder` 依賴 `coder`（開放輸出）→ 只有 agent 拿得到；
+ *    前處理拿到它就等於繞過「前處理只能選與轉」那條線。
  *
  * 刻意**不看 `useTools`**：那個欄位的歷史語意是「這個助手會不會用 Skill」
  * （`selectSkills()` 在用），拿它當工具的總開關會變成「勾了工具還要再開一個開關
  * 才會動」，兩顆開關的意義記不住。工具歸工具、Skill 歸 Skill。
  *
  * 這裡只是「計畫裡放哪些」，真正的履約檢查在宿主端：`runToolCall()` 會再比對一次
- * 信封簽過的 `allow.tools`，兩邊都沒列到就拒絕。
+ * 信封簽過的清單（agent 比 `allow.tools`、前處理比 `allow.preprocessTools`）。
  */
-function selectTools(
+export function selectToolsForLayer(
   tools: ToolSpec[],
   assistant: AssistantRecord | null | undefined,
+  layer: ExecutionLayer,
 ): ToolSpec[] {
   if (!assistant) return [];
-  return tools.filter((tool) => assistantUsesTool(assistant.toolNames, tool.name));
+  return tools.filter(
+    (tool) => toolLayers(tool).includes(layer) && assistantUsesTool(assistant.toolNames, tool.name),
+  );
+}
+
+/**
+ * 一顆工具能用在哪幾層。
+ *
+ * `ToolSpec.layers` 由應用層在列工具時算好（它才知道 `requiresSlot`）；沒帶這個
+ * 欄位就當兩層都能用 —— 內建工具（`platform_status`）沒有插槽依賴，前處理與 agent
+ * 都可以用。**不要在 kernel 猜插槽**：那是應用層的 registry 才知道的事。
+ */
+export function toolLayers(tool: ToolSpec): ExecutionLayer[] {
+  return tool.layers && tool.layers.length > 0 ? tool.layers : ["preprocess", "agent"];
 }
 
 export async function resolveExecutionPlan(
@@ -638,6 +691,9 @@ export async function resolveExecutionPlan(
   const agent = await resolveSlot(store, "agent");
   const ai = await resolveSlot(store, "ai");
   const policy = await resolveSlot(store, "policy");
+  // 決策插槽是**選配**：沒綁不是故障（`decide` 工具會被 `listRunnableToolSpecs()`
+  // 篩掉、前處理也會跳過那一輪），所以回 `null` 而不是丟錯。
+  const systemone = await resolveSlot(store, "systemone");
   if (!agent) throw Errors.cubeUnavailable("agent 插槽未綁定");
   if (!ai) throw Errors.cubeUnavailable("ai 插槽未綁定");
   if (!policy) throw Errors.cubeUnavailable("policy 插槽未綁定");
@@ -647,7 +703,8 @@ export async function resolveExecutionPlan(
 
   const enabledSkills = await listEnabledSkills(store);
   const selectedSkills = selectSkills(enabledSkills, skillSlug, assistant);
-  const selectedTools = selectTools(tools, assistant);
+  const selectedTools = selectToolsForLayer(tools, assistant, "agent");
+  const selectedPreprocessTools = selectToolsForLayer(tools, assistant, "preprocess");
 
   const agentEntry = agent.version.manifest.entry ?? null;
   const aiEntry = ai.version.manifest.entry ?? null;
@@ -656,6 +713,10 @@ export async function resolveExecutionPlan(
   return {
     runId,
     tenantId: "local",
+    // 推理強度由助手決定（v1.96）：平台只傳「意圖」的四級，AI Cube 再依那顆模型的
+    // 能力檔（`_capabilities`）決定實際要關掉、打開或送哪一級。
+    // 沒有助手時（系統／API 直接跑）用 AI Cube 設定的預設等級。
+    reasoning: assistant?.reasoning ?? normalizeReasoningLevel(ai.config.defaultReasoning),
     assistant: assistant
       ? {
           slug: assistant.slug,
@@ -687,6 +748,20 @@ export async function resolveExecutionPlan(
       entry: policyEntry,
       config: { ...(policy.version.manifest.defaultConfig ?? {}), ...policy.config },
     },
+    // 決策插槽（右手）：封閉輸出＝前處理與 agent 都能用。帶著它是「這次准許」
+    // 的一部分（簽進 `allow.cubes`、被 `planHash` 圈住），不是「這次一定會叫到」。
+    // 不在 `active` 就當沒有：一顆暫停的 cube 不該讓整場執行跑不動。
+    systemone:
+      systemone && systemone.status === "active"
+        ? {
+            id: systemone.version.cubeId,
+            version: systemone.version.version,
+            checksum: systemone.version.checksum,
+            type: "systemone-cube",
+            entry: systemone.version.manifest.entry ?? null,
+            config: { ...(systemone.version.manifest.defaultConfig ?? {}), ...systemone.config },
+          }
+        : null,
     skills: selectedSkills.map((skill) => ({
       id: skill.id,
       slug: skill.slug,
@@ -694,6 +769,7 @@ export async function resolveExecutionPlan(
       content: skill.content,
     })),
     tools: selectedTools,
+    preprocessTools: selectedPreprocessTools,
     limits: {
       maxSteps: 8,
       maxTokens: Number(ai.config.maxTokens ?? 8192),

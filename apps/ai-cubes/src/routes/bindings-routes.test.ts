@@ -18,8 +18,8 @@ import { createApp } from "../app";
 import { testDeps } from "../services/test-support";
 
 /**
- * `/overview` 是**唯一入口**：單節點之後沒有「系統管理員／開發者」兩種人
- * （`docs/規格草案-系統資料庫.md` §2），所以也沒有「依角色分流」這件事。
+ * `/overview` 是**唯一入口**：單節點之後沒有「系統管理員／開發者」兩種人，
+ * 所以也沒有「依角色分流」這件事。
  *
  * 這一組守的是路由本身，因為那些「改壞了不會報錯、只是安靜地 404／302 到錯的地方」：
  *
@@ -129,5 +129,40 @@ describe("GET /overview：單一入口", () => {
     const oldPages = await get("/admin/assistants/pages", ownerCookie);
     expect(oldPages.status).toBe(302);
     expect(oldPages.headers.get("location")).toBe("/assistants");
+  });
+
+  /**
+   * 模型測試的路由（`/bindings/:slot/ai-test`、`/decision-test`）回 JSON，不是重畫
+   * 整頁：畫面要邊跑邊更新，收到 HTML 只會讓前端拿到一句「平台回了非 JSON 的回應」。
+   *
+   * 沒綁定就要在**連出去之前**停下來 —— 不然「插槽是空的」會被講成「端點連不上」。
+   */
+  test("模型測試沒綁定：400 加一句白話，不是 500 也不是 302", async () => {
+    const ai = await app.request("/bindings/ai/ai-test", {
+      method: "POST",
+      headers: { cookie: ownerCookie, "content-type": "application/x-www-form-urlencoded" },
+      body: "step=warmup",
+    });
+    expect(ai.status).toBe(400);
+    const aiBody = (await ai.json()) as { ok: boolean; message: string };
+    expect(aiBody.ok).toBe(false);
+    expect(aiBody.message).toContain("還沒綁定");
+
+    const decision = await app.request("/bindings/systemone/decision-test", {
+      method: "POST",
+      headers: { cookie: ownerCookie, "content-type": "application/x-www-form-urlencoded" },
+      body: "step=warmup",
+    });
+    expect(decision.status).toBe(400);
+    expect(((await decision.json()) as { message: string }).message).toContain("還沒綁定");
+  });
+
+  test("模型測試沒登入：401（不能靠這條路探測插槽狀態）", async () => {
+    const res = await app.request("/bindings/ai/ai-test", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "step=warmup",
+    });
+    expect(res.status).toBe(401);
   });
 });

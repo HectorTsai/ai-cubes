@@ -88,6 +88,7 @@ import {
   Errors,
   assistantSchema,
   compareVersions,
+  normalizeReasoningLevel,
   pageAssistantSchema,
   platformSettingsSchema,
   runRequestSchema,
@@ -104,6 +105,14 @@ import {
   slotStatuses,
 } from "../services/bootstrap";
 import { overviewStats } from "../services/overview-data";
+import {
+  DECISION_TEST_STEPS,
+  decisionTestSupported,
+  runDecisionTestStep,
+} from "../services/decision-test";
+import type { DecisionTestStep } from "../services/decision-test";
+import { AI_TEST_STEPS, aiTestSupported, runAiTestStep } from "../services/ai-test";
+import type { AiTestStep } from "../services/ai-test";
 import { listUplineEntries, rememberUplineEntries } from "../services/upline-cache";
 import {
   cubeInstallStates,
@@ -207,6 +216,8 @@ export function parseAssistantForm(form: FormData) {
     allowedModalities: form.getAll("allowedModalities").map(String),
     maxInputBytes: Number(get("maxInputBytes") || 32768),
     maxMessages: Number(get("maxMessages") || 32),
+    // 推理強度（v1.96）：四級；舊表單送來的 auto／off 在 `normalizeReasoningLevel` 收斂。
+    reasoning: normalizeReasoningLevel(get("reasoning")),
     // 對話歷史由助手自己宣告（`assistantHistorySchema`）：沒填＝不留。
     // `scope` 決定紀錄屬於一頁還是全站：頁面助手用 `page`，聊天助手用 `global`。
     history: {
@@ -216,6 +227,27 @@ export function parseAssistantForm(form: FormData) {
     },
     enabled: get("enabled") === "1",
   };
+}
+
+/**
+ * 把表單帶回來的 `_capabilities` 收斂成物件；空值／壞掉回 `null`。
+ *
+ * 這份結果是 AI Cube 自己產生的（平台不懂內容），存檔時原樣寫進
+ * `config_json`；執行時由那顆 Cube 自己用 `forConfig` 判斷還算不算數。
+ */
+export function parseCapabilityProfile(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const row = parsed as Record<string, unknown>;
+    if (!row.forConfig || typeof row.forConfig !== "object" || Array.isArray(row.forConfig)) {
+      return null;
+    }
+    return row;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -283,7 +315,7 @@ async function skeletonSlotList(
       nameEn: slot.definition.nameEn ?? slot.definition.key,
       hint: slot.definition.hint,
       cubeType: slot.definition.cubeType,
-      place: slot.definition.place ?? "rack",
+      place: slot.definition.place ?? "dev",
       core: slot.definition.core,
       version: slot.version,
       resourceId: slot.resourceId,
@@ -418,13 +450,16 @@ async function inspectDefinitionUpdate(
 }
 
 /**
- * 更新插槽定義時**不給強制解綁**的三個插槽。
+ * 更新插槽定義時**不給強制解綁**的插槽。
  *
- * 平台沒有 AI 不能回答、沒有資料庫讀寫不了、沒有 auth 沒有人能登入 —— 這三個插槽
- * 一旦空了，管理員連「回來修正」的入口都可能沒有。所以它們的新定義如果跟現在的
- * Cube 衝突，只能先換 Cube，不能反過來把 Cube 拔掉。
+ * 平台沒有 AI 不能回答、沒有 auth 沒有人能登入 —— 這兩個插槽一旦空了，管理員連
+ * 「回來修正」的入口都可能沒有。所以它們的新定義如果跟現在的 Cube 衝突，只能先
+ * 換 Cube，不能反過來把 Cube 拔掉。
+ *
+ * `db` 不在名單裡：那是擁有者 App 的資料庫、平台不讀它，解綁不會讓平台失去入口
+ * （規劃書 §3）。
  */
-const DEFINITION_UNBIND_FORBIDDEN = new Set(["ai", "db", "auth"]);
+const DEFINITION_UNBIND_FORBIDDEN = new Set(["ai", "auth"]);
 
 /**
  * 不是「有新定義可裝」時要回給畫面的那句話；`kind` 只決定提示是綠的還是紅的。
@@ -529,7 +564,7 @@ export function adminRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
 
   /**
-   * 總覽＝登入後的首頁（`docs/規格草案-工作區資料庫.md` §6）。
+   * 總覽＝登入後的首頁。
    *
    * 同一個 URL、兩種人：系統管理員看系統工作區（＝平台預設機器人）的數字與插槽，
    * 開發者看自己工作區的。舊的「平台總覽」（全平台統計）與「綁定」兩頁在這裡合一，
@@ -949,6 +984,18 @@ export function adminRoutes(deps: Deps) {
       locks: installation ? await listImmutableSettings(deps.store, installation.id) : undefined,
       configErrors: extra.configErrors,
       canTest: extra.canTest,
+      // 決策模型插槽的專屬測試：由能力決定，不看插槽 key（換一顆支援
+      // `systemone.decide` 的 cube 也一樣有按鈕）。
+      canDecisionTest: installation ? decisionTestSupported(installation) : false,
+      // AI 插槽的模型測試：同樣由能力決定（換一顆提供 `ai.provider` 的 cube 也一樣有按鈕）。
+      canAiTest: installation ? aiTestSupported(installation) : false,
+      // 這顆 AI Cube 有沒有實作 `capabilities()`：有的話「先測試才能儲存」。
+      // 但要同時有「測試 AI 模型」按鈕（`ai.provider`）才能解鎖 —— 有 capabilities()
+      // 卻沒有 chat() 的 Cube 會變成「儲存鈕永遠鎖住、又沒有按鈕可解」，那是死鎖。
+      canCapabilityTest:
+        slot === "ai" && installation && aiTestSupported(installation)
+          ? (await settingsCapabilities(deps, installation)).capabilities
+          : false,
       status: (await slotStatuses(deps.store, deps.config.paths)).find((item) => item.slot === slot) ?? null,
       ok: extra.ok ?? null,
       error: extra.error ?? null,
@@ -1267,15 +1314,10 @@ export function adminRoutes(deps: Deps) {
     const body = await c.req.parseBody();
     const versionId = String(body.versionId ?? "").trim();
     if (!versionId) {
-      // db 插槽沒有「解除綁定」這個狀態：平台沒有資料庫就跑不起來，
-      // 要換就是把綁定改成別的 db-cube。
-      if (slot === "db") {
-        return c.redirect(
-          `/bindings/db?tab=bind&error=${encodeURIComponent(
-            "資料庫插槽不能解除綁定：平台沒有資料庫就無法啟動。要換資料庫請直接改綁別的 db-cube。",
-          )}`,
-        );
-      }
+      // 解除綁定。`db` 沒有特例：那顆是**擁有者 App 的資料庫**，平台自己的 21 張
+      // 表固定在 `data/system.db`、不受它影響（規劃書 §3），所以「這個 App 現在
+      // 沒有庫可用」是管理員可以決定的事。真的需要它的 App 會在 `verifyBoundScope()`
+      // 亮成「缺插槽」，接回去就好 —— 比反過來鎖住解綁誠實。
       if (slot === "audit") {
         // 稽核插槽要記住「管理員明確不要」：只刪列的話，開機與 `reloadPlatformSlot()`
         // 都會經過 `ensureAuditBinding()` 立刻把它綁回來，「解除綁定」就變成假動作
@@ -1315,8 +1357,8 @@ export function adminRoutes(deps: Deps) {
 
     // 型別對了還不夠：插槽有自己的 API 契約（`slots.capabilities`，由市集
     // 安裝的插槽定義決定）。沒有提供那個 API 的版本不給綁 —— 例如一顆
-    // audit-cube 少了 append()/query()，綁上去也寫不了稽核。db 插槽走的是
-    // 「搬資料庫」的專屬流程、不經過 `verifyAgainstScope`，所以在這裡統一擋一次。
+    // audit-cube 少了 append()/query()，綁上去也寫不了稽核；db-cube 少了
+    // `db.provider`，需要庫的 App 拿到的是顆不能查的物件。
     const api = verifySlotCapability(version.manifest, installedSlot);
     if (!api.ok) {
       await writeAudit(deps.store, {
@@ -1596,6 +1638,31 @@ export function adminRoutes(deps: Deps) {
       for (const [key, value] of Object.entries(parseResult.secrets)) secretsToWrite[key] = value;
     }
 
+    /**
+     * AI 插槽的能力偵測（v1.96）：這顆 Cube 有 `capabilities()` 的話，存檔前一定
+     * 要有一次成功的測試結果（表單帶回來的 `_capabilities`）。
+     *
+     * 測試本身不寫資料庫（`/ai-test` 只回結果），這裡才寫 —— 所以「先輸入一個新
+     * 模型測試、再決定要不要存」不會把原本的設定蓋掉。
+     */
+    const capabilitySupport = await settingsCapabilities(deps, installation);
+    // 能力偵測是 AI 插槽的契約；其他插槽的 cube 就算有同名方法也不该被它擋存檔。
+    const requiresCapability = slot === "ai" && capabilitySupport.capabilities;
+    const submittedProfile = parseCapabilityProfile(body._capabilities);
+    if (requiresCapability) {
+      if (!submittedProfile) {
+        configErrors = [
+          ...configErrors,
+          typeof body._capabilities === "string" && body._capabilities.trim()
+            ? "能力偵測結果格式不對：請重新按「測試 AI 模型」。"
+            : "請先按「測試 AI 模型」完成能力偵測，再儲存。",
+        ];
+      } else {
+        // 存檔失敗要重畫表單時，讓剛剛測好的結果還在，不必重測。
+        formValues = { ...formValues, _capabilities: submittedProfile };
+      }
+    }
+
     // 欄位驗證不過就**整份不寫**：解析器是「壞的欄位跳過、好的照樣填進 config」，
     // 先寫再回錯誤會留下半套設定 —— 畫面上只說「有錯誤」，DB 卻已經變了，
     // 下一次存檔就是從一個沒人確認過的狀態出發。要嘛整份存進去，要嘛維持原狀。
@@ -1670,6 +1737,10 @@ export function adminRoutes(deps: Deps) {
       );
     }
     if (saveOutcome.data) config = saveOutcome.data;
+    // 能力偵測結果跟著設定一起存；測試沒有寫 DB，這裡才是唯一落庫的地方。
+    if (requiresCapability && submittedProfile) {
+      config = { ...config, _capabilities: submittedProfile };
+    }
     // `undefined` ＝ cube 沒有要覆寫（它沒實作 `saveSetting`，或只回了 data）：
     // 那就沿用平台按 schema 切出來的 `secretsToWrite`，不是「清空」。
     if (saveOutcome.secrets) {
@@ -1716,7 +1787,11 @@ export function adminRoutes(deps: Deps) {
       action: "binding.platform.settings",
       resource: slot,
       result: failed.length === 0 ? "ok" : "error",
-      detail: { slot, secretUpdated: Object.keys(secretsToWrite).length > 0 },
+      detail: {
+        slot,
+        secretUpdated: Object.keys(secretsToWrite).length > 0,
+        capabilityProbe: Boolean(submittedProfile),
+      },
     });
     // 契約驗證失敗就回表格帶錯；驗證通過再導走。設定已經寫進去了，訊息要說清楚。
     if (failed.length > 0) {
@@ -1808,6 +1883,154 @@ export function adminRoutes(deps: Deps) {
     // 開發者沒有單插槽詳細頁（那一頁是系統工作區的綁定與設定），回自己的列表。
     const user = requireOwner(c);
     return await schemaSlotProbe(user, c.req.param("slot"), c);
+  });
+
+  /**
+   * 決策模型插槽的「測試」：**一次一步**，回 JSON。
+   *
+   * 為什麼不沿用 `/bindings/:slot/test`：那一條是 cube 的 `probe()`，一次呼叫、
+   * 一個結果，而決策測試要跑四次（暖機 ＋ 三種題型），純 CPU 的模型每題可能十幾
+   * 秒。切成四次，畫面才能邊跑邊說「現在在測什麼」，也不必讓一個請求撐到一分鐘。
+   *
+   * 跟既有測試同一組原則：用**表單上的值**、不存檔、驗證不過就不連。每一趟都只
+   * 呼叫那顆 cube 的 `decide()`（能力 `systemone.decide`），端點路徑與請求形狀
+   * 仍由 cube 自己處理。
+   */
+  router.post("/bindings/:slot/decision-test", async (c) => {
+    const user = requireOwner(c);
+    const slot = c.req.param("slot");
+    const fail = (message: string) => c.json({ ok: false, message }, 400 as never);
+
+    const installation = await bindingInstallation(slot);
+    if (!installation) {
+      return fail("這個插槽還沒綁定 Cube，先在「綁定與版本」選一個版本");
+    }
+    if (!decisionTestSupported(installation)) {
+      return fail("這顆 Cube 沒有宣告 systemone.decide，不能做決策測試");
+    }
+    const schemaResult = loadConfigSchema(deps.config.paths, installation.version);
+    if (!schemaResult.ok) {
+      return fail(`讀不到這顆 Cube 的設定 schema：${schemaResult.reason}`);
+    }
+    const body = await c.req.parseBody();
+    const step = String(body.step ?? "");
+    if (!DECISION_TEST_STEPS.some((item) => item === step)) {
+      return fail(`不認得的測試步驟「${step}」（只接受 ${DECISION_TEST_STEPS.join("／")}）`);
+    }
+    const parsed = await candidateSettings(installation, schemaResult.doc, body);
+    if (parsed.errors.length > 0) {
+      return fail(parsed.errors.join("；"));
+    }
+    // 必填金鑰還沒填就別連：cube 一定失敗，而「連不上」會蓋掉真正的原因。
+    const missing = schemaResult.doc.fields.filter(
+      (field) => field.writeOnly && field.required && !parsed.secrets[field.key],
+    );
+    if (missing.length > 0) {
+      return fail(`測試需要金鑰：請先填 ${missing.map((secret) => secret.label).join("、")}`);
+    }
+
+    const outcome = await runDecisionTestStep(deps, installation, {
+      config: parsed.config,
+      secrets: parsed.secrets,
+      step: step as DecisionTestStep,
+    });
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "binding.decision.test",
+      resource: slot,
+      result: outcome.ok ? "ok" : "error",
+      // 只寫白名單欄位（平台 §4：稽核不得出現自由文字）：哪一步、多久。
+      detail: {
+        slot,
+        cubeId: installation.version.cubeId,
+        cubeVersion: installation.version.version,
+        step: outcome.step,
+        latencyMs: outcome.ms,
+      },
+    });
+    // 回應可能帶著端點位址等設定相關的錯誤，不進任何快取。
+    return c.json(outcome, 200, { "cache-control": "no-store" });
+  });
+
+  /**
+   * AI 插槽的「測試」：**一次一步**，回 JSON（暖機 → 首字延遲 → 生成速度）。
+   *
+   * 為什麼不沿用 `/bindings/:slot/test`：那一條是 cube 的 `probe()`，送
+   * `max_tokens: 1`，只證明「端點通、金鑰對」—— 量不到「第一個字要等多久」與
+   * 「每秒幾個 token」，而那兩件事才是「這個模型值不值得用」的答案。切成幾次小
+   * 請求，畫面才能邊跑邊說「現在在測什麼」，慢模型也不會讓一個請求撐到分鐘。
+   *
+   * 跟既有測試同一組原則：用**表單上的值**、不存檔、驗證不過就不連。每一趟都只
+   * 呼叫那顆 cube 的 `chat()`／`stream()`（插槽 API），端點路徑與請求形狀仍由
+   * cube 自己處理。
+   */
+  router.post("/bindings/:slot/ai-test", async (c) => {
+    const user = requireOwner(c);
+    const slot = c.req.param("slot");
+    const fail = (message: string) => c.json({ ok: false, message }, 400 as never);
+
+    const installation = await bindingInstallation(slot);
+    if (!installation) {
+      return fail("這個插槽還沒綁定 Cube，先在「綁定與版本」選一個版本");
+    }
+    if (!aiTestSupported(installation)) {
+      return fail("這顆 Cube 沒有宣告 ai.provider，不能做 AI 模型測試");
+    }
+    const schemaResult = loadConfigSchema(deps.config.paths, installation.version);
+    if (!schemaResult.ok) {
+      return fail(`讀不到這顆 Cube 的設定 schema：${schemaResult.reason}`);
+    }
+    const body = await c.req.parseBody();
+    const step = String(body.step ?? "");
+    if (!AI_TEST_STEPS.some((item) => item === step)) {
+      return fail(`不認得的測試步驟「${step}」（只接受 ${AI_TEST_STEPS.join("／")}）`);
+    }
+    const parsed = await candidateSettings(installation, schemaResult.doc, body);
+    if (parsed.errors.length > 0) {
+      return fail(parsed.errors.join("；"));
+    }
+    // 測速與品質要沿用「剛剛能力偵測」的結果（能力步驟本身不需要，但無害）。
+    // 表單帶回來的優先；沒有就用已存的那一份。
+    const submittedProfile = parseCapabilityProfile(body._capabilities);
+    const savedProfile =
+      installation.config._capabilities &&
+      typeof installation.config._capabilities === "object" &&
+      !Array.isArray(installation.config._capabilities)
+        ? (installation.config._capabilities as Record<string, unknown>)
+        : null;
+    if (submittedProfile) parsed.config._capabilities = submittedProfile;
+    else if (savedProfile) parsed.config._capabilities = savedProfile;
+    // 必填金鑰還沒填就別連：cube 一定失敗，而「連不上」會蓋掉真正的原因。
+    const missing = schemaResult.doc.fields.filter(
+      (field) => field.writeOnly && field.required && !parsed.secrets[field.key],
+    );
+    if (missing.length > 0) {
+      return fail(`測試需要金鑰：請先填 ${missing.map((secret) => secret.label).join("、")}`);
+    }
+
+    const outcome = await runAiTestStep(deps, installation, {
+      config: parsed.config,
+      secrets: parsed.secrets,
+      step: step as AiTestStep,
+    });
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "binding.ai.test",
+      resource: slot,
+      result: outcome.ok ? "ok" : "error",
+      // 只寫白名單欄位（平台 §4：稽核不得出現自由文字）：哪一步、多久。
+      detail: {
+        slot,
+        cubeId: installation.version.cubeId,
+        cubeVersion: installation.version.version,
+        step: outcome.step,
+        latencyMs: outcome.firstTokenMs ?? outcome.ms,
+      },
+    });
+    // 回應可能帶著端點位址等設定相關的錯誤，不進任何快取。
+    return c.json(outcome, 200, { "cache-control": "no-store" });
   });
 
 
@@ -2554,7 +2777,7 @@ export function adminRoutes(deps: Deps) {
    * 更新插槽定義（不是更新 Cube）。骨架頁的部位與晶片都送這裡。
    *
    * 規則（一句話）：**能直接更新就直接更新**；只有新定義會讓現在綁著的 Cube 失效時
-   * 才問人，而 `ai`／`db`／`auth` 三個連問都不問 —— 它們空了平台就沒有入口可以修
+   * 才問人，而 `ai`／`auth` 兩個連問都不問 —— 它們空了平台就沒有入口可以修
    * （見 `DEFINITION_UNBIND_FORBIDDEN`）。
    */
   router.post("/skeleton/slots/update", async (c) => {
@@ -2794,12 +3017,18 @@ export function adminRoutes(deps: Deps) {
       listPageAssistants(deps.store),
       loadOfficialResourceStates(deps),
     ]);
+    // 新增助手的預設推理強度跟著 AI Cube 的設定走（沒有 AI Cube 就退回 medium）。
+    const aiBinding = await getBinding(deps.store, "ai");
+    const aiInstallation = aiBinding?.installation_id
+      ? await getInstallation(deps.store, aiBinding.installation_id)
+      : null;
     return c.html(
       adminAssistantsPage({
         user,
         assistants,
         pages,
         resourceStates,
+        defaultReasoning: normalizeReasoningLevel(aiInstallation?.config.defaultReasoning),
         ok: c.req.query("ok") ?? null,
         error: c.req.query("error") ?? null,
       }),

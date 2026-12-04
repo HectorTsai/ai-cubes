@@ -204,7 +204,7 @@ describe("對下線的市集端點", () => {
   });
 
   test("檔案：真的回一份能解壓的 zip（與貨架上的位元組一致）", async () => {
-    const res = await app.request("/api/marketplace/files/official.slot.agent@1.1.0.zip", {
+    const res = await app.request("/api/marketplace/files/official.slot.agent@1.2.0.zip", {
       headers: auth(token),
     });
     expect(res.status).toBe(200);
@@ -213,7 +213,7 @@ describe("對下線的市集端點", () => {
     expect(bytes[0]).toBe(0x50);
     expect(bytes[1]).toBe(0x4b);
     const onShelf = new Uint8Array(
-      readFileSync(join(shelfDir(deps), "official.slot.agent@1.1.0.zip")),
+      readFileSync(join(shelfDir(deps), "official.slot.agent@1.2.0.zip")),
     );
     expect(bytes.byteLength).toBe(onShelf.byteLength);
   });

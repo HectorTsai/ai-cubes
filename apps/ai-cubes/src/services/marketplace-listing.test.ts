@@ -103,17 +103,18 @@ function fakeUpline(available: MarketplaceCubeEntry[], failDetail = false) {
 
 describe("清單 → 卡片", () => {
   test("已經是最新的一筆：一個 detail 都不發，名稱與類型用本機貨架的", async () => {
-    const { loaded, asked } = fakeUpline([entry("official.slot.agent", "1.1.0")]);
+    // 貨架上 agent 插槽定義的版本（`cubes/resources/official/slot.agent.json`）。
+    const { loaded, asked } = fakeUpline([entry("official.slot.agent", "1.2.0")]);
     const listing = await enrichMarketplaceListing(deps, loaded, [
-      { id: "official.slot.agent", version: "1.1.0" },
+      { id: "official.slot.agent", version: "1.2.0" },
     ]);
     expect(asked).toEqual([]);
     expect(listing.failedDetails).toBe(0);
     expect(listing.rows[0]?.state).toBe("same");
-    expect(listing.rows[0]?.localVersion).toBe("1.1.0");
+    expect(listing.rows[0]?.localVersion).toBe("1.2.0");
     // 名稱來自貨架（不是上線亂編的），版本用市集那一版。
     expect(listing.rows[0]?.entry.name).not.toBe("official.slot.agent 的新名字");
-    expect(listing.rows[0]?.entry.version).toBe("1.1.0");
+    expect(listing.rows[0]?.entry.version).toBe("1.2.0");
   });
 
   test("有新版：問那一筆的明細，狀態是 update（舊版號留著給畫面比較）", async () => {
@@ -123,7 +124,7 @@ describe("清單 → 卡片", () => {
     ]);
     expect(asked).toEqual(["official.slot.agent"]);
     expect(listing.rows[0]?.state).toBe("update");
-    expect(listing.rows[0]?.localVersion).toBe("1.1.0");
+    expect(listing.rows[0]?.localVersion).toBe("1.2.0");
     expect(listing.rows[0]?.entry.name).toBe("official.slot.agent 的新名字");
   });
 

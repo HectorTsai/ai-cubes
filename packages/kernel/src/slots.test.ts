@@ -295,6 +295,9 @@ describe("附屬頁面（extraLinks）", () => {
       { href: "/admin/audit", label: "稽核紀錄" },
     ]);
     expect(stored?.definition.extraLinks ?? []).toHaveLength(1);
+    // `place` 一併升級：那時候記的是身體部位（`rack`＝下方那一排），現在是群組
+    // （`dev`＝開發插槽）。不轉換的話這一列會在綁定頁上整塊消失。
+    expect(stored?.definition.place).toBe("dev");
     await store.close();
   });
 

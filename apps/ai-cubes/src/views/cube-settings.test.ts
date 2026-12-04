@@ -196,3 +196,21 @@ describe("不是 writeOnly 的欄位不受影響", () => {
     expect(controlTag(markup, "host")).toContain("required");
   });
 });
+
+describe("x-options-source 用在「數字」欄位（v1.84 的維度）", () => {
+  // 平台那一層只把 `x-options-source` 當「這格有候選值」，不看型別；畫面也一樣走
+  // 動態選項那條路（文字框 ＋ 抓取鈕 ＋ 抓回來才出現的選單）。這裡釘住「可以」，
+  // 免得哪天有人把判斷寫成「只有字串欄位才有抓取鈕」。
+  test("未鎖定的 integer 欄位照樣畫出抓取鈕，而且帶的是自己的來源", () => {
+    const markup = html({
+      doc: doc(field({ key: "dimensions", label: "維度", kind: "integer", optionsFrom: "dimension" })),
+      values: { dimensions: 1024 },
+    });
+
+    expect(markup).toContain("抓取選項");
+    expect(markup).toContain("optionPicker(");
+    expect(markup).toContain("dimension");
+    // 值仍在表單裡（不是送不出去的 disabled 欄位），存檔才不會被當成清空。
+    expect(controlTag(markup, "dimensions")).toContain('value="1024"');
+  });
+});

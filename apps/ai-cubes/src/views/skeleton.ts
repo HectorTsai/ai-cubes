@@ -23,7 +23,7 @@ import type { SlotStatus } from "../services/bootstrap";
 import type { DefinitionUpdateState } from "../services/marketplace";
 import { slotIconName } from "../services/marketplace-icons";
 import { esc, flashBlock, layout, pageHeader } from "./layout";
-import { robotSVG } from "./robot";
+import { robotSVG, slotDialogs } from "./robot";
 
 /** 骨架頁要的一個插槽：定義本身，不帶任何綁定狀態。 */
 export interface SkeletonSlot {
@@ -120,7 +120,7 @@ export function adminSkeletonPage(input: {
       `目前插槽定義：核心 ${counts.core} 個、擴充（選配）${counts.optional} 個。`,
       "整台機器人是藍色的：骨架檢視沒有「就緒／待設定／異常」這些狀態色，藍色只代表「這是骨架」。",
       "點機器人的部位或下方的晶片＝把那個插槽的定義更新到市集上的最新版本；定義已經是最新時會跳一個「已經是最新」的視窗，不是壞掉。",
-      "擴充插槽的晶片可以刪除；最右邊的加號晶片通往市集，用來安裝新的插槽。",
+      "開發插槽的晶片可以刪除；最右邊的加號晶片通往市集，用來安裝新的插槽。",
       "新定義會讓現有 Cube 的契約不合時，會先問要不要強制更新，不會默默換掉。",
       "跟「機器人」頁籤（/overview）的差別：那邊看綁定狀態與能不能用，這邊只看定義與版本。",
     ],
@@ -134,7 +134,7 @@ export function adminSkeletonPage(input: {
     content: `
       ${pageHeader(
         "總覽 · 骨架",
-        "骨架是插槽定義本身的檢視：哪些插槽存在、定義是哪一版。點部位或下方的晶片＝把那個插槽的定義更新到市集上的最新版本；擴充插槽可以在晶片上刪除，最後一顆加號晶片通往市集安裝新插槽。",
+        "骨架是插槽定義本身的檢視：哪些插槽存在、定義是哪一版。點頭或身體開那一組的插槽清單、點一列＝把那個插槽的定義更新到市集上的最新版本；開發插槽可以在晶片上刪除，最後一顆加號晶片通往市集安裝新插槽。",
       )}
       ${bindingViewTabs("skeleton")}
       ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined })}
@@ -143,9 +143,10 @@ export function adminSkeletonPage(input: {
       ${updateForm()}
       <div class="mb-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs">
         <span class="badge badge-info">骨架檢視</span>
-        <span class="text-base-content/60">核心插槽 ${esc(String(counts.core))} 個 · 擴充插槽 ${esc(String(counts.optional))} 個</span>
+        <span class="text-base-content/60">核心插槽 ${esc(String(counts.core))} 個 · 選配插槽 ${esc(String(counts.optional))} 個</span>
       </div>
       <div class="mx-auto w-full max-w-2xl">${robotSVG(slots.map(toStatus), robotOptions(slots))}</div>
+      ${slotDialogs(slots.map(toStatus), robotOptions(slots))}
       <div class="mt-3">${skeletonRack(slots)}</div>
       <p class="mb-6 mt-3 text-center text-[11px] text-base-content/50">
         整台是藍色的：骨架檢視沒有「就緒／待設定／異常」，顏色不代表狀態。
@@ -345,9 +346,9 @@ function forceCard(prompt: SkeletonForcePrompt): string {
  * 整排最後一顆是加號（去市集安裝新插槽）。
  */
 function skeletonRack(slots: SkeletonSlot[]): string {
-  const rack = slots.filter((slot) => slot.place === "rack");
+  const rack = slots.filter((slot) => slot.place === "dev");
   const label = `<div class="mb-2.5 flex items-center justify-center gap-2">
-    <span class="text-[10px] font-semibold tracking-[0.18em] text-base-content/45">擴充插槽</span>
+    <span class="text-[10px] font-semibold tracking-[0.18em] text-base-content/45">開發插槽</span>
     <span class="rounded-sm border border-base-300 bg-base-200 px-1.5 py-px font-mono text-[10px] leading-tight text-base-content/60">${esc(String(rack.length))}</span>
   </div>`;
   return `${label}<div class="flex flex-wrap items-start justify-center gap-3">${rack

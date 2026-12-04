@@ -1,7 +1,7 @@
 /**
  * 總覽頁（`/overview`）：**這顆機器人現在長什麼樣、還缺什麼**。
  *
- * 它取代了兩個舊頁面（`docs/規格草案-工作區資料庫.md` §6）：
+ * 它取代了兩個舊頁面：
  *
  * - `/overview`（平台統計：使用者／工作區／最近 run／健康度／錯誤碼）
  * - `/bindings`（綁定狀態，依角色分流成「平台綁定」與「我的綁定」）
@@ -118,52 +118,20 @@ function slotTableHtml(statuses: SlotStatus[], scope: "platform" | "workspace"):
   </div>`;
 }
 
-/** 資料庫狀態：平台看的是「系統工作區的工作區庫 ＋ 固定路徑的系統庫」。 */
-function databaseCard(input: {
-  slots: SlotStatus[];
+/**
+ * 系統庫那一行：`data/system.db`，平台自己的 21 張表都在那裡、路徑固定不可改綁
+ * （規劃書 §3）。**只有這一行，沒有卡片、也沒有按鈕** —— `db` 插槽（App 的資料庫）
+ * 的綁定入口在下面的插槽列表與擴充排，同樣的事不做第二次。
+ */
+function systemDbLine(input: {
   scope: "platform" | "workspace";
   systemDbPath?: string;
 }): string {
-  const db = input.slots.find((slot) => slot.slot === "db");
-  const bound = Boolean(db?.bound);
-  const target = bound
-    ? `${esc(db?.cubeName ?? "資料庫")} <span class="font-mono text-xs text-base-content/60">v${esc(db?.version ?? "?")}</span>`
-    : "未綁定";
-  const tone = db?.error ? "border-error" : bound ? "border-base-300" : "border-warning";
-  const systemLine =
-    input.scope === "platform" && input.systemDbPath
-      ? `<div class="mt-2 flex flex-wrap items-baseline gap-2 text-sm">
-          <span class="text-base-content/50">系統庫</span>
-          <span class="font-mono text-xs">${esc(input.systemDbPath)}</span>
-          ${badge("固定路徑，不可改綁", "neutral")}
-        </div>`
-      : "";
-  // 平台範圍進 `/bindings/db` 那一頁改綁；工作區範圍沒有那一頁（開發者不換別人的庫），
-  // 連結是同一頁的 db 卡片錨點。
-  const href = input.scope === "platform" ? "/bindings/db?tab=bind" : "#slot-db";
-  const action = bound
-    ? `<a class="btn btn-outline btn-xs" href="${href}">改綁／換庫</a>`
-    : `<a class="btn btn-primary btn-xs" href="${href}">去綁定資料庫</a>`;
-  return `<div class="card mt-5 border ${tone} bg-base-100">
-    <div class="card-body gap-1 py-4">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-baseline gap-2 text-sm">
-          <h2 class="font-semibold">資料庫</h2>
-          <span class="text-base-content/50">工作區庫（db 插槽）</span>
-          ${db?.error ? badge("異常", "error") : bound ? badge("已綁定", "success") : badge("未綁定", "warning")}
-          <span>${target}</span>
-        </div>
-        ${action}
-      </div>
-      <p class="text-xs text-base-content/60">
-        ${
-          bound
-            ? "這顆機器人的會員、綁定、Cube 安裝、Skill、Assistant、金鑰、run 與用量都在這個庫裡。"
-            : "這個工作區的資料還沒有地方存：先綁一個資料庫（可自備 MariaDB／SQLite），平台才能建立資料表。"
-        }
-      </p>
-      ${systemLine}
-    </div>
+  if (input.scope !== "platform" || !input.systemDbPath) return "";
+  return `<div class="mt-3 flex flex-wrap items-baseline gap-2 text-xs text-base-content/60">
+    <span class="text-base-content/50">系統庫</span>
+    <span class="font-mono">${esc(input.systemDbPath)}</span>
+    ${badge("固定路徑，不可改綁", "neutral")}
   </div>`;
 }
 
@@ -195,8 +163,8 @@ export function overviewPage(input: OverviewInput): string {
     ? "平台預設（系統工作區）"
     : "";
   const summary = isPlatform
-    ? "這顆機器人現在長什麼樣、還缺什麼：資料庫、插槽的狀態、近 7 天的執行，以及每一個插槽的設定入口。"
-    : "這個工作區現在長什麼樣、還缺什麼：資料庫、插槽的狀態（專屬／繼承／未綁）、近 7 天的執行，以及每個插槽的設定表單。";
+    ? "這顆機器人現在長什麼樣、還缺什麼：插槽的狀態、近 7 天的執行，以及每一個插槽的設定入口。"
+    : "這個工作區現在長什麼樣、還缺什麼：插槽的狀態（專屬／繼承／未綁）、近 7 天的執行，以及每個插槽的設定表單。";
 
   // 5 張卡（系統管理員）與 4 張卡（開發者）各自寫死 class：UnoCSS 掃原始碼，
   // `lg:grid-cols-${n}` 這種動態字串產不出樣式。
@@ -215,8 +183,8 @@ export function overviewPage(input: OverviewInput): string {
   const facts = [
     `這一頁是「總覽」（/overview），範圍是${scopeLabel}；標題是「總覽」，副標講的是這一顆機器人現在長什麼樣、還缺什麼。`,
     `上緣四張數字卡：${isPlatform ? "已發佈 Cube" : "已安裝 Cube"} ${stats.cubes}、啟用的 Skill ${stats.skills}、Assistant ${stats.assistants}、近 7 天執行 ${stats.runs7d}${typeof stats.downlines === "number" ? `；平台目前有 ${stats.downlines} 台有效下線` : ""}。`,
-    `資料庫：平台自己的庫固定在 ${input.systemDbPath ?? "data/system.db"}（21 張表，不可改綁、AI 看不到）。` +
-      (db ? `db 插槽是**擁有者 App** 的資料庫（選配）：${db.bound ? `已綁定 ${db.cubeName ?? "（名稱讀不到）"} v${db.version ?? "?"}` : "還沒綁定"}${db.error ? `，而且現在有異常：${db.error}` : ""}。` : "db 插槽定義還沒安裝（不影響平台）。"),
+    `平台自己的資料庫：${input.systemDbPath ?? "data/system.db"}（21 張表、平台自己建，路徑固定不可改綁，AI 看不到）。` +
+      (db ? `db 插槽是選配的「App 資料庫」，給擁有者 App 用、平台不讀它：${db.bound ? `已綁 ${db.cubeName ?? "（名稱讀不到）"} v${db.version ?? "?"}` : "還沒綁，也就是 App 沒有庫可用（不影響平台）"}${db.error ? `；現在有異常：${db.error}` : ""}。` : "db 插槽定義還沒安裝（不影響平台）。"),
     `核心插槽已綁定 ${boundCount} / ${core.length}${missing.length ? `，還缺：${missing.join("、")}` : "，全部就緒"}。`,
     ...listFacts(
       "每個插槽的狀態",
@@ -253,7 +221,7 @@ export function overviewPage(input: OverviewInput): string {
       ${pageHeader("總覽", summary)}
       ${flashBlock({ ok: input.ok ?? undefined, error: input.error ?? undefined })}
       ${cardGrid}
-      ${databaseCard({ slots, scope, systemDbPath: input.systemDbPath })}
+      ${systemDbLine({ scope, systemDbPath: input.systemDbPath })}
       <div class="mt-6">${input.body}</div>
       ${slotTableHtml(slots, scope)}
       <div class="mt-6">

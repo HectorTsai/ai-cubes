@@ -395,7 +395,7 @@ async function providedSlots(deps: Deps): Promise<string[]> {
           ? { signingKey: { alg: jwtKey.alg, kid: jwtKey.kid, pem: jwtKey.public_pem } }
           : {}),
         // 這台能提供哪幾顆核心插槽給下線（`ai`／`agent`／`systemone`）。
-        // 下線靠它把「本機沒綁」的插槽解析成 `source: "upline"`（單節點規格 §3.3）。
+        // 下線靠它把「本機沒綁」的插槽解析成 `source: "upline"`。
         upline: {
           provides,
           // 代執行：只有真的跑得動（ai ＋ agent 都在本機）才廣告 —— 廣告了卻跑不動，

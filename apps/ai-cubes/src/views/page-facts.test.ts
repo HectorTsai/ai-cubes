@@ -299,7 +299,7 @@ describe("頁面資料含清單：總覽", () => {
           slot({
             slot: "audit",
             name: "稽核插槽",
-            place: "rack",
+            place: "platform",
             core: false,
             bound: false,
             installationId: null,

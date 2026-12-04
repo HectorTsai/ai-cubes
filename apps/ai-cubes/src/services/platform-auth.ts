@@ -37,7 +37,7 @@ function toUserResult(row: UserRow): AuthUserResult {
  * setup 以 argon2id 寫入）。
  *
  * 以前還有第二條（`auth` 插槽的 cube 分支）；單節點之後 `auth` 回到它該在的位置：
- * 驗「擁有者 App 的終端使用者」，不是驗平台擁有者（單節點規格 §2、§3.3）。
+ * 驗「擁有者 App 的終端使用者」，不是驗平台擁有者。
  */
 export async function platformLogin(
   deps: Deps,

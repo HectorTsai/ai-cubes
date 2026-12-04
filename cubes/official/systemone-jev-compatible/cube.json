@@ -3,7 +3,7 @@
   "id": "official.systemone.jev-compatible",
   "name": "Jev 相容決策模型",
   "nameEn": "jev-compatible-systemone-cube",
-  "version": "1.2.0",
+  "version": "1.8.0",
   "type": "systemone-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
@@ -27,7 +27,7 @@
   },
   "owner": "Ai-Cubes",
   "license": "internal",
-  "description": "決策模型：輸入一段狀態、回機率判斷（是非／選項／評分），不生成文字。相容 Jev 規格與其相容實作。",
+  "description": "決策模型：輸入一段狀態、回機率判斷（是非／選項／評分／框選），不生成文字。相容 Jev 規格與其相容實作（官方雲端、FastFlowLM、ollama）。",
   "defaultConfig": {
     "baseUrl": "https://api.jev.ai/v1",
     "model": "jev-1"

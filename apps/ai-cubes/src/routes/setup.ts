@@ -37,7 +37,7 @@ const DEFAULT_UPLINE_URL = "https://www.aicubes.net";
 const OFFICIAL_UPLINE_CUBE = "official.upline.http";
 
 /**
- * setup 精靈：**0 → 1 → 2 → 3 → 4**（`docs/規格草案-系統資料庫.md` §6）。
+ * setup 精靈：**0 → 1 → 2 → 3 → 4**。
  *
  * 只種不綁：六顆核心一律留給擁有者自己在 `/overview` 綁。唯一例外是 `upline`
  * —— 第 3 步的「申請」本身就是那個動作（§6.3）。

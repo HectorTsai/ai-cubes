@@ -2,7 +2,7 @@
   "schemaVersion": "1.0",
   "kind": "slot",
   "id": "official.slot.db",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "payload": {
     "key": "db",
     "name": "資料庫插槽",
@@ -10,7 +10,7 @@
     "hint": "擁有者 App 的資料庫（選配）。平台自己不讀它——單節點之後平台資料在系統資料庫，這顆是給你自己的 App 用的。",
     "cubeType": "db-cube",
     "core": false,
-    "place": "rack",
+    "place": "dev",
     "capabilities": [
       {
         "capability": "db.provider",

@@ -50,12 +50,12 @@ describe("我的貨架", () => {
   test("種入官方基本貨：四類都在、每個都是 zip、再跑一次不會重複", () => {
     const first = seedShelf(deps, { assetsRoot: PROJECT_ROOT });
     expect(first.failed).toEqual([]);
-    // 32 件＝每顆官方 Cube ＋ 每個插槽／Skill／Assistant 資源（含新增的
-    // embedding／systemone 兩顆 Cube 與兩個插槽定義）。
-    expect(first.added).toBe(32);
+    // 34 件＝16 顆官方 Cube ＋ 14 個插槽定義 ＋ 2 個 Skill ＋ 2 個 Assistant
+    // （含新增的 coder-openai-compatible 程式碼 Cube 與 coder 插槽）。
+    expect(first.added).toBe(34);
 
     const entries = readShelfIndex(deps);
-    expect(entries).toHaveLength(32);
+    expect(entries).toHaveLength(34);
     expect(new Set(entries.map((entry) => entry.kind))).toEqual(
       new Set(["cube", "slot", "skill", "assistant"]),
     );
@@ -82,8 +82,8 @@ describe("我的貨架", () => {
 
     const second = seedShelf(deps, { assetsRoot: PROJECT_ROOT });
     expect(second.added).toBe(0);
-    expect(second.skipped).toBe(32);
-    expect(readShelfIndex(deps)).toHaveLength(32);
+    expect(second.skipped).toBe(34);
+    expect(readShelfIndex(deps)).toHaveLength(34);
   });
 
   test("含授權的商品照樣上架（買來自己用），但不出貨", () => {

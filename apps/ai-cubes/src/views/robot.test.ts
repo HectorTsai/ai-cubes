@@ -16,7 +16,7 @@ import type { SlotStatus } from "../services/bootstrap";
 import { slotHref } from "../services/slots";
 import type { ConfigField, ConfigSchemaDoc } from "@aicubes/cube-loader";
 import { adminMarketplacePage, adminOverviewPage, adminSlotPage } from "./admin";
-import { eyeState, extensionRack, robotSVG, type RobotState } from "./robot";
+import { eyeState, extensionRack, robotSVG, slotDialogs, type RobotState } from "./robot";
 import { visibleHtml } from "./test-helpers";
 
 const USER: SessionUser = {
@@ -37,7 +37,7 @@ function status(
     nameEn: patch.nameEn ?? `${slot}-slot`,
     hint: "",
     cubeType: `${slot}-cube`,
-    place: patch.place ?? "rack",
+    place: patch.place ?? "dev",
     core: true,
     bound: true,
     installationId: "inst-test",
@@ -52,36 +52,41 @@ function status(
 }
 
 /**
- * 十三個官方插槽的狀態（六個核心在身上、七個選配在擴充排）。
+ * 十四個官方插槽的狀態，分組與 `cubes/resources/official/slot.*.json` 一致：
  *
- * 順序與 `place`／`core` 都跟 `cubes/resources/official/slot.*.json` 一致：
- * 身上六個部位＝六顆核心（`ai` 頭／`agent` 身體／`embedding` 左手／
- * `systemone` 右手／`policy` 左腳／`schedule` 右腳）；其餘七個在擴充排。
+ * - `head`：`agent`（調度）與 `ai`（推理），兩顆都是核心，都只給 agent 用。
+ * - `platform`：`policy`／`schedule`／`embedding`／`systemone` 四顆核心，加上選配的
+ *   `audit`／`upline`／`downstream`／`marketplace`。
+ * - `dev`：`auth`／`db`／`store`（＋`coder`），機器人下方那一排。
  */
 const ALL_SLOTS: SlotStatus[] = [
+  status("agent", { name: "代理插槽", place: "head" }),
   status("ai", { name: "人工智慧插槽", place: "head" }),
-  status("agent", { name: "代理插槽", place: "body" }),
-  status("embedding", { name: "嵌入插槽", place: "handLeft" }),
-  status("systemone", { name: "決策模型插槽", place: "handRight" }),
-  status("policy", { name: "政策插槽", place: "footLeft" }),
-  status("schedule", { name: "排程插槽", place: "footRight" }),
-  { ...status("db", { name: "資料庫插槽" }), core: false },
-  { ...status("store", { name: "儲存插槽" }), core: false },
-  { ...status("auth", { name: "驗證插槽" }), core: false },
-  { ...status("marketplace", { name: "市集插槽" }), core: false },
-  { ...status("upline", { name: "上線插槽" }), core: false },
-  { ...status("downstream", { name: "下線插槽" }), core: false },
+  status("policy", { name: "政策插槽", place: "platform" }),
+  status("schedule", { name: "排程插槽", place: "platform" }),
+  status("embedding", { name: "嵌入插槽", place: "platform" }),
+  status("systemone", { name: "決策模型插槽", place: "platform" }),
+  { ...status("marketplace", { name: "市集插槽", place: "platform" }), core: false },
+  { ...status("upline", { name: "上線插槽", place: "platform" }), core: false },
+  { ...status("downstream", { name: "下線插槽", place: "platform" }), core: false },
   {
-    ...status("audit", { name: "稽核插槽" }),
+    ...status("audit", { name: "稽核插槽", place: "platform" }),
     core: false,
     extraLinks: [{ href: "/admin/audit", label: "稽核紀錄" }],
   },
+  { ...status("db", { name: "資料庫插槽", place: "dev" }), core: false },
+  { ...status("store", { name: "儲存插槽", place: "dev" }), core: false },
+  { ...status("auth", { name: "驗證插槽", place: "dev" }), core: false },
 ];
 
-/** 核心插槽的 key（身上的位置），不含 rack。 */
-const BASE_SLOTS = ALL_SLOTS.filter((slot) => slot.place !== "rack").map((slot) => slot.slot);
+/** 核心插槽的 key（眼睛與就緒判定看的就是這六顆，不是 `place`）。 */
+const BASE_SLOTS = ALL_SLOTS.filter((slot) => slot.core).map((slot) => slot.slot);
 
-const BODY_ONLY = ALL_SLOTS.filter((slot) => slot.place !== "rack");
+/** 只有核心插槽 —— 「全部就緒」的那些測試用它。 */
+const BODY_ONLY = ALL_SLOTS.filter((slot) => slot.core);
+
+/** 開發插槽（機器人下方那一排）。 */
+const DEV_SLOTS = ALL_SLOTS.filter((slot) => slot.place === "dev");
 
 /** 插槽定義（給 `adminSlotPage` 用）：由狀態替身推導。 */
 function slotDefinition(key: string): SlotDefinition {
@@ -141,168 +146,167 @@ describe("eyeState", () => {
 });
 
 describe("機器人 SVG", () => {
-  test("眼睛只吃身上的核心插槽（選配插槽不進來）", () => {
+  test("眼睛只吃核心插槽（開發插槽不進來）", () => {
     expect(robotSVG(BODY_ONLY)).toContain('data-eye="ok"');
+    // 開發插槽沒綁 → 眼睛還是綠的：它們不是平台執行的一部分。
+    const slots = ALL_SLOTS.map((slot) =>
+      slot.place === "dev" ? { ...slot, bound: false, installationId: null, configured: null } : slot,
+    );
+    expect(robotSVG(slots)).toContain('data-eye="ok"');
   });
 
-  test("擴充插槽異常不會讓眼睛變色，也不會被畫到身上", () => {
-    const slots = [
+  test("開發插槽異常不會讓眼睛變色，也不會被畫到身上", () => {
+    const svg = robotSVG([
       ...BODY_ONLY,
-      status("schedule-test", { error: "排程服務連不上" }),
-    ];
-    const svg = robotSVG(slots);
+      status("coder", { name: "程式碼插槽", error: "端點連不上", core: false }),
+    ]);
     expect(svg).toContain('data-eye="ok"');
-    expect(svg).not.toContain('data-slot="schedule-test"');
+    // 開發插槽只在下方那一排（`extensionRack()`），不在 SVG 裡。
+    expect(svg).not.toContain("程式碼插槽");
+    expect(svg).not.toContain('data-slot="coder"');
   });
 
-  test("左右手是真的插槽：沒綁就是灰的，而且算在眼睛裡", () => {
-    // 六個核心插槽全部未綁 → 眼睛灰；兩隻手也是插槽，跟著灰。
-    const svg = robotSVG(
-      BODY_ONLY.map((slot) => ({
-        ...slot,
-        bound: false,
-        installationId: null,
-        configured: null,
-      })),
+  test("頭的顏色取 agent 與 agent ai 兩顆裡最差的那個", () => {
+    const slots = ALL_SLOTS.map((slot) =>
+      slot.slot === "ai" ? { ...slot, bound: false, installationId: null, configured: null } : slot,
     );
-    expect(svg).toContain('data-eye="unset"');
-    expect(svg).toContain('<g class="part part-handLeft" data-slot="embedding" data-state="unset">');
-    expect(svg).toContain(
-      '<g class="part part-handRight" data-slot="systemone" data-state="unset">',
+    const svg = robotSVG(slots);
+    // 一顆就緒、一顆沒綁 → 橘（眼睛只看核心，聚合規則見 `eyeState()`）。
+    expect(svg).toContain('<g class="part part-head" data-zone="head" data-state="warn">');
+  });
+
+  test("身體只看核心插槽：選配的稽核沒綁是正常狀態，不讓身體變色", () => {
+    const slots = ALL_SLOTS.map((slot) =>
+      slot.slot === "audit" ? { ...slot, bound: false, installationId: null, configured: null } : slot,
     );
-    // 手不是 Skill／Assistant 的捷徑：沒有 data-link，也不會連到 /skills。
-    expect(svg).not.toContain("data-link=");
-    expect(svg).not.toContain('href="/skills"');
-    expect(svg).not.toContain('href="/assistants"');
+    expect(robotSVG(slots)).toContain('data-zone="platform" data-state="ok"');
+  });
+
+  test("手腳是純裝飾：不帶狀態、不包連結", () => {
+    const svg = robotSVG(ALL_SLOTS);
+    expect(svg).toContain('<g class="part part-handLeft" aria-hidden="true">');
+    expect(svg).toContain('<g class="part part-footRight" aria-hidden="true">');
+    expect(svg).not.toContain("part-bagLeft");
+    // 沒有 data-state 的肢體就是中性色（`--c-neutral`），不會被讀成「未綁定」。
+    expect(svg).not.toContain('<g class="part part-handLeft" data-state');
+  });
+
+  test("兩個入口都是開清單的按鈕，不是直接連到某一顆插槽", () => {
+    const svg = robotSVG(ALL_SLOTS);
+    expect(svg).toContain('data-robot-dialog="head"');
+    expect(svg).toContain('data-robot-dialog="platform"');
+    expect(svg).toContain('href="#robot-slots-head"');
+    expect(svg).toContain('href="#robot-slots-platform"');
+    // 一顆插槽一頁的連結改由清單裡的那些列負責（`slotDialogs()`）。
+    expect(svg).not.toContain('href="/bindings/');
   });
 });
 
-describe("擴充排", () => {
-  test("沒有擴充插槽時顯示占位說明", () => {
-    expect(extensionRack(BODY_ONLY)).toContain("擴充插槽");
+describe("插槽清單對話框", () => {
+  test("頭的清單就是 agent 與 agent ai 兩列，連到各自的綁定頁", () => {
+    const html = slotDialogs(ALL_SLOTS);
+    const head = html.slice(html.indexOf('id="robot-slots-head"'), html.indexOf('id="robot-slots-platform"'));
+    expect(head).toContain('href="/bindings/agent"');
+    expect(head).toContain('href="/bindings/ai"');
+    expect(head).not.toContain('href="/bindings/embedding"');
+    // 只有兩顆核心，不必分段（「核心插槽」那行小標是給混了選配的組用的）。
+    expect(head).not.toContain("選配插槽");
   });
 
-  test("有擴充插槽時渲染 chip 與狀態，且異常只在 chip 上", () => {
-    const html = extensionRack([status("schedule-test", { error: "排程服務連不上" })]);
-    expect(html).toContain('href="/bindings/schedule-test"');
-    expect(html).toContain("排程服務連不上");
+  test("平台清單分核心／選配兩段：選配沒綁是正常狀態，不該跟必綁的混在一起", () => {
+    const html = slotDialogs(ALL_SLOTS);
+    const platform = html.slice(html.indexOf('id="robot-slots-platform"'));
+    expect(platform).toContain("核心插槽");
+    expect(platform).toContain("選配插槽");
+    // 四顆核心在核心那段、稽核在選配那段（順序：核心在前）。
+    expect(platform.indexOf("政策插槽")).toBeLessThan(platform.indexOf("稽核插槽"));
+    expect(platform).toContain("核心 4/4 就緒，選配 4 顆");
+  });
+
+  test("開發插槽不出現在對話框裡（它們直接列在機器人下方）", () => {
+    const html = slotDialogs(ALL_SLOTS);
+    expect(html).not.toContain('href="/bindings/db"');
+    expect(html).not.toContain('href="/bindings/auth"');
+  });
+
+  test("附屬頁面（稽核紀錄）在列上，而且是獨立的連結", () => {
+    const html = slotDialogs(ALL_SLOTS);
+    expect(html).toContain('href="/admin/audit"');
+    // `<a>` 不能包 `<a>`：那條連結擺在主要連結**外面**。
+    const row = html.slice(html.indexOf('data-slot="audit"'));
+    const mainEnd = row.indexOf("</a>");
+    expect(row.indexOf("/admin/audit")).toBeGreaterThan(mainEnd);
+  });
+
+  test("兩個對話框都是原生 <dialog>，而且有關閉鈕與開窗程式", () => {
+    const html = slotDialogs(ALL_SLOTS);
+    expect(html).toContain('<dialog id="robot-slots-head" class="ui-dialog ui-dialog-wide"');
+    expect(html).toContain('<dialog id="robot-slots-platform" class="ui-dialog ui-dialog-wide"');
+    expect(html).toContain("data-robot-dialog-close");
+    expect(html).toContain("showModal()");
+  });
+
+  test("還沒安裝定義的空組不會畫出一個空清單", () => {
+    const html = slotDialogs([status("db", { place: "dev" })]);
+    expect(html).toContain("還沒有安裝這一組的插槽定義");
+  });
+});
+
+describe("開發插槽（機器人下方那一排）", () => {
+  test("沒有開發插槽時顯示占位說明", () => {
+    expect(extensionRack(BODY_ONLY)).toContain("開發插槽");
+  });
+
+  test("有開發插槽時渲染 chip 與狀態，且異常只在 chip 上", () => {
+    const html = extensionRack([status("coder", { name: "程式碼插槽", error: "端點連不上" })]);
+    expect(html).toContain('href="/bindings/coder"');
+    expect(html).toContain("端點連不上");
     expect(html).toContain('data-state="error"');
   });
 
-  test("audit chip 多一個「稽核紀錄」連結（那一頁不在選單裡）", () => {
+  test("平台插槽不在這一排（它們在身體那個對話框裡）", () => {
     const html = extensionRack(ALL_SLOTS);
-    expect(html).toContain('href="/admin/audit"');
-    expect(html).toContain("稽核紀錄");
-    // 只是多一條連結，插槽本身的綁定頁還是在。
-    expect(html).toContain('href="/bindings/audit"');
-    // 只有 audit 有附屬頁面，marketplace 不會跟著多一條。
-    expect(html.match(/class="rack-chip-link"/g)).toHaveLength(1);
-    // 連結在 chip **裡面**（狀態下方、版本頁腳上方），不是掛在晶片外面：
-    // 插槽帶好幾條連結時，掛外面會把整排往下拉長。
-    const audit = ALL_SLOTS.find((slot) => slot.slot === "audit")!;
-    const one = extensionRack([audit]);
-    const main = one.indexOf('class="rack-chip-main"');
-    const link = one.indexOf('class="rack-chip-link"');
-    const version = one.indexOf('class="rack-chip-version"');
-    expect(main).toBeGreaterThan(-1);
-    expect(link).toBeGreaterThan(main);
-    expect(version).toBeGreaterThan(link);
-    expect(one).not.toContain('<a class="rack-chip"');
-  });
-
-  test("一個插槽可以帶多條附屬連結：照定義順序一條一行往下疊", () => {
-    const multi: SlotStatus = {
-      ...status("audit", { name: "稽核插槽" }),
-      extraLinks: [
-        { href: "/admin/audit", label: "稽核紀錄" },
-        { href: "/admin/audit/export", label: "匯出稽核" },
-        { href: "/admin/audit/stats", label: "稽核統計" },
-      ],
-    };
-    const html = extensionRack([multi]);
-    expect(html.match(/class="rack-chip-link"/g)).toHaveLength(3);
-    const first = html.indexOf("稽核紀錄");
-    const second = html.indexOf("匯出稽核");
-    const third = html.indexOf("稽核統計");
-    expect(first).toBeGreaterThan(-1);
-    expect(second).toBeGreaterThan(first);
-    expect(third).toBeGreaterThan(second);
-    // 三條都在同一張 chip 裡、版本頁腳之前：chip 往下長高，頁腳永遠貼底。
-    expect(html.match(/class="rack-chip"/g)).toHaveLength(1);
-    expect(html.indexOf('class="rack-chip-version"')).toBeGreaterThan(third);
-    // 標籤太長會被省略號截掉，所以每一條都帶 title。
-    expect(html).toContain('title="稽核紀錄"');
-  });
-
-  test("沒有附屬連結時不畫容器，也不留一條空的虛線", () => {
-    const html = extensionRack([status("marketplace")]);
-    expect(html).not.toContain("rack-chip-links");
+    expect(html).not.toContain('href="/bindings/audit"');
+    expect(html).not.toContain('href="/bindings/schedule"');
+    expect(html).toContain('href="/bindings/db"');
   });
 
   test("已綁定的晶片寫出綁定哪顆 Cube，不是只寫「已就緒」", () => {
-    // 「已就緒」單獨看會像「還沒綁定」，擴充插槽尤其容易誤會。
-    const bound = extensionRack([status("audit", { name: "稽核插槽", cubeName: "JSONL 稽核日誌" })]);
+    // 「已就緒」單獨看會像「還沒綁定」，開發插槽尤其容易誤會。
+    const bound = extensionRack([status("db", { name: "資料庫插槽", cubeName: "SQLite 資料庫" })]);
     expect(bound).toContain("已就緒");
     expect(bound).toContain('class="rack-chip-bound"');
-    expect(bound).toContain("綁定 JSONL 稽核日誌");
-    expect(bound).toContain("稽核插槽（audit-slot）：已就緒，綁定 JSONL 稽核日誌");
+    expect(bound).toContain("綁定 SQLite 資料庫");
 
     // 未綁定時不畫那一行，卡片就是灰色的「未綁定」。
     const unbound = extensionRack([
-      status("audit", { name: "稽核插槽", bound: false, installationId: null, cubeName: null, version: null }),
+      status("db", { name: "資料庫插槽", bound: false, installationId: null, cubeName: null, version: null }),
     ]);
     expect(unbound).toContain("未綁定");
     expect(unbound).not.toContain("rack-chip-bound");
   });
 
-  test("擴充排有自己的小標與數量", () => {
-    // 擴充排有七個選配插槽（市集、稽核、資料庫、儲存、驗證、上線、下線）→ 寫 7。
-    expect(extensionRack(ALL_SLOTS)).toMatch(/擴充插槽<\/span>\s*<span[^>]*>7<\/span>/);
-    // 數量是算出來的，不是寫死的：三個 rack 插槽就寫 3。
-    const threeRack = [status("audit"), status("sandbox"), status("backup")];
-    expect(extensionRack(threeRack)).toMatch(/擴充插槽<\/span>\s*<span[^>]*>3<\/span>/);
-  });
-
-  test("只有核心插槽佔身上的位子；選配一律退到擴充排", () => {
-    const html = extensionRack(ALL_SLOTS);
-    // 市集是選配（`place: "rack"`），所以它在擴充排、不在身上。
-    expect(html).toContain('href="/bindings/marketplace"');
-    expect(html).not.toContain('href="/bindings/schedule"');
-    const svg = robotSVG(ALL_SLOTS);
-    expect(svg).toContain('class="part part-footRight" data-slot="schedule"');
-    expect(svg).not.toContain("part-bagLeft");
+  test("這一排有自己的小標與數量", () => {
+    expect(extensionRack(ALL_SLOTS)).toMatch(/開發插槽<\/span>\s*<span[^>]*>3<\/span>/);
+    // 數量是算出來的，不是寫死的。
+    const two = [status("db"), status("store")];
+    expect(extensionRack(two)).toMatch(/開發插槽<\/span>\s*<span[^>]*>2<\/span>/);
   });
 
   test("底色就是狀態：data-state 跟著插槽狀態，不再畫狀態圓點", () => {
-    // chip 的框與底都由 `[data-state]` 決定（`services/uno.ts` 的 RACK_CSS），
-    // 所以這裡驗的是「狀態有沒有傳到 chip 上」—— 圓點是上一版的做法，不該再出現。
-    const html = extensionRack([
-      status("audit", { version: "1.1.0" }),
-      status("marketplace", { place: "rack", configured: false },
-      ),
-    ]);
+    const html = extensionRack([status("db", { version: "1.1.0" }), status("store", { configured: false })]);
     expect(html).toContain('data-state="ok"');
     expect(html).toContain('data-state="warn"');
     expect(html).not.toContain("rounded-full");
   });
 
   test("chip 帶插槽圖示（與市集卡片同一份插槽 → 圖示對照表）", () => {
-    const html = extensionRack(ALL_SLOTS);
-    expect(html).toContain('src="/assets/icons/audit.png"');
-  });
-
-  test("身上每個插槽的 tooltip 講的是自己的位置", () => {
-    const svg = robotSVG(ALL_SLOTS);
-    expect(svg).toContain("排程插槽（右腳）");
-    expect(svg).toContain("嵌入插槽（左手）");
-    expect(svg).toContain("決策模型插槽（右手）");
-    // 選配插槽是擴充排的 chip，不是身上的部位，所以沒有部位 tooltip。
-    expect(svg).not.toContain("市集插槽（");
+    expect(extensionRack(DEV_SLOTS)).toContain("assets/icons/");
   });
 
   test("未綁定的 chip 是 unset、而且不寫版本", () => {
     const html = extensionRack([
-      status("audit", { bound: false, installationId: null, configured: null, version: null }),
+      status("db", { bound: false, installationId: null, configured: null, version: null }),
     ]);
     expect(html).toContain('data-state="unset"');
     expect(html).not.toContain(">v1.");
@@ -310,23 +314,20 @@ describe("擴充排", () => {
 
   test("有新版可用：加藍色 ↑ 角標，狀態底色照舊（不再整張轉藍）", () => {
     const html = extensionRack([
-      status("audit-test", {
-        place: "rack",
+      status("db", {
         update: {
-          slot: "audit-test",
-          name: "稽核插槽",
-          cubeId: "official.audit.demo",
+          slot: "db",
+          name: "資料庫插槽",
+          cubeId: "official.db.demo",
           fromVersion: "1.0.0",
           toVersion: "1.1.0",
-          toVersionId: "cv_audit_110",
+          toVersionId: "cv_db_110",
           blockedReason: null,
         },
       }),
     ]);
-    // 藍＝加註：角標在，狀態（ok）也在，兩個一起成立。
     expect(html).toContain("rack-chip-pin");
     expect(html).toContain('data-state="ok"');
-    // 文字也講一次，不靠顏色（滑過或讀螢幕的人都拿得到版本）。
     expect(html).toContain("有新版本 1.1.0");
     expect(html).not.toContain("border-info");
   });
@@ -353,15 +354,17 @@ describe("機器人部位：有新版可更新（藍色光暈）", () => {
     return BODY_ONLY.map((slot) => (slot.slot === "ai" ? { ...slot, version: "1.3.0", update: AI_UPDATE } : slot));
   }
 
-  test("只有有更新的那個部位帶 data-update，狀態色照舊（綠的還是綠）", () => {
+  test("只有有更新的那個入口帶 data-update，狀態色照舊（綠的還是綠）", () => {
     const svg = robotSVG(withUpdate());
     expect(svg.match(/data-update="1"/g)).toHaveLength(1);
-    expect(svg).toContain('data-slot="ai" data-state="ok" data-update="1"');
+    // `ai` 在頭那一組，所以角標掛在頭；身體不受影響。
+    expect(svg).toContain('data-zone="head" data-state="ok" data-update="1"');
+    expect(svg).toContain('data-zone="platform" data-state="ok">');
     // 版本不只在顏色裡：tooltip 也講一次，看不到顏色的人還是知道。
-    expect(svg).toContain("有新版本 1.4.0（目前 1.3.0）");
+    expect(svg).toContain("有 1 顆插槽可更新（人工智慧插槽 1.4.0）");
   });
 
-  test("沒有新版時沒有任何部位標記", () => {
+  test("沒有新版時沒有任何入口標記", () => {
     expect(robotSVG(BODY_ONLY)).not.toContain('data-update="1"');
   });
 
@@ -375,12 +378,13 @@ describe("機器人部位：有新版可更新（藍色光暈）", () => {
 });
 
 describe("平台綁定摘要", () => {
-  test("基本插槽全綠但擴充插槽異常 → 仍顯示全部就緒，異常另計", () => {
-    const slots = [...BODY_ONLY, status("schedule-test", { error: "排程服務連不上" })];
+  test("核心插槽全綠但開發插槽異常 → 仍顯示全部就緒，異常另計", () => {
+    // 開發插槽（core: false）：異常只算在自己那一排，不讓核心插槽變成「沒就緒」。
+    const slots = [...BODY_ONLY, status("schedule-test", { error: "排程服務連不上", core: false })];
     const html = page(slots);
     expect(html).toContain("核心插槽全部就緒");
-    expect(html).toContain("擴充插槽異常 1");
-    // 「異常 1」只應該出現在「擴充插槽異常 1」裡，基本插槽那段不該有異常。
+    expect(html).toContain("開發插槽異常 1");
+    // 「異常 1」只應該出現在「開發插槽異常 1」裡，核心插槽那段不該有異常。
     expect(html).not.toContain(">異常 1<");
   });
 
@@ -410,16 +414,13 @@ describe("插槽連結：一插槽一頁", () => {
     }
   });
 
-  test("機器人身上每個部位都連到自己的插槽頁（左右手也是插槽）", () => {
-    const svg = robotSVG(ALL_SLOTS);
-    for (const slot of BODY_ONLY) {
-      expect(svg).toContain(`href="/bindings/${slot.slot}"`);
+  test("清單裡每一列都連到自己的插槽頁（頭兩顆、身體八顆）", () => {
+    const html = slotDialogs(ALL_SLOTS);
+    for (const slot of ALL_SLOTS.filter((item) => item.place !== "dev")) {
+      expect(html).toContain(`href="/bindings/${slot.slot}"`);
     }
-    // 左右手是真的插槽（embedding／systemone），連到自己的綁定頁。
-    expect(svg).toContain('href="/bindings/embedding"');
-    expect(svg).toContain('href="/bindings/systemone"');
-    expect(svg).not.toContain('href="/skills"');
-    expect(svg).not.toContain('href="/assistants"');
+    expect(html).not.toContain('href="/skills"');
+    expect(html).not.toContain('href="/assistants"');
   });
 
   test("綁定頁只負責看：沒有表單，也沒有舊的錨點", () => {

@@ -160,7 +160,7 @@ const ROBOT_CSS = `
 `;
 
 /**
- * 擴充插槽的直立 chip（`views/robot.ts:extensionRack`）。
+ * 開發插槽的直立 chip（`views/robot.ts` 的 `extensionRack`）。
  *
  * 形狀：上下長、左右短，**右上與左下切斜角**（`clip-path`）。外框是狀態色、
  * 面板是同一狀態色的淡底 —— **底色本身就是狀態**，所以 chip 裡沒有狀態圓點：
@@ -201,7 +201,7 @@ const RACK_CSS = `
 .rack-chip-key{margin-top:1px;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9px;line-height:1.2;letter-spacing:.04em;text-transform:uppercase;color:color-mix(in srgb,var(--c-base-content) 42%,transparent)}
 .rack-chip-state{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:6px;max-width:100%;font-size:11px;line-height:1.3;text-align:center;color:var(--rack-strong)}
 /* 「綁定 JSONL 稽核日誌」：狀態字下方的一行小字。只寫「已就緒」看不出綁了誰，
-   擴充插槽尤其容易被讀成沒綁定；名字太長就省略，滑過去有完整 title。 */
+   開發插槽尤其容易被讀成沒綁定；名字太長就省略，滑過去有完整 title。 */
 .rack-chip-bound{margin-top:2px;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:9px;line-height:1.25;text-align:center;color:color-mix(in srgb,var(--c-base-content) 55%,transparent)}
 .rack-chip-links{display:flex;flex:none;flex-direction:column;gap:1px;margin-top:6px;width:100%;padding-top:4px;border-top:1px solid color-mix(in srgb,var(--rack) 20%,transparent)}
 .rack-chip-link{max-width:100%;overflow:hidden;padding:3px 0;white-space:nowrap;text-overflow:ellipsis;font-size:10px;line-height:1.3;text-align:center;text-decoration-line:underline;text-decoration-style:dotted;text-decoration-thickness:1px;text-underline-offset:2px;color:color-mix(in srgb,var(--c-base-content) 72%,transparent);transition:color .15s ease}
@@ -334,6 +334,17 @@ const DIALOG_CSS = `
 .ui-dialog{position:fixed;inset:0;margin:auto;height:fit-content;max-height:calc(100vh - 2rem);border:0;padding:0;background:transparent;width:min(28rem,calc(100vw - 2rem));color:var(--c-base-content)}
 .ui-dialog::backdrop{background:rgb(15 23 42 / .45)}
 .ui-dialog-card{max-height:80vh;overflow:auto;border-radius:12px;background:var(--c-base-100);padding:22px;box-shadow:0 24px 60px -24px rgb(15 23 42 / .5)}
+/* 插槽的模型測試（決策四步、AI 三步）要放步驟＋結果，比一般「知道了」視窗寬一點。 */
+.ui-dialog-wide{width:min(38rem,calc(100vw - 2rem))}
+/* 測試中的轉圈：CSS 畫，不用圖檔或 GIF（少一個請求，顏色跟著主題走）。
+   prefers-reduced-motion 只是放慢、不轉太快，不是停掉 —— 它同時代表「還在跑」。 */
+@keyframes slot-test-spin{to{transform:rotate(360deg)}}
+.slot-test-spin{display:inline-block;flex-shrink:0;width:1rem;height:1rem;border-radius:9999px;border:2px solid var(--c-base-300);border-top-color:var(--c-primary);animation:slot-test-spin .8s linear infinite}
+.slot-test-spin-sm{width:.75rem;height:.75rem;border-width:2px}
+@media (prefers-reduced-motion:reduce){.slot-test-spin{animation-duration:2.4s}}
+/* 跑完的步驟把結果那一行染成綠／紅：一眼看得出哪一步失敗，不必重讀文字。 */
+.slot-test-step[data-state="ok"] [data-note]{color:var(--c-success-strong)}
+.slot-test-step[data-state="error"] [data-note]{color:var(--c-error-strong)}
 `;
 
 /**
@@ -500,8 +511,15 @@ const config: UserConfig = {
     ["radio", "h-4 w-4 rounded-full border-base-300 accent-blue-600"],
     ["radio-sm", "h-3.5 w-3.5"],
     ["file-input", "block w-full text-xs"],
-    ["file-input-bordered", "rounded-lg border border-base-300 bg-base-100"],
-    ["file-input-sm", "text-xs"],
+    // `file-input-bordered`／`file-input-sm` **展開不出任何 CSS**：`file-` 開頭的名字
+    // 會被 presetWind4 的 `file:` 變體機制接走（`file-input` 自己產出的是
+    // `.file-input::file-selector-button{…}`，樣式只到「選擇檔案」那顆按鈕），
+    // 而 `file-input-bordered` 連 matched 都是 0（實測）。所以它們從一開始就是
+    // 寫了沒效果的字 —— 明確定義成空別名，讓 `EMPTY_SHORTCUT_ALIASES` 自動算到，
+    // 「class 有沒有真的產生規則」那支測試才不會為了這幾個名字一直誤報。
+    // 要真的給檔案欄位加框，得改名字（不要以 `file-` 開頭）或直接寫 utilities。
+    ["file-input-bordered", ""],
+    ["file-input-sm", ""],
     ["progress", "h-2 w-full overflow-hidden rounded-full accent-blue-600"],
     ["progress-primary", "accent-blue-600"],
     ["progress-warning", "accent-amber-500"],
@@ -539,8 +557,24 @@ const config: UserConfig = {
   ],
 };
 
-let generatorPromise: ReturnType<typeof createGenerator> | null = null;
+/**
+ * 展開成空字串的 shortcut：寫在 markup 裡**不會產生任何 CSS**。
+ *
+ * 這幾個（`input-bordered`、`select-bordered`…）是從 DaisyUI 的寫法沿用下來的
+ * 別名 —— 真正的造型在同組的 `input`／`select`／`textarea`。留著它們是為了讓
+ * 舊 markup 不必改，但它們**什麼都不做**，所以「class 有沒有真的產生規則」
+ * 這種檢查要把它們排除，否則會一直誤報。
+ *
+ * 由 `config.shortcuts` **算出來**而不是手抄一份名單：手抄的名單遲早會漏掉新增的
+ * 空別名，而那時測試的失敗訊息會指向一個其實沒問題的 class。
+ */
+export const EMPTY_SHORTCUT_ALIASES: ReadonlySet<string> = new Set(
+  ((config.shortcuts ?? []) as unknown as Array<[string, string]>)
+    .filter((entry) => Array.isArray(entry) && entry.length >= 2 && String(entry[1]).trim() === "")
+    .map((entry) => String(entry[0])),
+);
 
+let generatorPromise: ReturnType<typeof createGenerator> | null = null;
 function generator() {
   if (!generatorPromise) generatorPromise = createGenerator(config);
   return generatorPromise;

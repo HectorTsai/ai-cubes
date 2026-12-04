@@ -5,9 +5,8 @@
  * 在 `bun:sqlite`，而是由那個工作區 `db` 插槽綁的 db-cube 決定實際落在哪裡 ——
  * 例如 `official.db.mariadb` 連到使用者自己的 MariaDB。
  *
- * **系統庫不走這裡**：它是 `data/platform.db`，用 `bun:sqlite` 直接開
- * （`db.ts` 的 `openSystemStore()`），不是 cube、不能改綁
- * （`docs/規格草案-工作區資料庫.md` §2）。
+ * **系統庫不走這裡**：它是 `data/system.db`，用 `bun:sqlite` 直接開
+ * （`db.ts` 的 `openSystemStore()`），不是 cube、不能改綁。
  *
  * ## 為什麼全部都是 async
  *

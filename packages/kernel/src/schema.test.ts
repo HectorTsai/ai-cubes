@@ -16,8 +16,8 @@ async function tableNames(store: PlatformStore): Promise<string[]> {
 }
 
 /**
- * 單節點之後**只有一個資料庫**：平台自身與機器人資源在同一張 schema 裡
- * （`docs/規格草案-系統資料庫.md` §2）。這一組釘住「21 張表一次建好」與
+ * 單節點之後**只有一個資料庫**：平台自身與機器人資源在同一張 schema 裡。
+ * 這一組釘住「21 張表一次建好」與
  * 「工作區那一層真的不見了」。
  */
 describe("單一資料庫的 schema", () => {
@@ -60,7 +60,7 @@ describe("單一資料庫的 schema", () => {
     for (const statement of SYSTEM_SCHEMA_STATEMENTS) {
       expect(statement.toLowerCase()).not.toContain("workspace_id");
     }
-    // 擁有者只有一列、角色只有 owner（單節點規格 §2）。
+    // 擁有者只有一列、角色只有 owner。
     const usersDdl = SYSTEM_SCHEMA_STATEMENTS.find((statement) =>
       statement.includes("CREATE TABLE IF NOT EXISTS users"),
     );

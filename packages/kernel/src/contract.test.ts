@@ -27,7 +27,7 @@ import { isSetupCompleted, markSetupCompleted } from "./settings";
 import type { SlotDefinition } from "@aicubes/shared";
 
 /**
- * 單節點只有一個庫（`docs/規格草案-系統資料庫.md` §2）：沒有「系統工作區」這一層，
+ * 單節點只有一個庫：沒有「系統工作區」這一層，
  * 所以安裝與綁定都直接落在 `store`。擁有者只有一列，很多測試不需要它，需要的
  * 地方用 `ensureOwner()` 補一列（`sessions.user_id` 沒有 FK，但畫面要名字）。
  */
@@ -368,7 +368,7 @@ describe("requiresSlots（Cube 互相參照）", () => {
 
   /**
    * 「db 插槽綁好了」就是 `bindings` 那一列 —— 單節點之後沒有「系統庫指標」
-   * 這種合成安裝（`docs/規格草案-系統資料庫.md` §3）。
+   * 這種合成安裝。
    */
   async function boundPlatformDb(store: PlatformStore): Promise<InstallationView> {
     await installTestSlots(store);
@@ -490,8 +490,8 @@ describe("verifyBoundInstallation", () => {
  * 插槽解析（§4.4／§4.1）。
  *
  * 單節點之後只有**一種來源**：本機那一條綁定。沒有繼承、沒有開發者政策、
- * 也沒有「db 插槽指向系統庫」這種合成安裝 —— 那段邏輯隨多租戶一起拿掉了
- * （`docs/規格草案-系統資料庫.md` §3.1／§3.3）。上線提供的插槽由
+ * 也沒有「db 插槽指向系統庫」這種合成安裝 —— 那段邏輯隨多租戶一起拿掉了。
+ * 上線提供的插槽由
  * `resolveSlotDetail(store, slot, { upline })` 另外回答。
  */
 describe("resolveSlot 綁定解析", () => {
@@ -585,7 +585,7 @@ describe("resolveSlot 綁定解析", () => {
 });
 
 /**
- * setup 完成判定（`docs/規格草案-系統資料庫.md` §2.1）。
+ * setup 完成判定。
  *
  * 記在 `meta.setup_completed`，不是「`users` 有沒有列」：擁有者第 2 步就建立了，
  * 用它當判定會把人卡在第 2 步與第 4 步之間。

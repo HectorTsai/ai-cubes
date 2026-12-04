@@ -1,5 +1,5 @@
 /**
- * **唯一一個**資料庫的 schema（規格見 `docs/規格草案-系統資料庫.md` §2）。
+ * **唯一一個**資料庫的 schema。
  *
  * 單節點之後沒有「系統庫／工作區庫」兩個角色：一台端點＝一台機器人＝一個擁有者，
  * 所有表都在同一個 SQLite 檔（`data/system.db`，`openSystemStore()` 直開）。
@@ -11,14 +11,14 @@
  */
 
 /** 資料庫目前的 schema 版本。`meta.schema_version` 記的就是這個數字。 */
-export const SYSTEM_SCHEMA_VERSION = 3;
+export const SYSTEM_SCHEMA_VERSION = 4;
 
 const KEY_COLUMN = "`key`";
 
 /**
  * 21 張表的 DDL。順序＝建立順序：被參照的父表排前面，`foreign_keys = ON` 才不會擋。
  *
- * 分組（`docs/規格草案-系統資料庫.md` §2.2）：
+ * 分組：
  * - 平台自身：`meta`、`settings`、`jwt_keys`、`sessions`
  * - 擁有者：`users`（只有一列）
  * - 機器人資源：`bindings`、`slots`、`cube_versions`、`cube_installations`、
@@ -53,7 +53,7 @@ export const SYSTEM_SCHEMA_STATEMENTS: readonly string[] = [
    * 登入狀態（只有擁有者）。`token_hash` 是 cookie 裡那張票的雜湊，不是票本身。
    *
    * `workspace_id` 拿掉了：一個端點只有一個庫，「這個 session 看哪個工作區」
-   * 這個問題不存在（單節點規格 §2）。
+   * 這個問題不存在。
    */
   `CREATE TABLE IF NOT EXISTS sessions (
      id VARCHAR(64) PRIMARY KEY,
@@ -68,7 +68,7 @@ export const SYSTEM_SCHEMA_STATEMENTS: readonly string[] = [
 
   /**
    * 擁有者（**只有一列**）。`role` 欄位留著、只有一個值：未來加角色是擴充，
-   * 不是重寫（單節點規格 §2）。
+   * 不是重寫。
    */
   `CREATE TABLE IF NOT EXISTS users (
      id VARCHAR(64) PRIMARY KEY,
@@ -113,7 +113,7 @@ export const SYSTEM_SCHEMA_STATEMENTS: readonly string[] = [
    * 插槽綁定：**一個插槽最多一列**，只有本機綁定，沒有繼承。
    *
    * - `binding_mode`：`bound`＝綁了這顆；`none`＝明確不要（畫面上是「留白」）。
-   *   `developer_access` 三態已隨多租戶一起拿掉（單節點規格 §3.1）。
+   *   `developer_access` 三態已隨多租戶一起拿掉。
    * - 改綁前要過「有資料就凍結」那道鎖（`setBinding()`）。
    */
   `CREATE TABLE IF NOT EXISTS bindings (
@@ -129,7 +129,7 @@ export const SYSTEM_SCHEMA_STATEMENTS: readonly string[] = [
   /**
    * 插槽定義（從貨架安裝，`official.slot.*`）。
    *
-   * `inheritable` 拿掉了：沒有繼承（單節點規格 §3.1）。
+   * `inheritable` 拿掉了：沒有繼承。
    */
   `CREATE TABLE IF NOT EXISTS slots (
      ${KEY_COLUMN} VARCHAR(64) PRIMARY KEY,
@@ -186,6 +186,7 @@ export const SYSTEM_SCHEMA_STATEMENTS: readonly string[] = [
      created_at BIGINT NOT NULL,
      updated_at BIGINT NOT NULL,
      history_json TEXT,
+     reasoning VARCHAR(16) NOT NULL DEFAULT 'auto',
      source VARCHAR(128),
      source_version VARCHAR(64),
      source_hash VARCHAR(64),
@@ -253,7 +254,7 @@ export const SYSTEM_SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_api_keys_prefix ON api_keys(prefix)`,
 
   /**
-   * 下線名冊：**誰可以來我這裡拿貨**（單節點規格 §4〈下線的門〉）。
+   * 下線名冊：**誰可以來我這裡拿貨**。
    *
    * 跟 `api_keys` 分開：`api_keys` 是「人 → 我的 App」（`/v1/runs`）；
    * 下線是「部署 → 部署」，能拿貨不代表能跑我的 agent。混用一張表會讓一支
@@ -311,7 +312,7 @@ export const SYSTEM_SCHEMA_STATEMENTS: readonly string[] = [
    )`,
 
   /**
-   * 凍結鎖的第二道（單節點規格 §3.2）：installations 的**參數**只要標了
+   * 凍結鎖的第二道：installations 的**參數**只要標了
    * `x-immutable`，存檔值就寫在這裡；之後任何一次存檔都拿它比對，不同就拒絕。
    *
    * 為什麼不直接看 `cube_installations.config_json`：那正是會被改寫的地方，
@@ -326,7 +327,7 @@ export const SYSTEM_SCHEMA_STATEMENTS: readonly string[] = [
    )`,
 
   /**
-   * 平台自己的向量索引（`docs/規格草案-系統資料庫.md` §5.3）。
+   * 平台自己的向量索引。
    *
    * 純 SQL ＋ JS 餘弦，沒有原生擴充：`skill`＋`assistant` 幾千筆就到頂了。
    * `model` 是向量空間的識別 —— 換模型之後舊列的 `model` 不符，查詢自然不採用。
@@ -369,12 +370,36 @@ export async function readSystemSchemaVersion(store: {
  * **沒有 migration 鏈**：全部 `CREATE TABLE IF NOT EXISTS`，補表就是重跑一遍。
  * 已存在的表不會被改動 —— 舊庫要換欄位就刪檔重建（專案未發布）。
  */
+/**
+ * 補欄位：`CREATE TABLE IF NOT EXISTS` 不會動既有的表，舊庫少一個欄位時要自己補。
+ *
+ * 這不是 migration 鏈：只做「缺什麼就 ADD COLUMN」，資料不動、預設值補上，跑幾次
+ * 都安全（欄位已存在就跳過）。沒有這個的話，升級後每個助手的查詢都會因為
+ * `no such column: reasoning` 直接 500。
+ */
+async function ensureColumn(
+  store: {
+    exec(sql: string): Promise<void>;
+    all<T>(sql: string, ...params: unknown[]): Promise<T[]>;
+  },
+  table: string,
+  column: string,
+  ddl: string,
+): Promise<void> {
+  const rows = await store.all<{ name: string }>(`PRAGMA table_info(${table})`);
+  if (rows.some((row) => row.name === column)) return;
+  await store.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+}
+
 export async function ensureSystemSchema(store: {
   exec(sql: string): Promise<void>;
+  all<T>(sql: string, ...params: unknown[]): Promise<T[]>;
   get<T>(sql: string, ...params: unknown[]): Promise<T | null>;
   run(sql: string, ...params: unknown[]): Promise<void>;
 }): Promise<void> {
   for (const statement of SYSTEM_SCHEMA_STATEMENTS) await store.exec(statement);
+  // v4：助手多一個推理強度（舊資料列補成 `auto`，行為不變）。
+  await ensureColumn(store, "assistants", "reasoning", "VARCHAR(16) NOT NULL DEFAULT 'auto'");
   const current = await readSystemSchemaVersion(store);
   if (current !== 0 && current !== SYSTEM_SCHEMA_VERSION && current < SYSTEM_SCHEMA_VERSION) {
     console.warn(

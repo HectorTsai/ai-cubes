@@ -120,7 +120,7 @@ describe("runToolCall（宿主端唯一執行入口）", () => {
   });
 
   test("插槽定義與綁定都讀資料庫：逐顆列出狀態，並指回 /overview", async () => {
-    // 插槽不是程式常數：定義裝了、綁了，工具才看得到（單節點規格 §4）。
+    // 插槽不是程式常數：定義裝了、綁了，工具才看得到。
     await installSlot(store, {
       resourceId: "official.slot.ai",
       version: "1.0.0",

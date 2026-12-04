@@ -13,7 +13,6 @@ import { auditFilterBar } from "./audit-bar";
 import { extensionRack, eyeState, robotSVG, slotState } from "./robot";
 import type { SlotStatus } from "../services/bootstrap";
 import type { OverviewStats } from "./overview";
-import { overviewPage } from "./overview";
 
 const typeNames: Record<string, string> = {
   "marketplace-cube": "Marketplace",

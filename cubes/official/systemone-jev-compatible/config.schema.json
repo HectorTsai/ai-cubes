@@ -7,7 +7,7 @@
       "type": "string",
       "format": "uri",
       "title": "端點（根目錄）",
-      "description": "只填根目錄（例如 https://api.jev.ai/v1）—— 這顆 Cube 自己會接上 /decide（貼了完整路徑也會被收掉）。Jev 與相容實作（Kev 等）用同一個請求形狀。"
+      "description": "只填到 /v1（例如 https://api.typesafe.ai/v1、http://dui-ai:52626/v1、http://gpu-box:11434/v1）—— 這顆 Cube 自己會接上 /systemone（貼了 /systemone、/systemone/models、/decisions 等完整路徑也會被收掉）。請求形狀照官方 OpenAPI：POST <baseUrl>/systemone、GET <baseUrl>/models；端點是哪一種（官方雲端、FastFlowLM、ollama 形狀）由這顆 Cube 自己判斷（GET <origin>/api/tags 的 capabilities），三種都有實測。"
     },
     "apiKey": {
       "type": "string",
@@ -18,7 +18,9 @@
     },
     "model": {
       "type": "string",
-      "title": "模型"
+      "title": "模型",
+      "description": "按旁邊的「抓取選項」會先問 <baseUrl>/systemone/models（決策模型自己的清單，FastFlowLM 會列出 d3:mini），端點回 404 才退回 <baseUrl>/models（官方雲端與 ollama 是這條）；退回時若端點的 /api/tags 帶 capabilities（ollama 才有），只會列出標成 decision 的模型 —— 一顆都沒有時會直接說「這台沒有決策模型」，不會把嵌入／翻譯模型列出來。清單由這顆 Cube 自己解析，平台不認識那些路徑。兩條都沒有列模型時直接填名稱，例如雲端的 jev-latest、FastFlowLM 的 d3:mini、ollama 上標成 decision 的模型名。",
+      "x-options-source": "models"
     }
   },
   "required": [

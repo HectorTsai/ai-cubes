@@ -34,7 +34,7 @@ export async function setSetting(
 }
 
 /**
- * setup 做完了沒有（`docs/規格草案-系統資料庫.md` §2.1）。
+ * setup 做完了沒有。
  *
  * 記在 `meta` 而不是「`users` 有沒有列」：擁有者第 2 步就建立了，用它當判定會把
  * 人卡在第 2 步與第 4 步之間。

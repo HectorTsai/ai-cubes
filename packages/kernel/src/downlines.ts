@@ -250,7 +250,7 @@ const PUBLIC_KEY_PATTERN = /^-----BEGIN PUBLIC KEY-----[\s\S]+-----END PUBLIC KE
 export const MAX_PENDING_APPLICATIONS = 50;
 
 /**
- * 自動核准的名冊上限（單節點規格 §4〈審查方式〉）。
+ * 自動核准的名冊上限。
  *
  * **這不是容量上限。** 下線拿貨是 HTTP 拉取，驗憑據靠 `prefix` 單列查
  * （`authenticateDownline()`），拿貨那條路根本不讀名冊——名冊 200 台或

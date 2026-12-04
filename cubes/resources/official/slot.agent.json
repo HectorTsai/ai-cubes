@@ -2,7 +2,7 @@
   "schemaVersion": "1.0",
   "kind": "slot",
   "id": "official.slot.agent",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "payload": {
     "key": "agent",
     "name": "代理插槽",
@@ -10,7 +10,7 @@
     "hint": "代理的執行策略（ReAct 等）；決定一輪對話怎麼用工具、怎麼收斂。",
     "cubeType": "agent-cube",
     "core": true,
-    "place": "body",
+    "place": "head",
     "capabilities": [
       {
         "capability": "agent.runtime",

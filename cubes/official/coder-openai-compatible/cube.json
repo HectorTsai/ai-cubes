@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "1.0",
+  "id": "official.coder.openai-compatible",
+  "name": "OpenAI 相容程式模型",
+  "nameEn": "openai-compatible-coder-cube",
+  "version": "1.0.0",
+  "type": "coder-cube",
+  "apiVersion": "^1.0.0",
+  "runtime": "worker",
+  "entry": "src/index.ts",
+  "configSchema": "config.schema.json",
+  "provides": [
+    {
+      "capability": "coder.provider",
+      "version": "1.0"
+    }
+  ],
+  "requires": [],
+  "permissions": [
+    "net:https",
+    "log:write"
+  ],
+  "limits": {
+    "timeoutMs": 180000,
+    "maxConcurrency": 2,
+    "memoryMb": 256
+  },
+  "owner": "Ai-Cubes",
+  "license": "internal",
+  "description": "程式碼插槽（`coder`）的後端：接任何 OpenAI Chat Completions 相容端點，把「需求」變成一塊可以直接用的程式碼。與 AI 插槽的差別不是模型大小，而是**任務**——它不聊天、不呼叫工具，只回程式碼本體（SVG、TypeScript、SQL⋯⋯），所以提示詞固定在「只輸出程式碼」。設定（端點、模型、金鑰）由這顆 Cube 的 config.schema.json 宣告，平台不認識任何一個欄位。",
+  "defaultConfig": {
+    "baseUrl": "https://api.openai.com/v1",
+    "model": "qwen3-coder",
+    "temperature": 0.2,
+    "maxTokens": 8192
+  },
+  "icon": "icon.png"
+}

@@ -2,7 +2,7 @@
   "schemaVersion": "1.0",
   "kind": "slot",
   "id": "official.slot.store",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "payload": {
     "key": "store",
     "name": "儲存插槽",
@@ -10,7 +10,7 @@
     "hint": "資料與二進位檔案的儲存。官方 store-local Cube 把檔案存在這台伺服器自己的磁碟，不是你自備的 store server。",
     "cubeType": "store-cube",
     "core": false,
-    "place": "rack",
+    "place": "dev",
     "capabilities": [
       {
         "capability": "store.provider",

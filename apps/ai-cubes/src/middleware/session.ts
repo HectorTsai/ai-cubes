@@ -61,7 +61,7 @@ export function requireUser(c: Context<AppEnv>): SessionUser {
  * 操作者判定（原 `requireOwner()`）。
  *
  * 單節點只有擁有者，所以它就是「有沒有登入」；留著這一層是為了未來加角色時
- * 只改這裡（單節點規格 §2）。
+ * 只改這裡。
  */
 export function requireOwner(c: Context<AppEnv>): SessionUser {
   const user = requireUser(c);

@@ -148,7 +148,7 @@ describe("有 audit sink 時", () => {
 
 async function fixture() {
   const store = await openStore(":memory:");
-  // 單節點只有一個擁有者：沒有 createWorkspace 那一層（單節點規格 §2）。
+  // 單節點只有一個擁有者：沒有 createWorkspace 那一層。
   const user = await createUser(store, {
     email: "dev@example.com",
     displayName: "Dev",

@@ -4,7 +4,7 @@ import { Errors, newId, randomToken } from "@aicubes/shared";
 import type { Role, SessionUser } from "@aicubes/shared";
 
 /**
- * 帳號與登入（規格：`docs/規格草案-系統資料庫.md` §3）。
+ * 帳號與登入。
  *
  * 單節點之後只有一個庫，`users`、`sessions`、`api_keys` 都在裡面，沒有跨庫查詢、
  * 也不需要 resolver —— 一張 `SELECT` 就是「這張票是誰」的全部答案。

@@ -65,7 +65,7 @@ export interface UplineState {
    * 上線宣告它提供哪幾顆核心插槽（`/.well-known/aicubes` 的 `upline.provides`）。
    *
    * 只有 `ai`／`agent`／`systemone` 會走上線（`UPLINE_SLOTS`）：本機沒綁的那幾顆
-   * 就靠這一份清單解析成 `source: "upline"`（單節點規格 v0.16）。
+   * 就靠這一份清單解析成 `source: "upline"`。
    */
   provides: string[];
 }
