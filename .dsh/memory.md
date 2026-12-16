@@ -164,7 +164,9 @@
 - 一個階段（一組功能完成＋`bun test`／`tsc --noEmit` 綠）才 commit＋升版號＋tag＋GitHub Release；patch＝修 bug／小功能，minor＝新的對外能力或既有部署要動手改。
 - 對外發佈 P0 已完成（README、AGPL-3.0、v0.1.0 tag 與 Release：https://github.com/HectorTsai/ai-cubes/releases/tag/v0.1.0）；GitHub 憑證在 `~/.dsh/.credentials.yaml` 的 `refs`（`GITHUB_TOKEN`／`GH_TOKEN`，**bash 子進程看不到，要用時同一條指令裡從檔案取**），用完可撤銷。
 - 對外發佈 P1：`.github/workflows/ci.yml`（main／PR：`bun install --frozen-lockfile`、`bunx tsc --noEmit`、`bun test`、不推送的 docker build）與 `image.yml`（推 `v*` tag 才跑：amd64 用 `ubuntu-latest`、arm64 用 `ubuntu-24.04-arm` 各自 push-by-digest，再由 merge job 用 `buildx imagetools create` 合成多平台 manifest，推 `ghcr.io/hectortsai/ai-cubes` 的 `X.Y.Z`／`X.Y`／`latest`；`GITHUB_TOKEN` 的 `packages: write`）。`docker-compose.ghcr.yml` 沒有 `build:`（pull 現成映像），`docker-compose.yml` 保留 build。
-- **驗 CI 不要等 push**：把工作目錄 tar 到 `/tmp`（排除 `node_modules`、`data`、`.tools`、`.dsh`、`.run`、`.git`、`graphify-out`、`.env`）再 `bun install` ＋ `bun test` ＋ `bunx tsc --noEmit`，就等於 CI 的環境。**踩過的坑**：乾淨環境沒有 `data/`，`nav.test.ts` 只有 `afterEach` 清 `downstream`／`upline` 模組快取，第一條測試會接到別的測試檔留下的狀態（選單多出「下線」）→ 已補 `beforeEach`。本機有 `data/` 時這條看不出來。
+- **驗 CI 不要等 push**：把工作目錄 tar 到 `/tmp`（排除 `node_modules`、`data`、`.tools`、`.dsh`、`.run`、`.git`、`graphify-out`、`.env`）再 `bun install` ＋ `bun test --isolate` ＋ `bunx tsc --noEmit`，就等於 CI 的環境。
+- **測試檔之間不隔離**：bun 預設把所有測試檔跑在同一個模組快取（用 `Bun.sleep` 就能證明兩檔交錯）。`downstream.ts`／`upline.ts` 的模組快取（選單「下線」、「`/api/upline/decision` 存不存在」）會跨檔污染，本機檔案順序不同所以沒踩到、GitHub runner 上連紅兩次。**對策：`bun test --isolate`**（每個檔案各自的模組狀態；`package.json` 的 `test` 已改、CI 同步）。動到這種「模組快取 ＋ 同步讀」的狀態時，記得測試要能忍受別檔共用。
+- `upload-artifact` 的 artifact 名稱**不能含 `/`**：`digest-linux/amd64` 會直接被拒（第一次跑 image.yml 就紅）。矩陣加 `arch:` 欄位，用 `digest-${{ matrix.arch }}`。
 - GitHub Actions 的 arm64 標準 runner 標籤 `ubuntu-24.04-arm` 只在**公開** repo 免費可用（本 repo 是 public，可用）；私有 repo 要付費方案才有。
 - 本機沒有瀏覽器：UI 用 `bun test` ＋ `unoCssFor()` 驗 class，用 `@resvg/resvg-js` 渲 PNG 目視（一次性工具，未進 `package.json`）。resvg 不吃 `color-mix`／`currentColor`／屬性選擇器，別拿它斷言正式 CSS。
 - 測 db-cube／MariaDB 一律另建 `aicubes_*` 測試庫，不動 `aicube`／`demo_*`／`system`。

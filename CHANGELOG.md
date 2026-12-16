@@ -3840,8 +3840,9 @@ RSA 公鑰封存**——兩台機器之間沒有任何一次明文憑據落地�
 
 **變更**：
 
-- **CI（`.github/workflows/ci.yml`）**：push `main` 與 pull request 跑 `bun install --frozen-lockfile`、`bunx tsc --noEmit`、`bun test`，再跑一次不推送的 `docker build` 驗 Dockerfile。
-- **映像發佈（`.github/workflows/image.yml`）**：推 `v*` tag 時 matrix 各建各平台（`ubuntu-latest` → linux/amd64；`ubuntu-24.04-arm` → linux/arm64，不用 QEMU），push-by-digest 後用 `buildx imagetools create` 合併多平台 manifest，推 `ghcr.io/hectortsai/ai-cubes` 的 `X.Y.Z`／`X.Y`／`latest`；用 `GITHUB_TOKEN`（`packages: write`），不必另設 secret。
+- **CI（`.github/workflows/ci.yml`）**：push `main` 與 pull request 跑 `bun install --frozen-lockfile`、`bunx tsc --noEmit`、`bun test --isolate`，再跑一次不推送的 `docker build` 驗 Dockerfile。
+- **映像發佈（`.github/workflows/image.yml`）**：推 `v*` tag 時 matrix 各建各平台（`ubuntu-latest` → linux/amd64；`ubuntu-24.04-arm` → linux/arm64，不用 QEMU），push-by-digest 後用 `buildx imagetools create` 合併多平台 manifest，推 `ghcr.io/hectortsai/ai-cubes` 的 `X.Y.Z`／`X.Y`／`latest`；用 `GITHUB_TOKEN`（`packages: write`），不必另設 secret。digest 用 `digest-<arch>` 當 artifact 名稱（`digest-linux/amd64` 含斜線，`upload-artifact` 會拒收——第一次實際跑就紅在這裡）。
+- **測試隔離（第一次上 CI 才現形）**：bun 預設把所有測試檔跑在**同一個模組快取**裡，`downstream`／`upline` 的模組快取（選單有沒有「下線」、`/api/upline/decision` 存不存在）會跨檔互相影響；本機因為檔案讀取順序不同沒有踩到，GitHub runner 上連紅兩次。`package.json` 的 `test` 改成 `bun test --isolate`（每個檔案各自的模組狀態），CI 同步；`nav.test.ts` 另外補 `beforeEach` 清快取。
 - **compose**：新增 `docker-compose.ghcr.yml`（只有 `image:`、沒有 `build:`）走現成映像；`docker-compose.yml` 維持 build（開發／自訂）。`.dockerignore` 再排除 `.github`／`.dsh`／`.run`／`.tools`／`graphify-out`／`docker-compose.ghcr.yml`（縮小 build context，image 也不夾本機工具）。
 - **版本**：產品版號 **0.1.0 → 0.1.1**（根與 6 個 workspace `package.json`、`.env.example`、兩個 compose 預設、README 設定表）；`version.test.ts` 加驗 `docker-compose.ghcr.yml` 的預設與「沒有 `build:`」。
 - **同批一起提交**：版本與發佈節奏約定（平常小改不 commit、本機 `-dev` 標籤部署、一個階段才發版；本機 `.env` 改 `0.1.0-dev`，`.env.example`／compose 預設仍留正式版號）、`version.test.ts` 不再被本機 `.env` 影響（`bun test` 會自動載入 `.env`）。

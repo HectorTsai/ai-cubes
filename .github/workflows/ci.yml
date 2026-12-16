@@ -26,7 +26,9 @@ jobs:
         run: bunx tsc --noEmit
 
       - name: 測試
-        run: bun test
+        # --isolate：每個測試檔各自的模組狀態（不然 bun 會把檔案跑在同一個
+        # 模組快取裡，downstream／upline 的模組快取會讓測試互相影響、時好時壞）。
+        run: bun test --isolate
 
   docker-build:
     name: Dockerfile 建得起來

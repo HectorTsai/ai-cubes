@@ -11,7 +11,7 @@
     "dev": "bun run scripts/dev.ts",
     "start": "bun apps/ai-cubes/src/index.ts",
     "dev:server": "bun --hot apps/ai-cubes/src/index.ts",
-    "test": "bun test",
+    "test": "bun test --isolate",
     "typecheck": "bunx tsc --noEmit"
   },
   "dependencies": {

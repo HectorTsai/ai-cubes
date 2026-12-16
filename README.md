@@ -101,7 +101,7 @@ docker compose up -d
 ```bash
 bun install
 bun run dev          # 開發模式
-bun test             # 測試
+bun run test         # 測試（每個測試檔各自隔離模組狀態）
 bun run typecheck    # 型別檢查
 ```
 
