@@ -3834,6 +3834,20 @@ RSA 公鑰封存**——兩台機器之間沒有任何一次明文憑據落地�
 
 ## [Unreleased]
 
+### 預先建置的 GHCR 映像與 GitHub Actions CI（產品 v0.1.1，2026-12-16）
+
+**需求**：P1 —— 自架的人不必每個人都自己 build；映像要能直接 pull，品質由 CI 顧，發佈走 tag。
+
+**變更**：
+
+- **CI（`.github/workflows/ci.yml`）**：push `main` 與 pull request 跑 `bun install --frozen-lockfile`、`bunx tsc --noEmit`、`bun test`，再跑一次不推送的 `docker build` 驗 Dockerfile。
+- **映像發佈（`.github/workflows/image.yml`）**：推 `v*` tag 時 matrix 各建各平台（`ubuntu-latest` → linux/amd64；`ubuntu-24.04-arm` → linux/arm64，不用 QEMU），push-by-digest 後用 `buildx imagetools create` 合併多平台 manifest，推 `ghcr.io/hectortsai/ai-cubes` 的 `X.Y.Z`／`X.Y`／`latest`；用 `GITHUB_TOKEN`（`packages: write`），不必另設 secret。
+- **compose**：新增 `docker-compose.ghcr.yml`（只有 `image:`、沒有 `build:`）走現成映像；`docker-compose.yml` 維持 build（開發／自訂）。`.dockerignore` 再排除 `.github`／`.dsh`／`.run`／`.tools`／`graphify-out`／`docker-compose.ghcr.yml`（縮小 build context，image 也不夾本機工具）。
+- **版本**：產品版號 **0.1.0 → 0.1.1**（根與 6 個 workspace `package.json`、`.env.example`、兩個 compose 預設、README 設定表）；`version.test.ts` 加驗 `docker-compose.ghcr.yml` 的預設與「沒有 `build:`」。
+- **同批一起提交**：版本與發佈節奏約定（平常小改不 commit、本機 `-dev` 標籤部署、一個階段才發版；本機 `.env` 改 `0.1.0-dev`，`.env.example`／compose 預設仍留正式版號）、`version.test.ts` 不再被本機 `.env` 影響（`bun test` 會自動載入 `.env`）。
+- **文件**：README（兩條安裝路徑）、`docs/部署.md`、`AGENTS.md`、`.dsh/memory.md`。
+- **測試**：`bun test` **1747 pass／0 fail（129 檔）**、`bunx tsc --noEmit` 乾淨。
+
 ### 版本號顯示在首頁與頁尾、產品版本正式化（應用層 v2.11.30，2026-12-16）
 
 **需求**：使用者問「0.1.0 是對外版本嗎」，並要求首頁也寫出 `v0.1.0`；同時把 P0 的對外發佈正式化。

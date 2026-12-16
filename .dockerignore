@@ -4,9 +4,15 @@ dist
 dist-cubes
 .git
 .gitignore
+.github
+.dsh
+.run
+.tools
+graphify-out
 .env
 .screenshots
 *.log
 .DS_Store
 Dockerfile
 docker-compose.yml
+docker-compose.ghcr.yml

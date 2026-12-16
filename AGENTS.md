@@ -1,5 +1,13 @@
 # 專案規則：Ai-Cubes
 
+## 版本與發佈節奏（2026-12-16 使用者約定）
+- **平常的小改不 commit、不動版號**：改完直接本機 build 部署到自己的 Docker（`docker compose build && docker compose up -d`），工作目錄就留著改動，累積到一個階段再一起 commit。
+- **本機自部署用 dev 標籤**：本機 `.env` 設 `AICUBES_VERSION=0.1.0-dev`（`.env` 不進 git）→ 映像 `ai-cubes:0.1.0-dev`、首頁與頁尾顯示 `v0.1.0-dev`。正式發佈的 `ai-cubes:0.1.0` 因此不會被本機 build 覆蓋，出事可以指回舊 tag。`.env.example`／`docker-compose.yml` 的預設值仍是**正式版號**（`version.test.ts` 釘著），不要改成 `-dev`。
+- **一個階段才發版**：一組功能做完且 `bun test`／`bunx tsc --noEmit` 綠 → 一起 commit ＋ 升版號 → 打 tag → GitHub Release（有了 GHCR 之後一併推映像）。
+  - patch（`0.1.0 → 0.1.1`）：修 bug、加小功能、文件與部署調整。
+  - minor（`0.1.0 → 0.2.0`）：新的對外能力，或既有部署得動手改的變更。
+- **升版號要一起改**：根與各 workspace 的 `package.json`、`.env.example`、`docker-compose.yml` 兩處預設、README 的設定表（`version.test.ts` 會抓）。發完版把本機 `.env` 改成下一個 `-dev`（例如 `0.1.1-dev`）。
+
 ## Graphify（clrockrock/dsh-graphify）
 - **動共用程式前先查反向依賴**：改到被多處引用的函式／型別／路由／schema 前，先 `graphify_explain <符號>` 看 `<--` 有誰在用（必要時 `graphify_path` 追鏈），確認影響面再動手；單檔局部小改略過。字串契約（事件名、DB 欄位、env 變數、路由字面值）圖看不到，仍要 grep。
 - **改完 `.ts` 就把圖跟上**：同一批修改做完、回報結果前跑一次 `graphify_build {mode:"update"}`（現在約 6 秒，全量重建較久），不要留到下次。

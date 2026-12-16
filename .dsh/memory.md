@@ -102,6 +102,7 @@
 ## 待辦
 
 - **對外發佈 P1（未做）**：GitHub Actions 在 tag 時建置並推 GHCR（`ghcr.io/hectortsai/ai-cubes`，linux/amd64＋linux/arm64），compose 加「用現成 image」的寫法（保留 build 當開發路徑），image tag 跟產品版本（0.1.0）對齊。Docker Hub 之後再同步鏡像；先 GHCR，因為不用另開帳號、CI 用 `GITHUB_TOKEN`。另：image 目前 754MB，可考慮 `bun install --production` 瘦身。
+- **對外發佈 P1（2026-12-16 完成）**：見〈版本與發佈節奏〉。尚可做：image 754MB 用 `bun install --production` 瘦身；Docker Hub 同步鏡像。
 - **介面語言的後續三件（2026-12-16 使用者要求記下來，以後做）**：① RTL 版面（阿拉伯文等由右至左的語言，目前沒有鏡像版面）；② 市集語言包下載（語系檔從市集安裝／下載，現在只有出廠三語＋自動／人工補丁）；③ 換翻譯引擎後整批重翻（目前換模型不洗已補譯文，只補新缺的 key）。
 - **（已取消）app cube `app@1.0`**：v8.59 想做、v8.60 取消 —— 擴充就是插槽 ＋ `/v1/slots/:slot/:method`，不需要那顆 cube。不要再把它加回 Roadmap。
 
@@ -154,6 +155,17 @@
 - DSH 的 Harness 主程序 uid=996、在 `docker` 群組，`dsh-docker` 插件可用；`sudo` 不可用。舊裸機跑時的資料權限（991 擁有、660/770）已成歷史；現在資料在 `/vol2/1000/aicubes`，屬於 1000:1001（容器 `AICUBES_UID/GID=1000/1001`）。
 - `HOME`（`/vol1/@appshare/Harness`）不可寫 → 所有 docker 指令前把 `DOCKER_CONFIG` 指到可寫目錄（本專案用 `.run/docker-config`；`/tmp/dc` 也可以）；要改 Docker 掛載資料的擁有者可 `docker run --rm -v ...:/data alpine chown ...`（本機平台目前用 `1000:1001`）。
 - 平台現在由 Docker 的 `restart: unless-stopped` 管理，不再用裸機 `setsid`。
+
+### 版本與發佈節奏（2026-12-16 使用者約定，規則本體在 AGENTS.md）
+
+- 平常的小改**不 commit、不動版號**：本機 `docker compose build && docker compose up -d` 部署就好，改動留在工作目錄累積。
+- 本機 `.env` 的 `AICUBES_VERSION` 用 `0.1.0-dev`（發版後改成下一個 `-dev`）：映像 `ai-cubes:0.1.0-dev`、首頁顯示 `v0.1.0-dev`，**不覆蓋正式版的 `ai-cubes:0.1.0`**（可回滾）。`.env` 不進 git、也不進 image（`.dockerignore`），改它只影響 build tag 與傳進容器的環境變數。
+- `.env.example`／`docker-compose.yml` 的預設值必須留正式版號 —— `version.test.ts` 拿它們跟根 `package.json` 對，改成 `-dev` 會紅。
+- 一個階段（一組功能完成＋`bun test`／`tsc --noEmit` 綠）才 commit＋升版號＋tag＋GitHub Release；patch＝修 bug／小功能，minor＝新的對外能力或既有部署要動手改。
+- 對外發佈 P0 已完成（README、AGPL-3.0、v0.1.0 tag 與 Release：https://github.com/HectorTsai/ai-cubes/releases/tag/v0.1.0）；GitHub 憑證在 `~/.dsh/.credentials.yaml` 的 `refs`（`GITHUB_TOKEN`／`GH_TOKEN`，**bash 子進程看不到，要用時同一條指令裡從檔案取**），用完可撤銷。
+- 對外發佈 P1：`.github/workflows/ci.yml`（main／PR：`bun install --frozen-lockfile`、`bunx tsc --noEmit`、`bun test`、不推送的 docker build）與 `image.yml`（推 `v*` tag 才跑：amd64 用 `ubuntu-latest`、arm64 用 `ubuntu-24.04-arm` 各自 push-by-digest，再由 merge job 用 `buildx imagetools create` 合成多平台 manifest，推 `ghcr.io/hectortsai/ai-cubes` 的 `X.Y.Z`／`X.Y`／`latest`；`GITHUB_TOKEN` 的 `packages: write`）。`docker-compose.ghcr.yml` 沒有 `build:`（pull 現成映像），`docker-compose.yml` 保留 build。
+- **驗 CI 不要等 push**：把工作目錄 tar 到 `/tmp`（排除 `node_modules`、`data`、`.tools`、`.dsh`、`.run`、`.git`、`graphify-out`、`.env`）再 `bun install` ＋ `bun test` ＋ `bunx tsc --noEmit`，就等於 CI 的環境。**踩過的坑**：乾淨環境沒有 `data/`，`nav.test.ts` 只有 `afterEach` 清 `downstream`／`upline` 模組快取，第一條測試會接到別的測試檔留下的狀態（選單多出「下線」）→ 已補 `beforeEach`。本機有 `data/` 時這條看不出來。
+- GitHub Actions 的 arm64 標準 runner 標籤 `ubuntu-24.04-arm` 只在**公開** repo 免費可用（本 repo 是 public，可用）；私有 repo 要付費方案才有。
 - 本機沒有瀏覽器：UI 用 `bun test` ＋ `unoCssFor()` 驗 class，用 `@resvg/resvg-js` 渲 PNG 目視（一次性工具，未進 `package.json`）。resvg 不吃 `color-mix`／`currentColor`／屬性選擇器，別拿它斷言正式 CSS。
 - 測 db-cube／MariaDB 一律另建 `aicubes_*` 測試庫，不動 `aicube`／`demo_*`／`system`。
 - 外網正常（DNS 劫持已解除，`registry.npmjs.org` 直連 200）；舊的 `--add-host registry.npmjs.org:…` 安裝法不用了。

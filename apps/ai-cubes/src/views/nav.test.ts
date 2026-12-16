@@ -14,7 +14,7 @@
  *    插槽頁上）。多一個選單項目等於多一條使用者要走的路。
  */
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { SessionUser } from "@aicubes/shared";
 import type { SlotStatus } from "../services/bootstrap";
 import { adminOverviewPage } from "./admin";
@@ -67,6 +67,15 @@ function adminMenu(user: SessionUser = ADMIN): {
     labels: links.map((match) => match[2] ?? ""),
   };
 }
+
+// 選單看的是模組快取（`downstream.ts`／`upline.ts`），而其他測試檔的 route 測試
+// 會呼叫 `loadDownstreamState()` 把快取換掉。只清 afterEach 的話，這檔案的第一條
+// 測試會接到別人留下的狀態（乾淨的 clone／CI 上實際發生：選單莫名多出「下線」），
+// 所以每條測試前後都清。
+beforeEach(() => {
+  resetUplineStateForTests();
+  resetDownstreamStateForTests();
+});
 
 afterEach(() => {
   resetUplineStateForTests();

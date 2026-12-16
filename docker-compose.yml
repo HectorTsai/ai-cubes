@@ -2,8 +2,9 @@ services:
   ai-cubes:
     build: .
     # 版本 tag：值來自 .env 的 AICUBES_VERSION（沒有 .env 就用預設）。
-    # 更新時先改版本號再 build，舊版映像會留著，出事可以指回舊 tag。
-    image: ai-cubes:${AICUBES_VERSION:-0.1.0}
+    # 本機開發：.env 設成 0.1.0-dev → 映像 ai-cubes:0.1.0-dev、首頁顯示 v0.1.0-dev，
+    # 正式發佈的 ai-cubes:0.1.0 留著不覆蓋。正式發版才把版號往上加（見 AGENTS.md）。
+    image: ai-cubes:${AICUBES_VERSION:-0.1.1}
     container_name: ai-cubes
     # 預設 root；用主機資料夾時建議在 .env 設成該資料夾的擁有者，避免寫出 root 檔案。
     user: "${AICUBES_UID:-0}:${AICUBES_GID:-0}"
@@ -12,7 +13,7 @@ services:
     environment:
       AICUBES_PUBLIC_URL: ${AICUBES_PUBLIC_URL:-http://localhost:7000}
       # 同一個號也傳進容器：首頁與頁尾顯示的版本就是實際部署的映像 tag。
-      AICUBES_VERSION: ${AICUBES_VERSION:-0.1.0}
+      AICUBES_VERSION: ${AICUBES_VERSION:-0.1.1}
     volumes:
       # 持久化資料：.env 的 AICUBES_DATA_DIR 可用主機資料夾（絕對路徑）或
       # named volume 名稱；沒設定時沿用 named volume ai-cubes-data。
