@@ -17,11 +17,11 @@ async function tableNames(store: PlatformStore): Promise<string[]> {
 
 /**
  * 單節點之後**只有一個資料庫**：平台自身與機器人資源在同一張 schema 裡。
- * 這一組釘住「21 張表一次建好」與
+ * 這一組釘住「25 張表一次建好」與
  * 「工作區那一層真的不見了」。
  */
 describe("單一資料庫的 schema", () => {
-  test("21 張表一次建好，版本寫進 meta", async () => {
+  test("27 張表一次建好，版本寫進 meta", async () => {
     const store = openRawStore(":memory:");
     await ensureSystemSchema(store);
 
@@ -31,18 +31,24 @@ describe("單一資料庫的 schema", () => {
       "bindings",
       "cube_installations",
       "cube_versions",
+      "devices",
       "downline_applications",
       "downlines",
       "immutable_settings",
       "jwt_keys",
       "meta",
+      "model_tests",
       "page_assistants",
+      "question_banks",
+      "questions",
       "runs",
+      "schedule_queue",
       "secrets",
       "sessions",
       "settings",
       "skills",
       "slots",
+      "translations",
       "upline_applications",
       "usage_records",
       "users",
@@ -85,6 +91,22 @@ describe("單一資料庫的 schema", () => {
     for (const statement of SYSTEM_SCHEMA_STATEMENTS) {
       expect(statement).not.toContain("DEFAULT 'auto'");
     }
+  });
+
+  test("model_tests 記得了看圖結果：三種狀態一欄，空字串＝沒量到", () => {
+    const ddl = SYSTEM_SCHEMA_STATEMENTS.find((statement) =>
+      statement.includes("CREATE TABLE IF NOT EXISTS model_tests"),
+    );
+    expect(ddl).toContain("vision VARCHAR(16) NOT NULL DEFAULT ''");
+    // 看圖不是「適不適合」：不跟 fit_* 混在一起，否則「沒量到」會被當成不適合。
+    expect(ddl).not.toContain("fit_vision");
+  });
+
+  test("model_tests 記得了程式測試的結論：fit_code 與其他 fit_* 同一套（NULL＝沒判）", () => {
+    const ddl = SYSTEM_SCHEMA_STATEMENTS.find((statement) =>
+      statement.includes("CREATE TABLE IF NOT EXISTS model_tests"),
+    );
+    expect(ddl).toContain("fit_code INTEGER");
   });
 
   test("DDL 不含 sqlite 專屬語法（沒有 migration 鏈，全靠 IF NOT EXISTS）", () => {

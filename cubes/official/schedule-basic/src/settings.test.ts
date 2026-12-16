@@ -18,7 +18,7 @@ import type { CubeContext, CubeSettingContext } from "@aicubes/cube-sdk";
 function settingCtx(logs: string[] = []): CubeSettingContext {
   return {
     id: "official.schedule.basic",
-    version: "1.2.0",
+    version: "1.3.0",
     log: (...args: unknown[]) => logs.push(args.map((item) => String(item)).join(" ")),
   };
 }
@@ -114,7 +114,7 @@ describe("saveSetting()：存檔時就把 schema 說不出來的錯擋下來", (
     expect(result.ok).toBe(true);
     expect(result.data).toEqual({
       runOnStart: false,
-      jobs: [{ id: "清理版本", target: "storage.cleanup", at: "09:05", enabled: true }],
+      jobs: [{ id: "清理版本", target: "storage.cleanup", at: "09:05", priority: "medium", enabled: true }],
     });
     // 沒有金鑰，不該亂寫 secrets
     expect(result.secrets).toBeUndefined();
@@ -191,6 +191,42 @@ describe("saveSetting()：存檔時就把 schema 說不出來的錯擋下來", (
   test("沒有 jobs 的設定（還沒填）不算錯，不該擋存檔", () => {
     expect(saveErrors({ runOnStart: true })).toEqual([]);
   });
+
+  test("priority 只收 low／medium／high；沒填補 medium", () => {
+    expect(saveErrors({ jobs: [job(), job({ id: "低", priority: "low" })] })).toEqual([]);
+    const saved = cube.saveSetting(
+      { jobs: [job({ priority: "high" }), job({ id: "舊的" })] },
+      settingCtx(),
+    );
+    expect(saved.ok).toBe(true);
+    const jobs = (saved.data as { jobs: Record<string, unknown>[] }).jobs;
+    expect(jobs.map((item) => item.priority)).toEqual(["high", "medium"]);
+  });
+
+  test("priority 打錯（urgent）：存檔就擋下來，不要靜默當成 medium", () => {
+    const errors = saveErrors({ jobs: [job({ id: "急件", priority: "urgent" })] });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("第 1 筆（急件）");
+    expect(errors[0]).toContain("low、medium 或 high");
+  });
+
+  test("loadSetting 會把舊資料缺少的 priority 補成 medium，看不懂的 priority 原樣留著", () => {
+    const flat = cube.loadSetting(
+      {
+        data: {
+          jobs: [
+            { id: "舊的", target: "storage.cleanup", at: "09:30" },
+            { id: "壞的", target: "storage.cleanup", at: "09:30", priority: "urgent" },
+          ],
+        },
+        secrets: {},
+      },
+      settingCtx(),
+    );
+    const jobs = flat.jobs as Record<string, unknown>[];
+    expect(jobs[0].priority).toBe("medium");
+    expect(jobs[1].priority).toBe("urgent");
+  });
 });
 
 describe("round trip：存檔 → 讀回 → 時間表", () => {
@@ -201,7 +237,9 @@ describe("round trip：存檔 → 讀回 → 時間表", () => {
       { data: saved.data as Record<string, unknown>, secrets: {} },
       settingCtx(),
     );
-    expect(flat.jobs).toEqual([{ id: "清理版本", target: "storage.cleanup", at: "09:05", enabled: true }]);
+    expect(flat.jobs).toEqual([
+      { id: "清理版本", target: "storage.cleanup", at: "09:05", priority: "medium", enabled: true },
+    ]);
   });
 
   test("create() 的 describe() 看到的就是存進去的那一筆（不會存得進去、跑不起來）", async () => {
@@ -210,7 +248,16 @@ describe("round trip：存檔 → 讀回 → 時間表", () => {
       describe(): Promise<{ jobs: Record<string, unknown>[] }>;
     };
     const described = await instance.describe();
-    expect(described.jobs).toEqual([{ id: "清理版本", at: "09:30", target: "storage.cleanup", enabled: true, nextRunAt: expect.any(Number) }]);
+    expect(described.jobs).toEqual([
+      {
+        id: "清理版本",
+        at: "09:30",
+        target: "storage.cleanup",
+        priority: "medium",
+        enabled: true,
+        nextRunAt: expect.any(Number),
+      },
+    ]);
   });
 
   test("舊資料（全形 at、缺 enabled）不用重存也能跑：收斂發生在 create() 那一側", async () => {

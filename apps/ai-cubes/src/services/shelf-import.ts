@@ -315,6 +315,39 @@ export async function shelfInstallState(
   return { installed: row?.source_version === entry.version ? entry.version : null };
 }
 
+/**
+ * 資源庫裡這個 id 有沒有**任何一版**：有就回那一版的版號，沒有回 `null`。
+ *
+ * 這是開機 `missingOnly` 的判斷（「已經裝過就不動」），不是畫面用的「裝了沒」：
+ * `shelfInstallState()` 回答的是「貨架**這一版**裝了沒」，舊版在庫它回 `null`
+ * （那樣畫面才會寫「未安裝」，按下去把它換成貨架版）。拿它來當「有沒有裝過」的
+ * 判斷，每次開機就會默默把插槽定義換成貨架版 —— 但換版可能讓既有綁定失效，
+ * 規格 §4.9 把這件事留給管理員在 `/skeleton` 上按（`installShelfEntries` 的
+ * `missingOnly` 就是為此）。
+ */
+async function installedVersionAny(deps: Deps, entry: ShelfEntry): Promise<string | null> {
+  if (entry.kind === "cube") {
+    const row = await deps.store.get<{ version: string }>(
+      "SELECT version FROM cube_versions WHERE cube_id = ? LIMIT 1",
+      entry.id,
+    );
+    return row?.version ?? null;
+  }
+  if (entry.kind === "slot") {
+    const row = await deps.store.get<{ version: string }>(
+      "SELECT version FROM slots WHERE resource_id = ?",
+      entry.id,
+    );
+    return row?.version ?? null;
+  }
+  const table = entry.kind === "skill" ? "skills" : "assistants";
+  const row = await deps.store.get<{ source_version: string | null }>(
+    `SELECT source_version FROM ${table} WHERE source = ?`,
+    entry.id,
+  );
+  return row?.source_version ?? null;
+}
+
 /** 貨架目錄裡那一版 zip 的位元組；檔案不見了回 `null`（清單與檔案不同步）。 */
 export function readShelfZip(deps: Deps, entry: ShelfEntry): Uint8Array | null {
   const file = join(shelfDir(deps), entry.file);
@@ -377,8 +410,11 @@ export async function installShelfEntries(
   for (const entry of entries) {
     const ref = `${entry.id}@${entry.version}`;
     try {
-      const previous = (await shelfInstallState(deps, entry)).installed;
-      if (previous === entry.version) {
+      const state = await shelfInstallState(deps, entry);
+      // 資源庫裡「有沒有這個 id」跟「是不是貨架這一版」是兩個問題：分類與
+      // `missingOnly` 要看前一個（舊版也算有），畫面才看後一個。
+      const previous = await installedVersionAny(deps, entry);
+      if (state.installed === entry.version) {
         result.skipped.push(ref);
         continue;
       }

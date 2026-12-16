@@ -3,7 +3,7 @@
   "id": "official.coder.openai-compatible",
   "name": "OpenAI 相容程式模型",
   "nameEn": "openai-compatible-coder-cube",
-  "version": "1.0.0",
+  "version": "1.2.2",
   "type": "coder-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
@@ -27,10 +27,12 @@
   },
   "owner": "Ai-Cubes",
   "license": "internal",
-  "description": "程式碼插槽（`coder`）的後端：接任何 OpenAI Chat Completions 相容端點，把「需求」變成一塊可以直接用的程式碼。與 AI 插槽的差別不是模型大小，而是**任務**——它不聊天、不呼叫工具，只回程式碼本體（SVG、TypeScript、SQL⋯⋯），所以提示詞固定在「只輸出程式碼」。設定（端點、模型、金鑰）由這顆 Cube 的 config.schema.json 宣告，平台不認識任何一個欄位。",
+  "description": "程式碼插槽（`coder`）的後端：接任何 OpenAI Chat Completions 相容端點，把「需求」變成一塊可以直接用的程式碼。與 AI 插槽的差別不是模型大小，而是**任務**——它不聊天、不呼叫工具，只回程式碼本體（SVG、TypeScript、SQL⋯⋯），所以提示詞固定在「只輸出程式碼」。主模型失敗（逾時、429、5xx、空內容、被長度截斷）時，會依序換用設定的備援模型再試一次，而不是直接把紅字丟給使用者。思考等級（無／低／中／高）照「模型測試」量到的對照表換成端點參數；備援模型在設定頁直接從測過的模型（每一級思考各一列）點選，不必手打名稱；鏈上每一項也可以指定自己的思考等級，「關思考失敗→同一顆想一下再試」寫得出來。設定（端點、模型、備援模型、思考等級、金鑰）由這顆 Cube 的 config.schema.json 宣告，平台不認識任何一個欄位。",
   "defaultConfig": {
     "baseUrl": "https://api.openai.com/v1",
     "model": "qwen3-coder",
+    "fallbackModels": [],
+    "defaultReasoning": "medium",
     "temperature": 0.2,
     "maxTokens": 8192
   },

@@ -18,7 +18,85 @@ export const Errors = {
   badRequest: (message = "請求格式錯誤", details?: unknown) =>
     new AppError("request.bad_request", 400, message, details),
   invalidKey: () => new AppError("auth.invalid_key", 401, "API Key 無效或已撤銷"),
+  /**
+   * 存取權杖（`POST /v1/token` 換到的那張）不對：簽章、`aud`、或已過期。
+   *
+   * 跟 `auth.invalid_key` 分開：呼叫端換票成功後通常只帶著票，看到
+   * `invalid_token` 就該重新換一張，而不是以為自己的 API Key 壞了。
+   */
+  invalidToken: () =>
+    new AppError("auth.invalid_token", 401, "存取權杖無效或已過期，請重新用 API Key 換一張"),
+  /**
+   * 短期權杖呼叫插槽（＝資料門）。
+   *
+   * 權杖是發給瀏覽器／手機的短期憑證；插槽是資料入口，只認留在後端的根金鑰。
+   * 讓票也能碰資料，那張票就等於一份會外流的全資料授權 —— 所以插槽只認根金鑰。
+   */
+  tokenCannotInvokeSlots: () =>
+    new AppError(
+      "auth.token_scope",
+      403,
+      "短期權杖不能呼叫插槽（資料門只認機器人 API Key）；請在後端用根金鑰呼叫",
+    ),
+  /**
+   * 拿短期權杖去換新的權杖。
+   *
+   * 擋下來是因為「換票」是根金鑰才有的權力：不擋的話一張 15 分鐘的票可以無限
+   * 續命，短期就失去意義。
+   */
+  tokenExchangeForbidden: () =>
+    new AppError(
+      "auth.token_exchange_forbidden",
+      403,
+      "短期權杖不能用來換新權杖，請用機器人 API Key",
+    ),
   quota: (message = "已超過配額") => new AppError("quota.exceeded", 429, message),
+  /**
+   * 裝置配對（v8.62）：窗口沒開就送申請。
+   *
+   * 窗口是擁有者在 `/admin/keys` 按「開始配對」才開的 10 分鐘 —— 公開註冊的
+   * 唯一防護就是它。沒開＝不收件，而不是「收了但沒人理」。
+   */
+  pairingClosed: () =>
+    new AppError(
+      "pairing.closed",
+      403,
+      "配對窗口沒開：請先在平台的「API Key」頁按「開始配對」，再讓 App 送出申請",
+    ),
+  /**
+   * 已經有核准的裝置了：要換一台，必須先在平台上解除配對。
+   *
+   * 訊息**不帶裝置名稱**：這個端點不需要登入，而「跟哪一台配對」是擁有者
+   * 才該看到的資訊（頁面上有）。判斷順序也放在窗口之前 —— 已經配對時，
+   * 「窗口沒開」不是 caller 要知道的事。
+   */
+  pairingAlreadyPaired: () =>
+    new AppError(
+      "pairing.already_paired",
+      409,
+      "這台機器人已經有配對的裝置；要換一台請先在「API Key」頁解除配對",
+    ),
+  /** 待核准清單滿了（公開註冊，總要有上限）。 */
+  pairingTooMany: (limit: number) =>
+    new AppError(
+      "pairing.too_many",
+      429,
+      `待核准的裝置已經有 ${limit} 筆；請先到「API Key」頁處理（核准或拒絕）`,
+    ),
+  pairingNotFound: () => new AppError("pairing.not_found", 404, "找不到這筆配對申請"),
+  /**
+   * 簽章發過了（v8.63）。
+   *
+   * 配對成功的簽章**只發一次**：它是一張沒有期限的票，如果可以隨時用 api key
+   * 再要一張，「洩漏的 api key 什麼都打不開」就不成立了。弄丟了就是解除配對、
+   * 重新配對一次 —— 那是擁有者按一個按鈕的事，不是後門。
+   */
+  deviceTokenIssued: () =>
+    new AppError(
+      "pairing.token_issued",
+      409,
+      "這台裝置的簽章已經發過了（只發一次）：弄丟了請到「API Key」頁解除配對，再重新配對",
+    ),
   policy: (message = "請求未通過稽核", reasons?: string[]) =>
     new AppError("policy.denied", 403, message, reasons),
   agentUnavailable: (message = "Agent 暫時無法使用") =>
@@ -29,6 +107,14 @@ export const Errors = {
     new AppError("binding.invalid_config", 400, message),
   cubeUnavailable: (detail = "Cube 不可用") =>
     new AppError("cube.unavailable", 503, detail),
+  /**
+   * 語言插槽不可用：沒裝、沒綁，或綁了但載不起來。
+   *
+   * 503 是「這台沒有這個能力」，不是請求寫錯。沒綁定時呼叫會失敗 ——
+   * 介面語言退回 `zh-Hant`。
+   */
+  localeUnavailable: (message = "這台沒有可用的語言設定") =>
+    new AppError("locale.unavailable", 503, message),
   installationUnverified: (slot: string) =>
     new AppError("cube.unverified", 409, `插槽 ${slot} 的 Cube 尚未通過契約驗證`),
   cubeContractMismatch: (message = "Cube 契約與實作不匹配", details?: unknown) =>
@@ -52,6 +138,20 @@ export const Errors = {
       "assistant.unresolved",
       409,
       `這個頁面沒有對應的助手，而且預設助手（頁面對應 /）也沒有設定：${page}`,
+    ),
+  /**
+   * 助手屬於另一邊：平台助手不能用在開發入口，開發助手不能用在平台對話。
+   *
+   * 這是**設計時的隔離**在執行時的最後一道。回 403 而不是 404：助手真的存在，
+   * 只是用錯了入口 —— 講成「不存在」會讓人以為被刪掉了。
+   */
+  assistantPlaceMismatch: (place: "platform" | "dev") =>
+    new AppError(
+      "assistant.place_mismatch",
+      403,
+      place === "platform"
+        ? "這是平台助手，不能用在 /v1/runs（開發入口）：請改用開發助手。"
+        : "這是開發助手，不能用在平台對話：請改用平台助手。",
     ),
   storageQuotaExceeded: (message = "Cube 儲存空間已滿，請先清理未使用的版本") =>
     new AppError("storage.quota_exceeded", 413, message),

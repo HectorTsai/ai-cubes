@@ -30,6 +30,7 @@ function input(overrides: Partial<AssistantInput> = {}): AssistantInput {
     slug: "order-helper",
     name: "訂單助手",
     description: "只處理訂單相關問題",
+    place: "platform",
     systemPrompt: "你是訂單助手。",
     scopeDescription: "只處理訂單查詢與退款進度。",
     outOfScopeReply: "我只協助訂單相關問題。",

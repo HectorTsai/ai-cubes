@@ -24,6 +24,7 @@ function input(overrides: Partial<SkillInput> = {}): SkillInput {
     slug: "tone-formal",
     name: "正式語氣",
     description: "以正式、專業的繁體中文回覆。",
+    place: "platform",
     content: "回覆時使用正式語氣。",
     enabled: true,
     ...overrides,

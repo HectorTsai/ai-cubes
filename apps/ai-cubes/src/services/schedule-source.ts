@@ -27,7 +27,9 @@ import {
   listCubeVersions,
   verifySlotCapability,
 } from "@aicubes/kernel";
+import { normalizeSchedulePriority } from "@aicubes/kernel";
 import type { PlatformStore, ScheduleJob, ScheduleSource } from "@aicubes/kernel";
+import type { SchedulePriority } from "@aicubes/kernel";
 import type { CubeManifest, CubeVersionRecord } from "@aicubes/shared";
 import type { Deps } from "../config";
 import { resolveCubeDir, shippedCubeVersion } from "./cube-files";
@@ -77,7 +79,7 @@ function wrapCube(manifest: CubeManifest, cube: ScheduleCubeInstance): ScheduleS
     },
     async due(input) {
       const result = await (cube.due as (value: unknown) => Promise<unknown>)(input);
-      return normalizeJobs(result);
+      return normalizeDueJobs(result);
     },
     async close() {
       if (typeof cube.close === "function") await (cube.close as () => Promise<void>)();
@@ -91,12 +93,17 @@ function wrapCube(manifest: CubeManifest, cube: ScheduleCubeInstance): ScheduleS
  * Cube 是外部來源（市集的），回傳的形狀不能直接信：缺 `id`／`target` 的丟掉，
  * 寧可少跑一個工作，也不要讓一個壞值把 dispatcher 弄炸。
  */
-function normalizeJobs(result: unknown): ScheduleJob[] {
+export function normalizeDueJobs(result: unknown): ScheduleJob[] {
   if (!Array.isArray(result)) return [];
   const jobs: ScheduleJob[] = [];
   for (const item of result) {
     if (!item || typeof item !== "object") continue;
-    const job = item as { id?: unknown; target?: unknown; scheduledFor?: unknown };
+    const job = item as {
+      id?: unknown;
+      target?: unknown;
+      scheduledFor?: unknown;
+      priority?: unknown;
+    };
     if (typeof job.id !== "string" || !job.id.trim()) continue;
     if (typeof job.target !== "string" || !job.target.trim()) continue;
     jobs.push({
@@ -105,6 +112,8 @@ function normalizeJobs(result: unknown): ScheduleJob[] {
       scheduledFor: Number.isFinite(Number(job.scheduledFor))
         ? Number(job.scheduledFor)
         : Date.now(),
+      // 舊 schedule-cube 沒有 priority：預設 medium，不用跟著平台改版。
+      priority: normalizeSchedulePriority(job.priority),
     });
   }
   return jobs;
@@ -193,6 +202,8 @@ export interface ScheduleJobInfo {
   target: string;
   /** `HH:MM`（cube 自己的格式，平台不解析）。 */
   at: string;
+  /** 重要度；沒寫的舊 schedule-cube 視為 medium。 */
+  priority: SchedulePriority;
   enabled: boolean;
 }
 
@@ -213,12 +224,19 @@ function normalizeJobInfo(value: unknown): ScheduleJobInfo[] {
   const jobs: ScheduleJobInfo[] = [];
   for (const item of value) {
     if (!item || typeof item !== "object") continue;
-    const job = item as { id?: unknown; target?: unknown; at?: unknown; enabled?: unknown };
+    const job = item as {
+      id?: unknown;
+      target?: unknown;
+      at?: unknown;
+      enabled?: unknown;
+      priority?: unknown;
+    };
     if (typeof job.id !== "string" || !job.id.trim()) continue;
     jobs.push({
       id: job.id,
       target: typeof job.target === "string" && job.target.trim() ? job.target : job.id,
       at: typeof job.at === "string" && job.at.trim() ? job.at : "—",
+      priority: normalizeSchedulePriority(job.priority),
       enabled: job.enabled !== false,
     });
   }

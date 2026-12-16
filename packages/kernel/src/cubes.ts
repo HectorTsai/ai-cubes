@@ -1,4 +1,4 @@
-import { Errors, normalizeReasoningLevel } from "@aicubes/shared";
+import { Errors, capReasoningLevel, normalizeReasoningLevel } from "@aicubes/shared";
 import type {
   BindingMode,
   CubeManifest,
@@ -8,6 +8,7 @@ import type {
   ExecutionPlan,
   InstallationStatus,
   PageModel,
+  ReasoningLevel,
   ToolSpec,
 } from "@aicubes/shared";
 import type { PlatformStore } from "./platform-store";
@@ -338,6 +339,17 @@ export const SLOT_AUDIENCE: Readonly<Record<string, readonly ExecutionLayer[]>> 
   coder: ["agent"],
 };
 
+/**
+ * 兩邊助手都能用的插槽：**能力**，不是資料。
+ *
+ * `systemone`（決策：在已給的選項裡挑一個）與 `embedding`（把文字變成向量）都不讀
+ * 平台庫，也不讀 App 的庫 —— 它們只對呼叫者給的東西做計算。所以平台助手與開發助手
+ * 都能勾，不算破例。
+ *
+ * 這份名單刻意很短：多列一顆插槽就等於說「它的資料兩邊都能看」，那要另外論證。
+ */
+export const SHARED_SLOTS: ReadonlySet<string> = new Set(["systemone", "embedding"]);
+
 /** 一個插槽給哪幾層用；沒列在 `SLOT_AUDIENCE` 就是兩層都能用。 */
 export function slotAudience(slot: string | null | undefined): ExecutionLayer[] {
   if (!slot) return ["preprocess", "agent"];
@@ -606,7 +618,12 @@ function selectSkills(
     if (skillSlug) throw Errors.skillUnavailable(skillSlug);
     return [];
   }
-  const allowed = enabledSkills.filter((skill) => assistant.skillSlugs.includes(skill.slug));
+  // 只看得到**同一邊**的 Skill：平台助手帶平台 Skill，開發助手帶開發 Skill。
+  // 舊資料或市集條目若勾到對面的 slug，這裡會讓它默默不算（不是報錯）——
+  // 一個助手的能力不該因為另一邊加了同名的 Skill 而改變。
+  const allowed = enabledSkills.filter(
+    (skill) => skill.place === assistant.place && assistant.skillSlugs.includes(skill.slug),
+  );
   if (!skillSlug) return allowed;
   const selected = allowed.filter((skill) => skill.slug === skillSlug);
   if (selected.length === 0) throw Errors.skillUnavailable(skillSlug);
@@ -636,6 +653,12 @@ export function assistantUsesTool(toolNames: readonly string[], name: string): b
  *    `SLOT_AUDIENCE` 推導）。`ask_coder` 依賴 `coder`（開放輸出）→ 只有 agent 拿得到；
  *    前處理拿到它就等於繞過「前處理只能選與轉」那條線。
  *
+ * **不看插槽的 `place`**（v8.64）：`place` 只回答「這顆插槽對外嗎、畫在哪一排」。
+ * 工具給不給這個助手，看的是它勾了沒、插槽綁了沒（`listRunnableToolSpecs()`）、
+ * 這一層能不能用（`layers`）。v8.60 刪掉 `place: "dev"` 的助手池之後，
+ * 「插槽 place → 工具歸屬」那條推導只會把工具指到一個不存在的池子（`ask_coder`
+ * 因此永遠列不進設定頁）。
+ *
  * 刻意**不看 `useTools`**：那個欄位的歷史語意是「這個助手會不會用 Skill」
  * （`selectSkills()` 在用），拿它當工具的總開關會變成「勾了工具還要再開一個開關
  * 才會動」，兩顆開關的意義記不住。工具歸工具、Skill 歸 Skill。
@@ -650,7 +673,8 @@ export function selectToolsForLayer(
 ): ToolSpec[] {
   if (!assistant) return [];
   return tools.filter(
-    (tool) => toolLayers(tool).includes(layer) && assistantUsesTool(assistant.toolNames, tool.name),
+    (tool) =>
+      toolLayers(tool).includes(layer) && assistantUsesTool(assistant.toolNames, tool.name),
   );
 }
 
@@ -663,6 +687,25 @@ export function selectToolsForLayer(
  */
 export function toolLayers(tool: ToolSpec): ExecutionLayer[] {
   return tool.layers && tool.layers.length > 0 ? tool.layers : ["preprocess", "agent"];
+}
+
+/**
+ * 這一次執行的推理強度（v8.69）。
+ *
+ * 助手設的是**期望值**（助手可能從市集下載、設計時不知道實際模型；AI 模型也隨時
+ * 可能更換）；AI 插槽的 `defaultReasoning` 是**上限**（管理者給這台 AI 的等級）。
+ * 計畫送出的是兩者中較低的一級：助手設得比上限高時，以上限為準。端點參數最後仍由
+ * AI Cube 依那顆模型的能力表換算（例如只支援開／關的模型再把低映成關）。
+ * 沒有助手（系統／API 直接跑）時就用 AI 插槽的預設。
+ */
+export function planReasoning(
+  assistantReasoning: ReasoningLevel | null | undefined,
+  aiDefaultReasoning: unknown,
+): ReasoningLevel {
+  const ceiling = normalizeReasoningLevel(aiDefaultReasoning);
+  return assistantReasoning === null || assistantReasoning === undefined
+    ? ceiling
+    : capReasoningLevel(assistantReasoning, ceiling);
 }
 
 export async function resolveExecutionPlan(
@@ -706,10 +749,10 @@ export async function resolveExecutionPlan(
   return {
     runId,
     tenantId: "local",
-    // 推理強度由助手決定（v1.96）：平台只傳「意圖」的四級，AI Cube 再依那顆模型的
-    // 能力檔（`_capabilities`）決定實際要關掉、打開或送哪一級。
-    // 沒有助手時（系統／API 直接跑）用 AI Cube 設定的預設等級。
-    reasoning: assistant?.reasoning ?? normalizeReasoningLevel(ai.config.defaultReasoning),
+    // 推理強度（v8.69）：助手設的是期望值，AI 插槽的預設是上限 —— 取兩者較低的一級；
+    // 平台只傳四級意圖，AI Cube 再依那顆模型的能力檔（`_capabilities`）決定實際要
+    // 關掉、打開或送哪一級。沒有助手時（系統／API 直接跑）用 AI 插槽的預設等級。
+    reasoning: planReasoning(assistant?.reasoning, ai.config.defaultReasoning),
     assistant: assistant
       ? {
           slug: assistant.slug,

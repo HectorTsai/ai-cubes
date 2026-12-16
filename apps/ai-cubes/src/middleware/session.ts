@@ -4,6 +4,7 @@ import { Errors } from "@aicubes/shared";
 import type { SessionUser } from "@aicubes/shared";
 import { getSessionUser } from "@aicubes/kernel";
 import type { Deps } from "../config";
+import { t } from "../i18n";
 
 export const SESSION_COOKIE = "cf_session";
 
@@ -29,6 +30,8 @@ export function clearSessionCookie(c: Context): void {
 export interface AppEnv {
   Variables: {
     user: SessionUser | null;
+    /** 這個請求的介面語言（`middleware/locale.ts` 設；見 `i18n.ts` 的說明）。 */
+    locale: string;
   };
 }
 
@@ -65,6 +68,6 @@ export function requireUser(c: Context<AppEnv>): SessionUser {
  */
 export function requireOwner(c: Context<AppEnv>): SessionUser {
   const user = requireUser(c);
-  if (user.role !== "owner") throw Errors.forbidden("僅限擁有者");
+  if (user.role !== "owner") throw Errors.forbidden(t("僅限擁有者"));
   return user;
 }

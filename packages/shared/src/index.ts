@@ -1,4 +1,5 @@
 export * from "./types";
+export * from "./locale";
 export * from "./schemas";
 export * from "./semver";
 export * from "./errors";

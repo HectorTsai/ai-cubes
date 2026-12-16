@@ -3,7 +3,7 @@
   "id": "official.db.sqlite",
   "name": "SQLite 資料庫",
   "nameEn": "sqlite-db-cube",
-  "version": "1.5.0",
+  "version": "1.7.0",
   "type": "db-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
@@ -32,7 +32,7 @@
   },
   "owner": "Ai-Cubes",
   "license": "internal",
-  "description": "資料庫插槽的預設綁定。平台的系統資料存在這個本機檔案裡；管理員可以改綁別的 db-cube，但那個 Cube 必須提供 db.platform 能力（exec 與交易）。開發者的業務資料是 BYO DB，不會進到這裡。",
+  "description": "資料庫插槽的預設綁定。平台的系統資料存在這個本機檔案裡；管理員可以改綁別的 db-cube，但那個 Cube 必須提供 db.platform 能力（exec 與交易）。App 的資料走文件（JSON）API：get／put／delete／find／collections；一台機器人一個檔案，資料不屬於某一把金鑰。開發者的業務資料是 BYO DB，不會進到這裡。",
   "defaultConfig": {
     "engine": "sqlite"
   },

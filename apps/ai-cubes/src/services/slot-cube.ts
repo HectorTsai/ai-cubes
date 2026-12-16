@@ -27,6 +27,11 @@
  * };
  * ```
  *
+ * 排程佇列執行時，payload 是 `ScheduleRunPayload`（`@aicubes/cube-sdk`）：
+ * `{ jobId, scheduledFor, signal, timeoutMs, deadlineAt }`。`signal` 會在期限到時
+ * abort；cube 應把它傳給 fetch／可取消的 I/O 並盡快停止。逾時後平台會標 failed、
+ * 釋放佇列名額，不再等待晚到的結果（平台規劃書 §4.16）。
+ *
  * 沒有 `run()` 的插槽不是錯誤 —— 它只是不能被排程呼叫。呼叫端會拿到
  * `unsupported: true`，記一行警告、不影響其他工作。
  *
@@ -55,6 +60,7 @@ import type { InstallationView } from "@aicubes/kernel";
 import type { Deps } from "../config";
 import { resolveCubeDir } from "./cube-files";
 import { resolveCubeRuntime } from "./cube-runtime";
+import { buildSlotHandles } from "./slot-handles";
 
 /** cube 的執行期物件。只有排程相關的欄位有型別，其餘照原樣保存。 */
 export interface SlotCubeInstance {
@@ -81,6 +87,10 @@ export interface SlotCubeHandle {
 
 /**
  * 載入一個插槽目前綁定的 cube。
+ *
+ * **不把呼叫端的憑證交給 cube**：一台機器人一個 App，資料屬於這台機器人，
+ * 跟「哪一把金鑰打的」無關。金鑰只在平台這一層驗，cube 拿到的是設定、密鑰與
+ * 資料目錄。
  *
  * 回 `null` 的分三種，訊息都寫在 log 裡：
  * - 插槽沒有平台綁定；
@@ -134,7 +144,7 @@ export async function loadSlotCube(deps: Deps, slot: string): Promise<SlotCubeHa
         shelfDir: deps.config.paths.shelfDir,
         cubesDir: deps.config.paths.cubesDir,
       },
-      slots: {},
+      slots: buildSlotHandles(deps, resolved.manifest, { skip: slot }),
       log: (...args: unknown[]) => console.log(`[${slot}:${version.cubeId}]`, ...args),
     })) as SlotCubeInstance;
 

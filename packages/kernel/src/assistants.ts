@@ -2,7 +2,7 @@ import type { PlatformStore } from "./platform-store";
 import { resourceContentHash } from "./resource-source";
 import type { ResourceSourceMeta } from "./resource-source";
 import { Errors, newId, normalizeReasoningLevel } from "@aicubes/shared";
-import type { PageModel, ReasoningLevel } from "@aicubes/shared";
+import type { PageModel, ReasoningLevel, ResourcePlace } from "@aicubes/shared";
 
 /**
  * Assistant 是「唯一面對使用者的入口層」（規劃書 §8.1）。
@@ -52,6 +52,8 @@ export interface AssistantRecord {
   slug: string;
   name: string;
   description: string;
+  /** 平台自己的助手，還是開發環境的（見 `RESOURCE_PLACES`）。建立後不改。 */
+  place: ResourcePlace;
   systemPrompt: string;
   scopeDescription: string;
   outOfScopeReply: string;
@@ -62,7 +64,10 @@ export interface AssistantRecord {
   allowedModalities: string[];
   maxInputBytes: number;
   maxMessages: number;
-  /** 推理強度：`auto`＝交給模型；`off`＝直接回答（見 `assistantSchema`）。 */
+  /**
+   * 推理強度（期望值，`none`／`low`／`medium`／`high`）：助手希望模型想多少。
+   * 執行時以 AI 插槽的 `defaultReasoning` 為上限收斂（`planReasoning()`，v8.69）。
+   */
   reasoning: ReasoningLevel;
   history: AssistantHistory;
   enabled: boolean;
@@ -82,6 +87,7 @@ interface AssistantRow {
   slug: string;
   name: string;
   description: string;
+  place: string | null;
   system_prompt: string;
   scope_description: string;
   out_of_scope_reply: string;
@@ -143,6 +149,8 @@ function mapAssistant(row: AssistantRow): AssistantRecord {
     slug: row.slug,
     name: row.name,
     description: row.description,
+    // 舊資料列與市集條目都是平台的內容；只有開發管理頁會寫 `dev`。
+    place: row.place === "dev" ? "dev" : "platform",
     systemPrompt: row.system_prompt,
     scopeDescription: row.scope_description,
     outOfScopeReply: row.out_of_scope_reply,
@@ -165,10 +173,21 @@ function mapAssistant(row: AssistantRow): AssistantRecord {
   };
 }
 
-export async function listAssistants(store: PlatformStore): Promise<AssistantRecord[]> {
-  return (await store.all<AssistantRow>("SELECT * FROM assistants ORDER BY name")).map(
-    mapAssistant,
-  );
+/**
+ * 列出助手。`place` 省略＝全部（市集與工具需要看到兩邊），傳了就只列那一邊
+ * （平台助手頁／開發助手頁各看各的）。
+ */
+export async function listAssistants(
+  store: PlatformStore,
+  place?: ResourcePlace,
+): Promise<AssistantRecord[]> {
+  const rows = place
+    ? await store.all<AssistantRow>(
+        "SELECT * FROM assistants WHERE place = ? ORDER BY name",
+        place,
+      )
+    : await store.all<AssistantRow>("SELECT * FROM assistants ORDER BY name");
+  return rows.map(mapAssistant);
 }
 
 export async function getAssistant(
@@ -191,6 +210,8 @@ export interface AssistantInput {
   slug: string;
   name: string;
   description: string;
+  /** 建立時必填；更新時**刻意忽略**（換邊＝換一個助手，見 `RESOURCE_PLACES`）。 */
+  place: ResourcePlace;
   systemPrompt: string;
   scopeDescription: string;
   outOfScopeReply: string;
@@ -220,14 +241,15 @@ export async function createAssistant(
   const now = Date.now();
   await store.run(
     `INSERT INTO assistants
-      (id, slug, name, description, system_prompt, scope_description, out_of_scope_reply,
+      (id, slug, name, description, place, system_prompt, scope_description, out_of_scope_reply,
        skill_slugs, use_tools, tool_names, allowed_modalities, max_input_bytes, max_messages,
        history_json, reasoning, enabled, created_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     input.slug,
     input.name,
     input.description,
+    input.place ?? "platform",
     input.systemPrompt,
     input.scopeDescription,
     input.outOfScopeReply,
@@ -256,6 +278,7 @@ export async function updateAssistant(
   if (!existing) throw Errors.notFound("assistant 不存在");
   const duplicate = await getAssistantBySlug(store, input.slug);
   if (duplicate && duplicate.id !== id) throw Errors.badRequest("此 assistant slug 已存在");
+  // `place` 不在 UPDATE 裡：建立後不改。換邊等於換一組工具與 Skill，不是換一個欄位。
   await store.run(
     `UPDATE assistants
         SET slug = ?, name = ?, description = ?, system_prompt = ?, scope_description = ?,
@@ -313,7 +336,7 @@ export async function deleteAssistant(store: PlatformStore, id: string): Promise
  * 1. 管理員勾一顆工具就被標成「本機分支」，之後市集有新版反而不能更新；
  * 2. 市集 payload 的 `toolNames`（通常空陣列）會在更新時把管理員的選擇清掉。
  */
-export function hashAssistantContent(input: AssistantInput): string {
+export function hashAssistantContent(input: Omit<AssistantInput, "place">): string {
   return resourceContentHash([
     input.slug,
     input.name,
@@ -384,15 +407,16 @@ export async function installAssistant(
     const id = newId("ast");
     await store.run(
       `INSERT INTO assistants
-        (id, slug, name, description, system_prompt, scope_description, out_of_scope_reply,
+        (id, slug, name, description, place, system_prompt, scope_description, out_of_scope_reply,
          skill_slugs, use_tools, tool_names, allowed_modalities, max_input_bytes, max_messages,
          history_json, reasoning, enabled, source, source_version, source_hash, created_by,
          created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       input.slug,
       input.name,
       input.description,
+      input.place ?? "platform",
       input.systemPrompt,
       input.scopeDescription,
       input.outOfScopeReply,
@@ -675,6 +699,8 @@ function renderPageFacts(facts: string[]): string[] {
 
 const DEFAULT_ASSISTANT: AssistantInput = {
   slug: "basic-chat",
+  // 官方預設助手是平台自己的（它會出現在右側面板的全站預設）。
+  place: "platform",
   name: "預設聊天助手",
   description: "全域預設的純聊天助手，不使用任何工具或 skill。",
   systemPrompt: `你是 Ai-Cubes 平台的預設聊天助手。

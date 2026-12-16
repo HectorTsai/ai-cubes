@@ -1,6 +1,14 @@
 import { z } from "zod";
+import { DEFAULT_LOCALE, normalizeLocale, normalizeLocales } from "./locale";
 import { satisfies, validRange } from "./semver";
-import { SLOT_PLACES, REASONING_LEVELS, normalizeReasoningLevel } from "./types";
+import {
+  SLOT_PLACES,
+  SLOT_PARTS,
+  REASONING_LEVELS,
+  RESOURCE_PLACES,
+  legacySlotPlace,
+  normalizeReasoningLevel,
+} from "./types";
 import type { CubeCapability } from "./types";
 
 /** 開放式類型：任何 `<slot>-cube`，例如 sandbox-cube。 */
@@ -8,16 +16,43 @@ const cubeTypeSchema = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]*-cube$/, "type 必須是 <slot>-cube 格式");
 
+/**
+ * 語言碼（BCP-47）：只驗形狀，收斂成 `zh-Hant` 這種寫法後輸出。
+ *
+ * 不列白名單的原因見 `locale.ts` 檔頭。這裡的 `transform` 是刻意的：使用者輸入
+ * `zh_hant`、`EN-us` 都存成同一個字，才不會出現「設定頁寫 `zh-Hant`、manifest 寫
+ * `zh_hant`、翻譯快取 key 又是第三種」這種沒有錯誤訊息的不一致。
+ */
+export const localeSchema = z
+  .string()
+  .trim()
+  .max(35)
+  .refine((value) => normalizeLocale(value) !== null, "語言碼要用 BCP-47（例：zh-Hant、en、ja）")
+  .transform((value) => normalizeLocale(value) as string);
+
+/** 一串語言碼：去壞值、去重（不分大小寫）、保留順序。 */
+export const localeListSchema = z
+  .array(localeSchema)
+  .min(1)
+  .max(16)
+  .transform((tags) => normalizeLocales(tags));
+
 /** 插槽識別碼：核心插槽或市集下載的選配插槽（如 sandbox、backup、comms）。 */
 export const slotSchema = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{1,40}$/, "slot 只能使用小寫英數字與連字號");
 
 /**
- * 插槽的歸屬群組（`head`／`platform`／`dev`）。值域就是 `SLOT_PLACES`，沒有舊值可
- * 接受：身體部位那一套（`body`／`rack`…）已經從程式與資源檔一起移除。
+ * 插槽**對不對外**（`platform`／`public`）。值域就是 `SLOT_PLACES`。
+ *
+ * 舊值（v8.65 之前的 `dev`／`head`）在進來之前就被 `slotDefinitionSchema` 的
+ * preprocess 換掉了（`legacySlotPlace()`），所以這裡不必接受它們；不認識的值
+ * 仍然照樣被擋下來。
  */
 const slotPlaceSchema = z.enum(SLOT_PLACES);
+
+/** 畫在機器人哪個部位（`head`／`body`）；純畫面，見 `SLOT_PARTS`。 */
+const slotPartSchema = z.enum(SLOT_PARTS);
 
 /**
  * 英文副名：顯示在中文名下面那一行的小字（全小寫 kebab-case）。
@@ -122,6 +157,17 @@ export const cubeManifestSchema = z
     entitlement: resourceEntitlementSchema.optional(),
     license: z.string().max(120).optional(),
     description: z.string().max(2000).optional(),
+    /**
+     * 這顆 Cube **介面**支援哪些語言（`["zh-Hant","en"]`）。
+     *
+     * 講的是「我的按鈕與提示有哪些語言」，不是「我的翻譯引擎能翻幾種」—— 後者是
+     * 翻譯插槽的事，兩百多種語言都在那裡。這個欄位只管**介面**協商，不限制
+     * 平台翻得動的語言：把使用者訊息翻成 200 種語言是完全正當的用法。
+     *
+     * 不填＝跟站台一樣（`supportedLocales`）。填了就只在這些語言裡協商，所以
+     * 「只支援三種語言」的 App 不必假裝支援兩百種。
+     */
+    locales: localeListSchema.optional(),
     defaultConfig: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
@@ -140,14 +186,6 @@ export const loginSchema = z
   .object({
     email: z.string().email().max(200),
     password: z.string().min(1).max(128),
-  })
-  .strict();
-
-export const apiKeyCreateSchema = z
-  .object({
-    name: z.string().min(1).max(60),
-    scopes: z.array(z.enum(["runs:create", "runs:read", "models:list"])).min(1),
-    expiresInDays: z.coerce.number().int().min(0).max(3650).optional().default(0),
   })
   .strict();
 
@@ -212,6 +250,21 @@ export const runRequestSchema = z
 
 export type RunRequest = z.infer<typeof runRequestSchema>;
 
+/**
+ * `POST /v1/token` 的請求（v8.61）：用機器人 API Key 換一張短期存取權杖。
+ *
+ * `scopes` 不給＝沿用根金鑰的全部權限（前端最省事；要收窄就得自己列）。
+ * `ttl` 是秒，會被收進 60–3600（沒給＝900）。
+ */
+export const accessTokenRequestSchema = z
+  .object({
+    scopes: z.array(z.string().min(1).max(64)).min(1).max(16).optional(),
+    ttl: z.number().int().positive().optional(),
+  })
+  .strict();
+
+export type AccessTokenRequest = z.infer<typeof accessTokenRequestSchema>;
+
 export const platformBindingSchema = z
   .object({
     slot: slotSchema,
@@ -275,6 +328,27 @@ const slotExtraLinkSchema = z
   .strict();
 
 /**
+ * 舊定義的 `place`（v8.65 之前的 `dev`／`head`）換成現在的值，再交給 schema 驗。
+ *
+ * 為什麼要在 schema 的入口換、而不是只在資料庫讀取時換：貨架上還留著舊版的
+ * `slot.*.zip`，安裝舊版走的是同一支 `installSlot()`，那份 payload 也是舊值。
+ * 換完之後才進 `.strict()` 的驗證，所以**不認識的值仍然照樣被擋下來** ——
+ * 這裡只放行「以前真的寫過」的兩個值，不是放寬成任何字串。
+ */
+function migrateSlotPlace(raw: unknown): unknown {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
+  const input = raw as Record<string, unknown>;
+  const mapped = legacySlotPlace(input.place);
+  if (!mapped) return raw;
+  const next: Record<string, unknown> = { ...input, place: mapped.place };
+  if (mapped.part) next.part = input.part ?? mapped.part;
+  // `public` 的插槽不畫在頭或身上（一律在下方那一排），留著 `part` 只會被讀成
+  // 「這顆有指定位置」—— 直接丟掉，讓資料跟畫面對得上。
+  if (mapped.place === "public") delete next.part;
+  return next;
+}
+
+/**
  * 插槽定義（市集 `kind: "slot"` 資源的 payload）。
  *
  * 插槽是「型別 ＋ API ＋ 幾個平台個性」：吃哪種 cube type、綁定時必須提供
@@ -283,27 +357,31 @@ const slotExtraLinkSchema = z
  *
  * 這份定義存在 `slots`，由市集安裝與更新 —— 平台程式碼不再硬編任何插槽。
  */
-export const slotDefinitionSchema = z
-  .object({
-    key: slotSchema,
-    name: z.string().min(1).max(80),
-    nameEn: nameEnSchema.optional(),
-    hint: z.string().max(500).default(""),
-    cubeType: cubeTypeSchema,
-    core: z.boolean().default(false),
-    place: slotPlaceSchema,
-    capabilities: z.array(capabilitySchema).max(16).default([]),
-    optionalCapabilities: z.array(capabilitySchema).max(16).default([]),
-    /**
-     * 插槽自己的附屬頁面（例：`audit` → `/admin/audit`「稽核紀錄」）。
-     *
-     * 一個插槽可以有多條：Cube 會越來越複雜，加頁面不該再改一次契約。
-     * 上限 8 條是畫面（chip 寬 132px、往下疊）能好好容納的數量。
-     */
-    extraLinks: z.array(slotExtraLinkSchema).max(8).default([]),
-    sortOrder: z.number().int().min(0).max(10000).default(100),
-  })
-  .strict();
+export const slotDefinitionSchema = z.preprocess(
+  migrateSlotPlace,
+  z
+    .object({
+      key: slotSchema,
+      name: z.string().min(1).max(80),
+      nameEn: nameEnSchema.optional(),
+      hint: z.string().max(500).default(""),
+      cubeType: cubeTypeSchema,
+      core: z.boolean().default(false),
+      place: slotPlaceSchema,
+      part: slotPartSchema.optional(),
+      capabilities: z.array(capabilitySchema).max(16).default([]),
+      optionalCapabilities: z.array(capabilitySchema).max(16).default([]),
+      /**
+       * 插槽自己的附屬頁面（例：`audit` → `/admin/audit`「稽核紀錄」）。
+       *
+       * 一個插槽可以有多條：Cube 會越來越複雜，加頁面不該再改一次契約。
+       * 上限 8 條是畫面（chip 寬 132px、往下疊）能好好容納的數量。
+       */
+      extraLinks: z.array(slotExtraLinkSchema).max(8).default([]),
+      sortOrder: z.number().int().min(0).max(10000).default(100),
+    })
+    .strict(),
+);
 
 /** 市集 slot 資源檔的封套（與 skill / assistant 同一套格式）。 */
 export const slotResourceSchema = z
@@ -325,6 +403,13 @@ export const skillSchema = z
     description: z.string().max(500).default(""),
     content: z.string().min(1).max(40000),
     enabled: z.boolean().default(true),
+    /**
+     * 這份 Skill 屬於哪一邊（見 `RESOURCE_PLACES`）。
+     *
+     * 預設 `platform`：市集條目與既有資料都是平台的內容；開發 Skill 由開發管理頁
+     * 建立並明確寫 `dev`。助手只看得到同一個 place 的 Skill（`selectSkills()`）。
+     */
+    place: z.enum(RESOURCE_PLACES).default("platform"),
   })
   .strict();
 
@@ -363,6 +448,13 @@ export const assistantSchema = z
     name: z.string().min(1).max(80),
     nameEn: nameEnSchema.optional(),
     description: z.string().max(500).default(""),
+    /**
+     * 這個助手屬於哪一邊（見 `RESOURCE_PLACES`）。
+     *
+     * 建立後**不改**：換邊等於換一組工具與 Skill，切一個欄位會讓助手瞬間少一半能力
+     * 而畫面上看不出來。要換就複製一個新的。預設 `platform`（市集與既有資料的語意）。
+     */
+    place: z.enum(RESOURCE_PLACES).default("platform"),
     systemPrompt: z.string().min(1).max(20000),
     scopeDescription: z.string().max(2000).default(""),
     outOfScopeReply: z.string().max(500).default(""),
@@ -434,8 +526,6 @@ export const pageAssistantSchema = z
  */
 export const PLATFORM_SETTING_KEYS = {
   siteName: "site.name",
-  registration: "site.registration",
-  passwordMinLength: "auth.password_min_length",
   /**
    * 下線申請的審查方式：`manual`（預設）／`auto`。
    *
@@ -443,27 +533,74 @@ export const PLATFORM_SETTING_KEYS = {
    * 安靜地永遠是預設值。
    */
   downlineReview: "downline.review",
+  /**
+   * 沒有綁定翻譯插槽時，要不要用內建的 Google 翻譯頂著（`true` 預設）。
+   *
+   * 這一格之所以存在、而且放在設定頁：**它決定文字會不會離開這台機器**。翻譯
+   * 是介面渲染會用到的事，安靜地送到外部服務等於沒有告知；關掉之後沒綁插槽
+   * 就明講「沒有翻譯」，不會退回原文假裝翻過了。
+   *
+   * 預設開著的理由：單節點自架、擁有者就是這台機器的所有者，而沒開的話
+   * 「翻譯插槽沒綁」＝整個平台沒有翻譯，那顆插槽就變成開機前必須先解的謎。
+   */
+  translationExternal: "translation.external",
+  /**
+   * 排程佇列的四條並發設定（v8.70）：platform 存一份 JSON，形狀由
+   * `apps/ai-cubes/src/services/schedule-queue-settings.ts` 驗。放在這裡是
+   * 為了讓「鍵名」只有一份 —— 打錯字不會報錯，只會安靜地變回預設值。
+   */
+  scheduleQueue: "schedule.queue",
+  /**
+   * 站台介面的預設語言。沒協商到、或協商全部落空時用它。
+   *
+   * 它同時是 `<html lang>` 的值：這份 HTML 的內容就是這個語言寫的，宣告錯語言比
+   * 不宣告更糟（讀屏會用錯的發音規則、瀏覽器會挑錯的中文字型）。
+   */
+  defaultLocale: "site.default_locale",
+  /**
+   * 站台**真的**有翻譯的語言（預設 `zh-Hant`／`en`／`zh-Hans`；平台內建三份語言檔）。
+   *
+   * 存在的理由是「德國使用者送 `de`」：只驗形狀的協商會回 `de`，而我們沒有德文
+   * 介面。有了這份清單，`negotiateLocale()` 就只在這些語言裡挑，挑不到退回預設。
+   *
+   * 注意它講的是**介面**，不是翻譯引擎：`translation.text` 能翻 200 多種，
+   * 這裡只列「按鈕與提示有哪幾種語言」。清單多列一個平台沒有語言檔的語言不會
+   * 讓介面變那個語言 —— 語言協商會只挑真的有語言檔的語言。
+   */
+  supportedLocales: "site.supported_locales",
 } as const;
 
 export const DEFAULT_PLATFORM_SETTINGS = {
   siteName: "Ai-Cubes",
-  registration: true,
-  passwordMinLength: 8,
+  defaultLocale: DEFAULT_LOCALE,
+  supportedLocales: [DEFAULT_LOCALE, "en", "zh-Hans"] as readonly string[],
 } as const;
 
 /**
  * 系統設定的「站台」分頁。
  *
- * `passwordMinLength` 下限 8 是刻意的：註冊表單的契約（`registerSchema`）就是
- * 至少 8 碼，政策再往下只會讓表單與政策各說各話。上限 72 是 argon2/bcrypt 的
- * 常見建議值，超過沒有實際好處。
+ * 單節點只有擁有者一個帳號，沒有公開註冊（`/register` 已刪除），所以這裡沒有
+ * 「開放註冊」或密碼最短長度；擁有者密碼由 setup 精靈建立（`registerSchema`），
+ * 至少 8 碼是那張表單的契約。
  */
 export const platformSettingsSchema = z
   .object({
     siteName: z.string().trim().min(1, "站台名稱不可空白").max(60),
-    registration: z.boolean().default(true),
-    passwordMinLength: z.coerce.number().int().min(8, "密碼最短長度不可小於 8").max(72),
+    defaultLocale: localeSchema.default(DEFAULT_LOCALE),
+    supportedLocales: localeListSchema.default([DEFAULT_LOCALE, "en", "zh-Hans"]),
   })
-  .strict();
+  .strict()
+  .superRefine((value, ctx) => {
+    // 預設語言一定要在支援清單裡，否則 `negotiateLocale()` 的兩條路會打架：
+    // 協商說「只挑清單裡的」、退路說「沒有就回預設」，而預設根本不在清單裡。
+    const defaultKey = value.defaultLocale.toLowerCase();
+    if (!value.supportedLocales.some((tag) => tag.toLowerCase() === defaultKey)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["supportedLocales"],
+        message: "支援的語言必須包含預設語言",
+      });
+    }
+  });
 
 export type PlatformSettings = z.infer<typeof platformSettingsSchema>;

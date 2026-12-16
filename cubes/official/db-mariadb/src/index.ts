@@ -4,6 +4,16 @@
  * 平台不託管資料：這裡只開連線、跑語句，資料一直在使用者的伺服器上。所以這個
  * Cube 也不該有「把資料抄回平台」的行為。
  *
+ * ## 契約：插槽 API 是文件，不是 SQL
+ *
+ * App 看到的是 `get`／`put`／`delete`／`find`／`collections`（見
+ * `packages/shared/src/slot-api.ts` 的 `DB_SLOT_API`）：一份文件一列，存在
+ * `{tablePrefix}cube_documents`。**一台機器人一個資料庫（或至少一個前綴）**：
+ * 資料在同一個命名空間裡，不屬於某一把金鑰 —— 換一把 key 不會換一份資料。
+ *
+ * `query`／`select`／`exec`／交易是**平台內部**（agent 工具、稽核、migration）
+ * 用的，不在插槽 API 表裡；公開入口 `/v1/slots/db/*` 叫不到它們。
+ *
  * ## 為什麼有些地方特別囉唆
  *
  * 1. **維度一定先自己驗，不交給伺服器**。維度不符時 MariaDB 回的是
@@ -33,6 +43,7 @@
 
 import { SQL } from "bun";
 import type { ReservedSQL } from "bun";
+import { randomUUID } from "node:crypto";
 import type {
   CubeContext,
   CubeModule,
@@ -96,6 +107,13 @@ const MAX_UPSERT_ROWS = 200;
 const MAX_SEARCH_LIMIT = 100;
 /** `select` 一次最多回幾列（它是給 agent 用的唯讀查詢，不是匯出工具）。 */
 const MAX_SELECT_LIMIT = 200;
+
+/** 文件 API 的名稱：collection 與 id 都只准這些字元。 */
+const DOC_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+/** `find` 一次最多回幾份文件。 */
+const MAX_FIND_LIMIT = 200;
+/** 文件表（會接在設定的資料表前綴後面）。 */
+const DOC_TABLE = "cube_documents";
 const MAX_DIMENSIONS = 16383;
 /** 每個距離函式對應的 MariaDB 函式名稱。 */
 const METRIC_FN: Record<string, string> = {
@@ -593,6 +611,28 @@ interface ProbeContext extends CubeContext {
   confirm?: { name?: unknown; payload?: { database?: unknown } | null } | null;
 }
 
+/** 文件 API 的 collection／id：英數字、底線、減號，1–64 字。 */
+function docName(value: unknown, label: string): string {
+  const name = String(value ?? "");
+  if (!DOC_NAME.test(name)) {
+    throw new CubeError(`${label} 只能是英數字、底線或減號（1–64 字）：${name}`);
+  }
+  return name;
+}
+
+/** 一份文件一定是一個 JSON 物件；陣列與 `null` 不是「一份文件」。 */
+function readDoc(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new CubeError("doc 必須是一個 JSON 物件");
+  }
+  return value as Record<string, unknown>;
+}
+
+/** `where` 的等值比對：JSON 值逐字比，物件／陣列的順序也一致才算相等。 */
+function sameJson(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
 export default {
   /**
    * 執行時拿到的資料庫把手。
@@ -619,6 +659,77 @@ export default {
      * `INSERT` 在另一條的話，交易等於不存在（Bun 的池子就是這樣）。
      */
     const db = () => pinned ?? pool();
+
+    /** 文件表全名（不帶反引號）：設定的前綴 ＋ `cube_documents`。 */
+    function documentsTableName(): string {
+      const prefix = tablePrefixOf(config);
+      if (prefix === null) {
+        throw new CubeError(
+          `資料表前綴「${text(config.tablePrefix)}」不合法：只能用英數字與底線，最多 20 字元`,
+        );
+      }
+      return `${prefix}${DOC_TABLE}`;
+    }
+
+    /** 文件表全名（帶反引號，給 SQL 用）。 */
+    function documentsTable(): string {
+      return `\`${documentsTableName()}\``;
+    }
+
+    /**
+     * 建文件表（第一次用到才建），順便把舊版留下的 `api_key` 欄位收掉。
+     *
+     * 一份文件一列：`(collection, doc_id)` 是主鍵。同一台機器人的資料在同一個
+     * 命名空間裡；不同機器人靠不同的資料庫或 `tablePrefix` 分開。
+     */
+    let documentsReady: Promise<void> | null = null;
+    function ensureDocuments(): Promise<void> {
+      documentsReady ??= (async () => {
+        const table = documentsTableName();
+        // 舊版的表有 `api_key` 欄位（多 App 共用一個資料庫時的命名空間）。先把它
+        // 改名成備份表，建好新表再把資料併進來 —— 這條路可以重跑，中途失敗不會
+        // 弄丟資料（MariaDB 的 DDL 不是交易，所以只好讓每一步都冪等）。
+        const columns = await db().unsafe<Row[]>(
+          `SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS
+           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+          [table],
+        );
+        if (columns.some((column) => String(column.name) === "api_key")) {
+          await db().unsafe(`DROP TABLE IF EXISTS \`${table}_v1\``);
+          await db().unsafe(`RENAME TABLE \`${table}\` TO \`${table}_v1\``);
+        }
+        await db().unsafe(
+          `CREATE TABLE IF NOT EXISTS \`${table}\` (
+            collection VARCHAR(64) NOT NULL,
+            doc_id VARCHAR(64) NOT NULL,
+            body LONGTEXT NOT NULL,
+            updated_at BIGINT NOT NULL,
+            PRIMARY KEY (collection, doc_id)
+          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+        );
+
+        // 上一次遷移留下的備份表：資料併進來（舊的 key 各自一份，取最新的一份），
+        // 併完就刪掉。`ON DUPLICATE KEY` 讓這一步重跑也不會出錯。
+        const leftovers = await db().unsafe<Row[]>(
+          `SELECT TABLE_NAME AS name FROM information_schema.TABLES
+           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+          [`${table}_v1`],
+        );
+        if (leftovers.length > 0) {
+          // 同一份文件可能在舊表裡有好幾列（各把 key 各一列）：取 `updated_at`
+          // 最新的那一份。用 `VALUES()` 比時間，不依賴列的處理順序。
+          await db().unsafe(
+            `INSERT INTO \`${table}\` (collection, doc_id, body, updated_at)
+             SELECT collection, doc_id, body, updated_at FROM \`${table}_v1\`
+             ON DUPLICATE KEY UPDATE
+               body = IF(VALUES(updated_at) >= updated_at, VALUES(body), body),
+               updated_at = GREATEST(updated_at, VALUES(updated_at))`,
+          );
+          await db().unsafe(`DROP TABLE \`${table}_v1\``);
+        }
+      })();
+      return documentsReady;
+    }
 
     /**
      * 結束交易。`commit()` 與 `rollback()` 只差一個字，共用這段。
@@ -689,6 +800,120 @@ export default {
             platformDatabase: { exec: true, transaction: true },
             note: "資料在使用者自己的 MariaDB 上；平台不備份、不複製。",
           };
+        });
+      },
+
+      /**
+       * 文件 API —— 公開入口 `/v1/slots/db/*` 用的那一組。
+       *
+       * 這五個方法才是 App 看得到的 db 插槽。`query`／`select`／`exec` 是平台
+       * 內部（agent 工具、稽核、migration）用的，**不在插槽 API 表裡**，公開
+       * 入口叫不到。
+       *
+       * **資料屬於這台機器人，不屬於某一把金鑰**：同一個 `collection`／`id` 不管
+       * 用哪一把金鑰打，都是同一份文件。這裡沒有 DDL、沒有欄位、沒有遷移 ——
+       * 文件是 JSON，引擎只負責存。
+       */
+      get(input: { collection?: unknown; id?: unknown } = {}) {
+        return run(async () => {
+          const collection = docName(input.collection, "collection");
+          const id = docName(input.id, "id");
+          await ensureDocuments();
+          const rows = await db().unsafe<Row[]>(
+            `SELECT body FROM ${documentsTable()} WHERE collection = ? AND doc_id = ?`,
+            [collection, id],
+          );
+          const body = rows[0]?.body;
+          return {
+            id,
+            doc: typeof body === "string" ? (JSON.parse(body) as Record<string, unknown>) : null,
+          };
+        });
+      },
+
+      put(input: { collection?: unknown; id?: unknown; doc?: unknown } = {}) {
+        return run(async () => {
+          const collection = docName(input.collection, "collection");
+          const doc = readDoc(input.doc);
+          const id =
+            input.id === undefined || input.id === null || input.id === ""
+              ? randomUUID()
+              : docName(input.id, "id");
+          const body = JSON.stringify(doc);
+          await ensureDocuments();
+          const existing = await db().unsafe<Row[]>(
+            `SELECT 1 AS ok FROM ${documentsTable()} WHERE collection = ? AND doc_id = ?`,
+            [collection, id],
+          );
+          const now = Date.now();
+          await db().unsafe(
+            `INSERT INTO ${documentsTable()} (collection, doc_id, body, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE body = ?, updated_at = ?`,
+            [collection, id, body, now, body, now],
+          );
+          return { id, created: existing.length === 0 };
+        });
+      },
+
+      delete(input: { collection?: unknown; id?: unknown } = {}) {
+        return run(async () => {
+          const collection = docName(input.collection, "collection");
+          const id = docName(input.id, "id");
+          await ensureDocuments();
+          const result = (await db().unsafe(
+            `DELETE FROM ${documentsTable()} WHERE collection = ? AND doc_id = ?`,
+            [collection, id],
+          )) as { affectedRows?: number } | undefined;
+          return { id, deleted: Number(result?.affectedRows ?? 0) > 0 };
+        });
+      },
+
+      find(
+        input: {
+          collection?: unknown;
+          where?: unknown;
+          limit?: unknown;
+          offset?: unknown;
+        } = {},
+      ) {
+        return run(async () => {
+          const collection = docName(input.collection, "collection");
+          const where =
+            input.where === undefined || input.where === null ? {} : readDoc(input.where);
+          const limit = Math.min(Math.max(Number(input.limit ?? 50) || 50, 1), MAX_FIND_LIMIT);
+          const offset = Math.max(Number(input.offset ?? 0) || 0, 0);
+          await ensureDocuments();
+          const rows = await db().unsafe<Row[]>(
+            `SELECT doc_id, body FROM ${documentsTable()}
+             WHERE collection = ?
+             ORDER BY updated_at DESC, doc_id ASC`,
+            [collection],
+          );
+          const matched = rows
+            .map((row) => ({
+              id: String(row.doc_id ?? ""),
+              doc: JSON.parse(String(row.body ?? "{}")) as Record<string, unknown>,
+            }))
+            .filter((entry) =>
+              Object.entries(where).every(([key, value]) => sameJson(entry.doc[key], value)),
+            );
+          const docs = matched.slice(offset, offset + limit);
+          return {
+            docs,
+            count: matched.length,
+            truncated: offset + docs.length < matched.length,
+          };
+        });
+      },
+
+      collections() {
+        return run(async () => {
+          await ensureDocuments();
+          const rows = await db().unsafe<Row[]>(
+            `SELECT DISTINCT collection FROM ${documentsTable()} ORDER BY collection ASC`,
+          );
+          return { collections: rows.map((row) => String(row.collection ?? "")) };
         });
       },
 

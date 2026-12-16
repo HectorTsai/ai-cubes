@@ -9,19 +9,22 @@
  * 跟 `schedule` 插槽的分工：
  *
  * - `schedule` 插槽決定「幾點做什麼工作」（稽核清理、資源庫打掃…），沒綁就沒有工作。
- * - 這裡的工作**不受插槽綁定影響**：例如「有沒有上線同意我的申請」——
- *   那件事跟排程插槽一點關係都沒有，沒綁排程也該發生。
+ * - 這裡的工作**不受插槽綁定影響**：例如「有沒有上線同意我的申請」或「排程佇列
+ *   的歷史清理」—— 那些事跟排程插槽一點關係都沒有，沒綁排程也該發生。
  *
  * 失敗一律吞掉（記一行 log）：週期工作壞掉不該讓稽核清理也停擺。
  */
 import type { Deps } from "../config";
+import { enqueueDailyScheduleQueuePrune } from "./schedule-queue";
 import { checkUplineApplication } from "./upline-application";
 
 /**
  * 跑一輪平台週期工作。
  *
- * 目前只有一件：上線申請的狀態。它自己會判斷「有沒有在等的申請」「是不是才剛問過」，
- * 所以這裡不需要額外的排程表。
+ * 目前兩件：上線申請的狀態，以及每天排一次排程佇列的歷史清理。前者自己會判斷
+ * 「有沒有在等的申請」「是不是才剛問過」，後者由 `enqueueDailyScheduleQueuePrune()`
+ * 判斷「今天做過了沒」，所以這裡不需要額外的排程表。歷史清理放在這裡而不是
+ * schedule-cube：它是平台自己的資料，不該因為沒綁排程插槽就永遠不清。
  */
 export async function runPeriodicTasks(deps: Deps): Promise<void> {
   try {
@@ -31,5 +34,11 @@ export async function runPeriodicTasks(deps: Deps): Promise<void> {
     }
   } catch (error) {
     console.error("[upline] 查詢申請狀態時發生未預期的錯誤：", (error as Error).message);
+  }
+  try {
+    const queued = await enqueueDailyScheduleQueuePrune(deps);
+    if (queued) console.log("[schedule-queue] 已排入每日歷史清理");
+  } catch (error) {
+    console.error("[schedule-queue] 排入每日歷史清理失敗：", (error as Error).message);
   }
 }

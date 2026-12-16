@@ -15,8 +15,8 @@
  * ## 契約（`schedule.job@1.0`）
  *
  * - `due({ now, since })` —— 回傳 `(since, now]` 之間到期的 `{ id, target,
- *   scheduledFor }`。`since` 是 `null` 代表剛開機：`runOnStart` 為真時補回
- *   今天那次，為假時回空陣列。同一個工作一天最多回一次，重啟不會重複執行。
+ *   scheduledFor, priority }`。`since` 是 `null` 代表剛開機：`runOnStart` 為真時
+ *   補回今天那次，為假時回空陣列。同一個工作一天最多回一次，重啟不會重複執行。
  * - `describe()` —— 顯示用的時間表（driver、時區、每個工作的下一次時間）。
  * - `close()` —— 沒有資源要收，留著是契約要求。
  *
@@ -36,6 +36,12 @@
  * 並把收得掉的貼法收乾淨（全形數字／冒號、`9:05` 補零、缺 `enabled` 補 `true`）。
  * 判定規則跟 `create()` 用的完全一致（`AT`、`splitTarget()` 的點規則），所以
  * 「存得進去」與「跑得起來」是同一件事。
+ *
+ * ## 重要度（v1.3.0）
+ *
+ * `priority` 是 `low`／`medium`／`high`，缺省是 `medium`；平台排程佇列用它決定
+ * 進高／中／低哪一條 queue。**平台動作（`storage.cleanup`、`audit.purge`）一律
+ * 走 system，不看這個值**。舊資料沒有 priority 時照 medium 跑。
  *
  * ## 時區
  *
@@ -58,11 +64,15 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** `HH:MM`（24 小時制，允許 9:05 這種不補零的寫法）。 */
 const AT = /^([01]?\d|2[0-3]):([0-5]\d)$/;
 
+const PRIORITIES = ["low", "medium", "high"] as const;
+type Priority = (typeof PRIORITIES)[number];
+
 /** 設定裡的一筆工作（schema 宣告的形狀）。 */
 interface JobConfig {
   id?: unknown;
   target?: unknown;
   at?: unknown;
+  priority?: unknown;
   enabled?: unknown;
 }
 
@@ -72,6 +82,7 @@ export interface DailyJob {
   target: string;
   minutes: number;
   at: string;
+  priority: Priority;
   enabled: boolean;
 }
 
@@ -86,6 +97,7 @@ export interface DueJob {
   id: string;
   target: string;
   scheduledFor: number;
+  priority: Priority;
 }
 
 /**
@@ -140,6 +152,7 @@ function normalizeJobs(raw: unknown): DailyJob[] {
       target,
       minutes,
       at: formatAt(minutes),
+      priority: normalizePriority(item.priority),
       enabled: item.enabled !== false,
     });
   }
@@ -158,6 +171,11 @@ function isTargetLike(target: string): boolean {
   if (/\s/.test(target)) return false;
   const dot = target.indexOf(".");
   return dot > 0 && dot < target.length - 1;
+}
+
+/** 缺值／看不懂的重要度都當 medium（舊資料不用重存就能跑）。 */
+function normalizePriority(value: unknown): Priority {
+  return value === "low" || value === "medium" || value === "high" ? value : "medium";
 }
 
 /** 某一天的第 `minutes` 分鐘（本地時區），回 epoch ms。 */
@@ -197,6 +215,7 @@ export default {
             id: job.id,
             target: job.target,
             at: job.at,
+            priority: job.priority,
             enabled: job.enabled,
             nextRunAt: nextRun(now, job.minutes),
           })),
@@ -215,12 +234,29 @@ export default {
         const dueJobs: DueJob[] = [];
         for (const job of jobs) {
           if (!job.enabled) continue;
-          let at = atOfDay(now, job.minutes);
-          // 今天這個時間還沒到 → 最近一次到期是昨天。
-          if (at > now) at -= DAY_MS;
-          const reached = since === null ? runOnStart : at > since;
-          if (!reached) continue;
-          dueJobs.push({ id: job.id, target: job.target, scheduledFor: at });
+          const todayAt = atOfDay(now, job.minutes);
+          if (since === null) {
+            // 剛開機／剛接上來源：runOnStart 只補「今天已經到過」的那一次。
+            // 今天還沒到的不要提前跑（昨天那次不是今天的工作；提前跑會讓
+            // 半夜的測試在白天被觸發）。已到過的用今天的 scheduledFor。
+            if (!runOnStart || todayAt > now) continue;
+            dueJobs.push({
+              id: job.id,
+              target: job.target,
+              scheduledFor: todayAt,
+              priority: job.priority,
+            });
+            continue;
+          }
+          // 今天這個時間還沒到 → 最近一次到期是昨天（那一次可能在 since 之後）。
+          const at = todayAt > now ? todayAt - DAY_MS : todayAt;
+          if (at <= since) continue;
+          dueJobs.push({
+            id: job.id,
+            target: job.target,
+            scheduledFor: at,
+            priority: job.priority,
+          });
         }
         return dueJobs;
       },
@@ -253,6 +289,9 @@ export default {
       return {
         ...job,
         at: minutes === null ? normalizeAt(job.at) : formatAt(minutes),
+        // 舊資料沒有 priority 時補 medium；有寫但看不懂的值原樣留著，讓
+        // saveSetting() 在存檔時指出來（不要偷偷改成 medium）。
+        priority: job.priority === undefined ? "medium" : job.priority,
         enabled: job.enabled !== false,
       };
     });
@@ -342,10 +381,23 @@ export default {
         errors.push({ key: "jobs", message: `${where} 的 enabled 只能是 true 或 false` });
       }
 
+      if (
+        job.priority !== undefined &&
+        job.priority !== "low" &&
+        job.priority !== "medium" &&
+        job.priority !== "high"
+      ) {
+        errors.push({
+          key: "jobs",
+          message: `${where} 的 priority 只能是 low、medium 或 high（沒填＝medium；平台動作一律走 system）`,
+        });
+      }
+
       normalized.push({
         id,
         target,
         at: minutes === null ? normalizeAt(job.at) : formatAt(minutes),
+        priority: normalizePriority(job.priority),
         enabled: job.enabled !== false,
       });
     });

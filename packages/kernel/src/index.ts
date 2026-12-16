@@ -5,6 +5,7 @@ export * from "./schema";
 export * from "./settings";
 export * from "./crypto";
 export * from "./auth";
+export * from "./devices";
 export * from "./downlines";
 export * from "./audit";
 export * from "./audit-sink";

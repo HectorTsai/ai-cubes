@@ -1,13 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ReAct 代理設定",
+  "description": "這個插槽沒有可設定的欄位：模型與溫度在「人工智慧插槽」設定，思考強度在「助手」設定。代理只決定一輪對話怎麼用工具、怎麼收斂。",
   "type": "object",
-  "properties": {
-    "temperature": {
-      "type": "number",
-      "minimum": 0,
-      "maximum": 2
-    }
-  },
+  "properties": {},
   "additionalProperties": false
 }

@@ -2,15 +2,15 @@
   "schemaVersion": "1.0",
   "kind": "slot",
   "id": "official.slot.store",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "payload": {
     "key": "store",
     "name": "儲存插槽",
     "nameEn": "store-slot",
-    "hint": "資料與二進位檔案的儲存。官方 store-local Cube 把檔案存在這台伺服器自己的磁碟，不是你自備的 store server。",
+    "hint": "資料與二進位檔案的儲存。**不對外**（place: platform）：由需要它的 Cube 透過 `requiresSlots: [\"store\"]` 使用，匯出與備份也各是一顆 Cube。官方 store-local Cube 把檔案存在這台伺服器自己的磁碟，不是你自備的 store server。",
     "cubeType": "store-cube",
     "core": false,
-    "place": "dev",
+    "place": "platform",
     "capabilities": [
       {
         "capability": "store.provider",
@@ -18,6 +18,6 @@
       }
     ],
     "optionalCapabilities": [],
-    "sortOrder": 60
+    "sortOrder": 62
   }
 }

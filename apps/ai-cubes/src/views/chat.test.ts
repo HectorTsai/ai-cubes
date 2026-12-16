@@ -99,6 +99,29 @@ describe("右側對話面板", () => {
     expect(html).toContain("\\u003c/script\\u003e");
   });
 
+  /**
+   * 助手回的是 Markdown（v2.11.7）：氣泡用 `x-html` ＋ `chatMarkdown()` 畫成 HTML，
+   * 使用者的訊息仍然是 `x-text` —— 自己打了 `**` 就該看到 `**`，不能被當成 markup。
+   *
+   * 這裡驗的是「管線接起來了」：函式要跟著頁面送出去（不然 `x-html` 呼叫到 undefined，
+   * 氣泡會整個空掉），兩個面板都要接到同一個渲染器。
+   */
+  test("助手訊息渲染成 HTML、使用者訊息照原樣", () => {
+    const html = page();
+    expect(html).toContain('x-html="chatMarkdown(message.content)"');
+    expect(html).toContain("message.role === 'assistant'");
+    expect(html).toContain("message.role !== 'assistant'");
+    expect(html).toContain("function chatMarkdown(raw)");
+    expect(html).toContain("chatMarkdown: chatMarkdown,");
+    // 容器 class 由 SHELL_CSS 定義（x-html 產生的 class UnoCSS 掃不到）。
+    expect(html).toContain("chat-md break-words");
+
+    // 「試聊」面板共用同一個元件，也要一起接到渲染器。
+    const trial = inlineChatPanel({ assistant: "a", endpoint: "/app/chat", greeting: "嗨" });
+    expect(trial).toContain('x-html="chatMarkdown(message.content)"');
+    expect(trial).toContain("chat-md break-words");
+  });
+
   test("沒有 pageModel 的頁面不畫那段 JSON（不要留空標籤）", () => {
     const html = page();
     expect(html).not.toContain('id="page-model"');

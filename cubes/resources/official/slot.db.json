@@ -2,15 +2,15 @@
   "schemaVersion": "1.0",
   "kind": "slot",
   "id": "official.slot.db",
-  "version": "1.2.0",
+  "version": "1.4.0",
   "payload": {
     "key": "db",
     "name": "資料庫插槽",
     "nameEn": "db-slot",
-    "hint": "擁有者 App 的資料庫（選配）。平台自己不讀它——單節點之後平台資料在系統資料庫，這顆是給你自己的 App 用的。",
+    "hint": "擁有者 App 的資料庫（選配）。這是原料，**不對外**（place: platform）：`/v1/slots/db/*` 打不到它，App 要讀寫資料請裝／寫一顆宣告 `requiresSlots: [\"db\"]` 的 Cube（社群、商店這類 Cube 就是這樣做的），匯入與備份也各是一顆 Cube。平台自己不讀它——單節點之後平台資料在系統資料庫。",
     "cubeType": "db-cube",
     "core": false,
-    "place": "dev",
+    "place": "platform",
     "capabilities": [
       {
         "capability": "db.provider",

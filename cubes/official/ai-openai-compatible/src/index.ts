@@ -46,6 +46,9 @@ export interface AiSlotToolSpec {
  */
 export type AiReasoningLevel = "none" | "low" | "medium" | "high";
 
+/** 四級對照表的形狀：每一級要送的參數值（見 {@link AiCapabilityProfile.mapping}）。 */
+export type AiReasoningMap = Record<AiReasoningLevel, string | null>;
+
 /**
  * 上次能力偵測的結果（`cube_installations.config_json` 的 `_capabilities`）。
  *
@@ -59,6 +62,28 @@ export interface AiCapabilityProfile {
   defaultThinking: boolean;
   enable: boolean;
   disable: boolean;
+  /**
+   * 「關思考」是哪一種參數真的生效（偵測時兩種都試）。
+   *
+   * OpenAI 相容端點沒有統一開關：Ollama 只認 `reasoning_effort:"none"`
+   * （`chat_template_kwargs` 被忽略），llama.cpp／vLLM／SGLang／Lemonade 認
+   * `chat_template_kwargs.enable_thinking=false`。空陣列＝兩種都不生效（關不掉）。
+   *
+   * 選填是為了 2.4.2 之前寫進 DB 的 profile（那時只知道 `chat_template_kwargs`）；
+   * 沒有這個欄位時執行期沿用舊行為，重新偵測就會補上。
+   */
+  disableVia?: ("chat_template_kwargs" | "reasoning_effort")[];
+  /**
+   * 四級對照表：平台要的等級 → 實際送出的值（v2.4.5）。
+   *
+   * `"none"`＝送 `reasoning_effort:"none"`；`"off"`＝靠 `disableVia` 那組開關
+   * （例如 `chat_template_kwargs.enable_thinking=false`）；`"on"`＝送
+   * `enable_thinking=true`；`null`＝不送（端點預設就是它）。
+   *
+   * 選填是為了 2.4.4 之前寫進 DB 的 profile：那些沒有對照表，執行期沿用舊的四級
+   * 換算（`efforts` ＋ `disableVia`），重新偵測就會補上。
+   */
+  mapping?: AiReasoningMap;
   efforts: AiReasoningLevel[];
   summary?: string[];
   recommendedDefault?: AiReasoningLevel;
@@ -371,6 +396,26 @@ function levelOf(raw: unknown): AiReasoningLevel {
  *
  * 這樣換了模型／端點之後，舊的測試結果不會被套到新模型上。
  */
+/** 讀出四級對照表；形狀不對就當沒有（2.4.4 之前的 profile 沒有這一欄是正常的）。 */
+function readReasoningMap(raw: unknown): AiReasoningMap | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const row = raw as Record<string, unknown>;
+  const result = {} as AiReasoningMap;
+  for (const level of ["none", "low", "medium", "high"] as const) {
+    const value = row[level];
+    if (value === null) {
+      result[level] = null;
+      continue;
+    }
+    if (typeof value === "string" && value.trim()) {
+      result[level] = value.trim();
+      continue;
+    }
+    return undefined;
+  }
+  return result;
+}
+
 function readCapabilityProfile(
   raw: unknown,
   current: { baseUrl: string; model: string; extraBody: Record<string, unknown> },
@@ -396,6 +441,12 @@ function readCapabilityProfile(
         (item): item is AiReasoningLevel => item === "low" || item === "medium" || item === "high",
       )
     : [];
+  const disableVia = Array.isArray(row.disableVia)
+    ? row.disableVia.filter(
+        (item): item is DisableVia =>
+          item === "chat_template_kwargs" || item === "reasoning_effort",
+      )
+    : undefined;
   return {
     probedAt: Number(row.probedAt) || 0,
     forConfig: {
@@ -407,6 +458,8 @@ function readCapabilityProfile(
     defaultThinking: row.defaultThinking,
     enable: row.enable,
     disable: row.disable,
+    disableVia,
+    mapping: readReasoningMap(row.mapping),
     efforts,
     summary: Array.isArray(row.summary) ? row.summary.map(String) : undefined,
     recommendedDefault:
@@ -423,8 +476,8 @@ function readCapabilityProfile(
   };
 }
 
-/** 這次要送出的中性模式：`off` / `on` / `low` / `medium` / `high` / `null`（不送）。 */
-type ReasoningMode = AiReasoningLevel | "on" | "off" | null;
+/** 這次要送出的中性模式：一個 `reasoning_effort` 值／`on`／`off`／`null`（不送）。 */
+type ReasoningMode = { effort: string } | "on" | "off" | null;
 
 const EFFORT_ORDER: AiReasoningLevel[] = ["low", "medium", "high"];
 
@@ -450,14 +503,24 @@ function resolveReasoningMode(
   profile: AiCapabilityProfile | null,
 ): ReasoningMode {
   if (!profile || !profile.reasoning) return null;
+  // 有對照表就照它送：這是基本測試量出來的「這個模型吃哪個字」（Qwen4 的高＝
+  // xhigh、中＝high）。沒有對照表的舊 profile 才走下面的四級換算。
+  if (profile.mapping) {
+    const mapped = profile.mapping[level];
+    if (mapped === null) return null;
+    if (mapped === "off") return "off";
+    if (mapped === "on") return "on";
+    return { effort: mapped };
+  }
   if (level === "none") {
     if (profile.disable) return "off";
-    if (profile.efforts.length > 0) return nearestEffort("low", profile.efforts);
-    return null;
+    const nearest = profile.efforts.length > 0 ? nearestEffort("low", profile.efforts) : null;
+    return nearest ? { effort: nearest } : null;
   }
   if (profile.efforts.length > 0) {
-    if (profile.efforts.includes(level)) return level;
-    return nearestEffort(level, profile.efforts);
+    if (profile.efforts.includes(level)) return { effort: level };
+    const nearest = nearestEffort(level, profile.efforts);
+    return nearest ? { effort: nearest } : null;
   }
   if (level === "low") return profile.disable ? "off" : null;
   return profile.enable ? "on" : null;
@@ -490,18 +553,43 @@ function mergeBodyPatch(
   return body;
 }
 
+/** `disableVia` 的兩派參數名。 */
+type DisableVia = "chat_template_kwargs" | "reasoning_effort";
+
+/**
+ * 沒有 `disableVia` 的 profile（2.4.2 之前只知道這一種關法）沿用舊行為。
+ * 重新跑一次能力偵測就會補上真正的結果。
+ */
+const DEFAULT_DISABLE_VIA: DisableVia[] = ["chat_template_kwargs"];
+
 /** 中性模式 → 端點參數。`null` 代表這次不送任何推理參數。 */
 function bodyWithReasoning(
   extraBody: Record<string, unknown>,
   mode: ReasoningMode,
+  disableVia: DisableVia[] = DEFAULT_DISABLE_VIA,
 ): Record<string, unknown> {
   if (!mode) return { ...extraBody };
-  if (mode === "low" || mode === "medium" || mode === "high") {
-    // `reasoning_effort` 是 OpenAI 相容端點最常見的分級參數；不認得它的端點會忽略，
-    // 而那份「會忽略」已經在能力偵測時被記進 profile（efforts 會是空的）。
-    return { ...extraBody, reasoning_effort: mode };
+  // 對照表上的其中一級：原樣送那個字（`low`／`high`／`xhigh`／`none` 都可能）。
+  if (typeof mode === "object") return effortBody(extraBody, mode.effort);
+  if (mode === "on") {
+    return mergeBodyPatch(extraBody, { chat_template_kwargs: { enable_thinking: true } });
   }
-  return mergeBodyPatch(extraBody, { chat_template_kwargs: { enable_thinking: mode === "on" } });
+  // `off`：端點沒有統一開關（Ollama 只認 `reasoning_effort:"none"`，llama.cpp／
+  // vLLM／SGLang／Lemonade 認 `chat_template_kwargs.enable_thinking=false`）。
+  // 偵測時兩種都試過，這裡只送真的有效的那些；兩種都有效就兩個一起送。
+  let body: Record<string, unknown> = { ...extraBody };
+  for (const via of disableVia) {
+    body =
+      via === "reasoning_effort"
+        ? { ...body, reasoning_effort: "none" }
+        : mergeBodyPatch(body, { chat_template_kwargs: { enable_thinking: false } });
+  }
+  return body;
+}
+
+/** 一個 `reasoning_effort` 值：對照表上的名字原樣送（`xhigh`／`minimal` 也照送）。 */
+function effortBody(extraBody: Record<string, unknown>, effort: string): Record<string, unknown> {
+  return { ...extraBody, reasoning_effort: effort };
 }
 
 /** 一次能力探測的結果（給 `detectCapabilities()` 用）。 */
@@ -509,14 +597,80 @@ interface CapabilityProbe {
   ok: boolean;
   status?: number;
   error?: string;
+  /** 是我們自己的計時器踩的（不是端點回錯）。「想太久」的判定要用它。 */
+  timedOut?: boolean;
+  /** 太慢時主動跳過的探測（不是失敗，不能算進「逾時」）。 */
+  skipped?: boolean;
   ms: number;
   thinking: boolean;
   score: number;
   answer: string;
 }
 
-/** 能力偵測的題目：需要一點推理、答案短，才能看出「有沒有在想」。 */
-const CAPABILITY_PROBE_PROMPT = "計算 (17×23+29×7) 是多少？只回答最終數字。";
+/** 跳過的探測：`ok:false`，但不帶 `timedOut`，不會把「太慢」的判定弄髒。 */
+function skippedProbe(reason: string): CapabilityProbe {
+  return { ok: false, skipped: true, error: reason, ms: 0, thinking: false, score: 0, answer: "" };
+}
+
+/**
+ * 能力偵測的題目：要**真的讓思考預算吃緊**，不然分級量不出來。
+ *
+ * 以前是 `(17×23+29×7)`：四個等級都只想 9 個 token（連 35B 也是），於是每一顆
+ * 模型都被判成「不支援分級」—— 那張對照表等於全部空白（v2.4.5 修掉）。
+ * 換成三位數乘法之後，同一顆 Qwen4 的 low 是 57 token、預設（high）127、
+ * xhigh 162，三輪重測都一樣。
+ */
+const CAPABILITY_PROBE_PROMPT = "計算 8743×6157 是多少？只回答最終數字。";
+
+/** 對照表要試的 `reasoning_effort` 值：從最省到最強。 */
+const CAPABILITY_EFFORT_VALUES = ["minimal", "low", "medium", "high", "xhigh"] as const;
+
+/** 對照表上四級的字（summary 給人看的那一行）。 */
+const REASONING_LEVEL_LABEL: Record<AiReasoningLevel, string> = {
+  none: "關",
+  low: "低",
+  medium: "中",
+  high: "高",
+};
+
+/**
+ * 整個能力偵測的預算（毫秒）：平台的這一步上限是 120 秒。
+ *
+ * 一次偵測要送 9 個請求（基準 ×2、關 ×2、五個等級各一次），每個 4–6 秒；慢機器
+ * 上任何一個 20 秒逾時都會把總時間吃掉。留 100 秒自己收手，才不會整步被平台
+ * 砍掉、連 profile 都存不進去。
+ */
+const CAPABILITY_TOTAL_BUDGET_MS = 100_000;
+
+/** 單次能力探測的上限。 */
+const CAPABILITY_PROBE_TIMEOUT_MS = 20_000;
+
+/** 正常探測的 token 上限：要留給「思考」把答案擠掉的空間。 */
+const CAPABILITY_PROBE_MAX_TOKENS = 1024;
+
+/**
+ * 不帶參數的探測就逾時時的**有界重試**：token 上限降到 128。
+ *
+ * 為什麼要有這條：慢機器上的思考型模型（實測 2026-12-06，n305 的 `qwen3.5:2b`）
+ * 不帶參數時會一路想到 1024 個 token 才停，基準探測 20 秒逾時 → 整個偵測直接
+ * 失敗，這顆模型連「關思考」都存不進 profile。上限降到 128 之後，同一顆 12.7
+ * 秒就回來（`finish_reason=length`、`content` 空、completion 吃滿 128），單這
+ * 一步就足以證明「預設就在想」；真的只是慢的非推理模型會正常吐答案。
+ */
+const CAPABILITY_RETRY_MAX_TOKENS = 128;
+
+/** 有界重試自己的上限：128 個 token 在慢機器上也可能跑到十幾秒。 */
+const CAPABILITY_RETRY_TIMEOUT_MS = 30_000;
+
+/**
+ * 單次探測超過這個時間就算「想太久」，建議的預設推理強度要從 medium 改成 none。
+ *
+ * 為什麼要有這條：思考型模型的 `medium` 就是「開思考」，開著就會慢。實測
+ * Sage-A1.5-Loom：首字那一步 1024 個 token 全在想、一個答案字都沒吐（9.8 秒），
+ * 品質還有三題直接逾時——這時建議 `medium` 等於建議它繼續慢。8 秒是量出來的：
+ * 這台機器上正常思考的 Qwen3.6 單次探測 2–5 秒，超過 8 秒就是「一句話要想很久」。
+ */
+const CAPABILITY_SLOW_PROBE_MS = 8_000;
 
 /**
  * 偵測這顆模型的能力（設定頁「測試 AI 模型」的能力步驟）。
@@ -542,8 +696,19 @@ async function detectCapabilities(ctx: CubeContext): Promise<
     authorization: `Bearer ${apiKey}`,
   };
 
-  const probe = async (patch: Record<string, unknown>): Promise<CapabilityProbe> => {
+  // 整段偵測從這裡開始計時：每一次探測都只能用到「剩下的預算」，才不會整步被
+  // 平台的 120 秒砍掉（見 CAPABILITY_TOTAL_BUDGET_MS）。
+  const detectStarted = Date.now();
+
+  const probe = async (
+    patch: Record<string, unknown>,
+    opts: { maxTokens?: number; timeoutMs?: number } = {},
+  ): Promise<CapabilityProbe> => {
     const started = Date.now();
+    const budgetLeft = CAPABILITY_TOTAL_BUDGET_MS - (started - detectStarted);
+    if (budgetLeft < 1_500) return skippedProbe("偵測時間用完（慢模型＋太慢的端點）");
+    const timeoutMs = Math.min(opts.timeoutMs ?? CAPABILITY_PROBE_TIMEOUT_MS, budgetLeft);
+    const maxTokens = opts.maxTokens ?? CAPABILITY_PROBE_MAX_TOKENS;
     try {
       const res = await http(`${baseUrl}/chat/completions`, {
         method: "POST",
@@ -553,10 +718,10 @@ async function detectCapabilities(ctx: CubeContext): Promise<
           model,
           messages: [{ role: "user", content: CAPABILITY_PROBE_PROMPT }],
           temperature: 0,
-          max_tokens: 1024,
+          max_tokens: maxTokens,
           stream: false,
         }),
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       const text = await res.text().catch(() => "");
       const ms = Date.now() - started;
@@ -610,9 +775,13 @@ async function detectCapabilities(ctx: CubeContext): Promise<
       return { ok: true, ms, thinking, score, answer };
     } catch (cause) {
       const error = cause as { name?: string; message?: string } | null | undefined;
+      const timedOut = error?.name === "TimeoutError";
       return {
         ok: false,
-        error: error?.name === "TimeoutError" ? "逾時（20 秒）" : error?.message ?? String(cause),
+        ...(timedOut ? { timedOut: true } : {}),
+        error: timedOut
+          ? `逾時（${timeoutMs / 1000} 秒）`
+          : error?.message ?? String(cause),
         ms: Date.now() - started,
         thinking: false,
         score: 0,
@@ -623,65 +792,224 @@ async function detectCapabilities(ctx: CubeContext): Promise<
 
   // 基準：不帶參數，先確認端點正常。跑兩次是為了量「同一個設定下的自然變異」：
   // 推理長度本來就會浮動，沒有這個基準，一點雜訊就會被誤判成「支援分級」。
-  const base = await probe({});
+  //
+  // 慢機器上的思考型模型（n305 的 qwen3.5:2b）不帶參數會一路想到 1024 個 token，
+  // 20 秒內回不來，以前整個偵測就直接失敗。逾時就降成 128 token 再試一次：能不
+  // 能有界地回來本身就是答案（吃滿 128、content 空 = 預設就在想）。
+  let base = await probe({});
+  let boundedRetry = false;
+  if (!base.ok && base.timedOut) {
+    base = await probe({}, { maxTokens: CAPABILITY_RETRY_MAX_TOKENS, timeoutMs: CAPABILITY_RETRY_TIMEOUT_MS });
+    boundedRetry = base.ok;
+  }
   if (!base.ok) return { ok: false, reason: `能力偵測失敗：${base.error}` };
-  const baseAgain = await probe({});
-  const off = await probe({ chat_template_kwargs: { enable_thinking: false } });
-  // 低／高各跑兩次：推理長度本身會浮動（35B 同一級數可以從 250 跳到 434），
-  // 只跑一次會把「自然變異」誤判成「支援分級」。
-  const low = await probe({ reasoning_effort: "low" });
-  const lowAgain = await probe({ reasoning_effort: "low" });
-  const medium = await probe({ reasoning_effort: "medium" });
-  const high = await probe({ reasoning_effort: "high" });
-  const highAgain = await probe({ reasoning_effort: "high" });
+  const baseAgain = boundedRetry ? base : await probe({});
+  // 「關」有兩派：Ollama 只認 `reasoning_effort:"none"`（`chat_template_kwargs` 被
+  // 忽略），llama.cpp／vLLM／SGLang／Lemonade 認
+  // `chat_template_kwargs.enable_thinking=false`。正常路徑兩個平行試，各自看
+  // reasoning 有沒有消失；記下有效的那一種，執行時只送它（不對 strict 端點亂送
+  // `reasoning_effort:"none"`）。
+  //
+  // 有界重試路徑（模型慢）先試 `reasoning_effort`，有效就不再試另一個：它有效
+  // 時一次只吐幾個 token，幾乎不用等；被忽略時會一路想到上限，在慢機器上就是
+  // 十幾秒。`disableVia` 只要一個能用的就夠了。
+  const [offEffort, offKwargs]: [CapabilityProbe, CapabilityProbe] = boundedRetry
+    ? await (async (): Promise<[CapabilityProbe, CapabilityProbe]> => {
+        const effort = await probe(
+          { reasoning_effort: "none" },
+          { maxTokens: CAPABILITY_RETRY_MAX_TOKENS },
+        );
+        if (effort.ok && !effort.thinking) {
+          return [effort, skippedProbe("reasoning_effort 已經關得掉，不必再試")];
+        }
+        const kwargs = await probe(
+          { chat_template_kwargs: { enable_thinking: false } },
+          { maxTokens: CAPABILITY_RETRY_MAX_TOKENS },
+        );
+        return [effort, kwargs];
+      })()
+    : await Promise.all([
+        probe({ reasoning_effort: "none" }),
+        probe({ chat_template_kwargs: { enable_thinking: false } }),
+      ]);
+  // 五個候選值各跑一次：對照表要知道「低／中／高」各自要送哪個字（Qwen4 是
+  // low／high／xhigh），不是只有「有沒有分級」。太慢的模型（有界重試路徑）跳過
+  // 這一段：每一級都可能想超過 20 秒，跑完也只是全部逾時（舊行為）。
+  const levels = new Map<string, CapabilityProbe>();
+  for (const value of CAPABILITY_EFFORT_VALUES) {
+    levels.set(
+      value,
+      boundedRetry
+        ? skippedProbe("模型太慢，跳過分級取樣")
+        : await probe({ reasoning_effort: value }),
+    );
+  }
 
   const thinkingDefault = base.thinking;
   const reasoning =
-    base.thinking || [low, medium, high].some((item) => item.ok && item.thinking);
-  const thinkingOff = off.ok ? off.thinking : false;
-  const disable = reasoning && !thinkingOff && (thinkingDefault || (high.ok && high.thinking));
+    base.thinking || [...levels.values()].some((item) => item.ok && item.thinking);
+  const offEffortWorks = offEffort.ok && !offEffort.thinking;
+  const offKwargsWorks = offKwargs.ok && !offKwargs.thinking;
+  const thinkingOff = offEffortWorks || offKwargsWorks;
+  const highProbe = levels.get("high");
+  const disable =
+    reasoning && thinkingOff && (thinkingDefault || Boolean(highProbe?.ok && highProbe.thinking));
+  const disableVia: DisableVia[] = [
+    ...(offEffortWorks ? (["reasoning_effort"] as const) : []),
+    ...(offKwargsWorks ? (["chat_template_kwargs"] as const) : []),
+  ];
   const enable = reasoning;
-  const probes = { low, medium, high };
-  const usable = (["low", "medium", "high"] as const).filter((level) => probes[level].ok);
-  // 只有「低 → 高」的差距**明顯大於自然變異**才算支援分級：
-  //   - 低取兩次的最大、高取兩次的最小，再比
-  //   - 高 ≥ 低 × 1.7
+
+  /** 關思考要送什麼：`none`＝`reasoning_effort`、`off`＝`disableVia` 那組開關、null＝關不掉。 */
+  const offValue: string | null = offEffortWorks ? "none" : offKwargsWorks ? "off" : null;
+  const scoredLevels = [...CAPABILITY_EFFORT_VALUES]
+    .map((value) => ({ value, probe: levels.get(value) as CapabilityProbe }))
+    .filter((row) => row.probe.ok);
+  const thinkingLevels = scoredLevels.filter((row) => row.probe.thinking);
+  // 只有「最省 → 最強」的差距**明顯大於自然變異**才算支援分級：
+  //   - 最強 ≥ 最省 × 1.7
   //   - 差距 ≥ max(48 tokens, 2 × 基準兩次的差)
-  // 48 是量出來的（2026-12-03，Lemonade / DUI-AI）：
-  //   - gpt-oss-20b 真的吃 reasoning_effort：low 10、medium 69、high 84（估計 token），
-  //     高−低 = 74；用 128 會把它誤判成「不支援分級」，助手四級就全部沒反應。
-  //   - 35B 忽略這個參數，但同一級數的自然變異可以到 250–434；只跑一次會把變異
-  //     誤判成分級，所以低／高各跑兩次，用最保守的一組（低最大、高最小）來比。
+  // 48 是量出來的（2026-12-03）：gpt-oss-20b 真的吃 reasoning_effort（low 10、
+  // medium 69、high 84），用 128 會把它誤判成「不支援分級」；而 35B 忽略這個
+  // 參數時，同一級數的自然變異可以到 250–434。
   const noise = Math.abs(baseAgain.score - base.score);
-  const lowSamples = [low, lowAgain].filter((item) => item.ok);
-  const highSamples = [high, highAgain].filter((item) => item.ok);
-  const lowScore = lowSamples.length ? Math.max(...lowSamples.map((item) => item.score)) : 0;
-  const highScore = highSamples.length ? Math.min(...highSamples.map((item) => item.score)) : 0;
+  const minThinkingScore =
+    thinkingLevels.length > 0 ? Math.min(...thinkingLevels.map((row) => row.probe.score)) : 0;
+  const maxThinkingScore =
+    thinkingLevels.length > 0 ? Math.max(...thinkingLevels.map((row) => row.probe.score)) : 0;
   const graded =
     reasoning &&
-    usable.length >= 2 &&
-    lowSamples.length === 2 &&
-    highSamples.length === 2 &&
-    highScore >= lowScore * 1.7 &&
-    highScore - lowScore >= Math.max(48, noise * 2);
-  const efforts: AiReasoningLevel[] = graded ? [...usable] : [];
+    thinkingLevels.length >= 2 &&
+    maxThinkingScore >= minThinkingScore * 1.7 &&
+    maxThinkingScore - minThinkingScore >= Math.max(48, noise * 2);
+  let mapping: AiReasoningMap | undefined;
+  if (reasoning) {
+    if (graded) {
+      // 最低／最高分的那一級；同分時取「更極端」的名字（低取 minimal、高取 xhigh），
+      // 兩個都只是端點的別名時，至少選到的還是同一個行為。
+      const lowRow = thinkingLevels.reduce((best, row) => {
+        if (row.probe.score !== best.probe.score) return row.probe.score < best.probe.score ? row : best;
+        return CAPABILITY_EFFORT_VALUES.indexOf(row.value) < CAPABILITY_EFFORT_VALUES.indexOf(best.value)
+          ? row
+          : best;
+      });
+      const highRow = thinkingLevels.reduce((best, row) => {
+        if (row.probe.score !== best.probe.score) return row.probe.score > best.probe.score ? row : best;
+        return CAPABILITY_EFFORT_VALUES.indexOf(row.value) > CAPABILITY_EFFORT_VALUES.indexOf(best.value)
+          ? row
+          : best;
+      });
+      // 中＝分數最接近「不帶參數」那一次的一級；同距離取較強的名字（Qwen4 的
+      // medium 被忽略、分數與預設相同 → 對照表寫 high，不寫一個沒有作用的 medium）。
+      const mediumRow = thinkingLevels.reduce((best, row) => {
+        const distance = Math.abs(row.probe.score - base.score);
+        const bestDistance = Math.abs(best.probe.score - base.score);
+        if (distance !== bestDistance) return distance < bestDistance ? row : best;
+        return CAPABILITY_EFFORT_VALUES.indexOf(row.value) >
+          CAPABILITY_EFFORT_VALUES.indexOf(best.value)
+          ? row
+          : best;
+      });
+      mapping = {
+        none: offValue,
+        low: lowRow.value,
+        medium: mediumRow.value,
+        high: highRow.value,
+      };
+    } else {
+      // 只認開／關（或分不出級）：低＝關（與舊行為一致）、中／高＝開；端點不認
+      // `chat_template_kwargs` 時中／高就不送（端點的預設就是它）。
+      mapping = {
+        none: offValue,
+        low: disable ? offValue : null,
+        medium: offKwargsWorks ? "on" : null,
+        high: offKwargsWorks ? "on" : null,
+      };
+    }
+  }
+  const efforts: AiReasoningLevel[] = graded ? ["low", "medium", "high"] : [];
+
+  // 「想太久」→ 建議 none，不要 medium：該模型每次回答都要先想好幾秒，而 medium
+  // 就是開著思考跑。只在模型能關思考時才有意義；關不掉時 none 會退到它能給的
+  // 最低等級（省一點算一點），summary 會說清楚。
+  const thinkingProbes = [base, baseAgain, ...levels.values()];
+  const probeTimedOut = thinkingProbes.some((item) => !item.ok && item.timedOut);
+  const slowestMs = thinkingProbes.reduce((max, item) => (item.ok ? Math.max(max, item.ms) : max), 0);
+  // 有界重試本身也算「太慢」：基準探測原本是真的逾時了，只是換了上限才量到。
+  const tooSlow = reasoning && (boundedRetry || probeTimedOut || slowestMs >= CAPABILITY_SLOW_PROBE_MS);
 
   const summary: string[] = [];
+  const boundedNote =
+    `不帶參數的探測 ${CAPABILITY_PROBE_TIMEOUT_MS / 1000} 秒逾時，` +
+    `改用 ${CAPABILITY_RETRY_MAX_TOKENS} token 上限才量得到`;
   if (!reasoning) {
     summary.push("測不到思考：當成非推理模型，所有等級都不送思考參數");
+    if (boundedRetry) summary.push(`很慢：${boundedNote}`);
   } else {
     summary.push(thinkingDefault ? "會思考（預設就在想）" : "會思考（預設不主動想）");
     summary.push(disable ? "可以關閉思考" : "無法完全關閉思考");
-    summary.push(efforts.length ? `支援分級：${efforts.join("／")}` : "不支援分級（只認開／關）");
+    summary.push(
+      efforts.length
+        ? "支援分級（四級對照表見下）"
+        : boundedRetry
+          ? "分級未取樣（太慢：每一級都可能要想超過 20 秒）"
+          : "不支援分級（只認開／關）",
+    );
+    if (mapping) {
+      const table = (["none", "low", "medium", "high"] as const)
+        .map((level) => `${REASONING_LEVEL_LABEL[level]} ${mapping[level] ?? "不送"}`)
+        .join("／");
+      summary.push(`對照表：${table}`);
+    }
+    if (tooSlow) {
+      summary.push(
+        `想太久（${boundedRetry ? `探測 ${CAPABILITY_PROBE_TIMEOUT_MS / 1000} 秒逾時，改成 ${CAPABILITY_RETRY_MAX_TOKENS} token 上限才回得來` : probeTimedOut ? `探測 ${CAPABILITY_PROBE_TIMEOUT_MS / 1000} 秒逾時` : `單次探測最慢 ${(slowestMs / 1000).toFixed(1)} 秒`}）：建議預設 none` +
+          (disable ? "，關掉思考再測一次品質，確認答案還對不對" : "，但這顆關不掉，只能退到它能給的最低級"),
+      );
+    }
   }
 
   const evidence = {
-    default: { ms: base.ms, thinking: base.thinking, score: base.score },
+    // 這次的基準是 1024 還是 128 token 量到的（128 = 有界重試，代表模型慢到
+    // 20 秒內回不了 1024）。
+    boundedRetry,
+    default: {
+      ms: base.ms,
+      thinking: base.thinking,
+      score: base.score,
+      maxTokens: boundedRetry ? CAPABILITY_RETRY_MAX_TOKENS : CAPABILITY_PROBE_MAX_TOKENS,
+    },
     defaultAgain: { ms: baseAgain.ms, thinking: baseAgain.thinking, score: baseAgain.score },
-    off: { ok: off.ok, ms: off.ms, thinking: off.thinking, score: off.score },
-    low: { ok: low.ok, ms: low.ms, thinking: low.thinking, score: low.score },
-    medium: { ok: medium.ok, ms: medium.ms, thinking: medium.thinking, score: medium.score },
-    high: { ok: high.ok, ms: high.ms, thinking: high.thinking, score: high.score },
+    off: {
+      reasoning_effort: {
+        ok: offEffort.ok,
+        ms: offEffort.ms,
+        thinking: offEffort.thinking,
+        ...(offEffort.skipped ? { skipped: true } : {}),
+      },
+      chat_template_kwargs: {
+        ok: offKwargs.ok,
+        ms: offKwargs.ms,
+        thinking: offKwargs.thinking,
+        ...(offKwargs.skipped ? { skipped: true } : {}),
+      },
+    },
+    // 每個候選值各自回了什麼：對照表為什麼長那樣，看這裡就懂（`skipped`＝太慢跳過）。
+    levels: Object.fromEntries(
+      [...CAPABILITY_EFFORT_VALUES].map((value) => {
+        const item = levels.get(value) as CapabilityProbe;
+        return [
+          value,
+          {
+            ok: item.ok,
+            ms: item.ms,
+            thinking: item.thinking,
+            score: item.score,
+            ...(item.skipped ? { skipped: true } : {}),
+          },
+        ];
+      }),
+    ),
   };
 
   return {
@@ -693,9 +1021,11 @@ async function detectCapabilities(ctx: CubeContext): Promise<
       defaultThinking: thinkingDefault,
       enable,
       disable,
+      disableVia,
+      ...(mapping ? { mapping } : {}),
       efforts,
       summary,
-      recommendedDefault: reasoning ? "medium" : "none",
+      recommendedDefault: reasoning && !tooSlow ? "medium" : "none",
       evidence,
     },
   };
@@ -749,6 +1079,7 @@ export default {
       bodyWithReasoning(
         extraBody,
         resolveReasoningMode(levelOf(req.reasoning ?? defaultLevel), capabilityProfile),
+        capabilityProfile?.disableVia,
       );
 
     const apiKey = normalizeApiKey(ctx.secrets.apiKey);

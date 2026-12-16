@@ -6,10 +6,12 @@ import type { Deps } from "./config";
 import { openAuditSink } from "./services/audit-sink";
 import { ensureOfficialSlots } from "./services/bootstrap";
 import { loadPlatformSettings } from "./services/platform-settings";
+import { refreshLocaleFromSlot } from "./services/locale";
 import { loadDownstreamState } from "./services/downstream";
 import { loadUplineState } from "./services/upline";
 import { openScheduleSource } from "./services/schedule-source";
 import { startScheduleEngine } from "./services/schedule-engine";
+import { startScheduleQueue } from "./services/schedule-queue";
 import { seedShelf } from "./services/shelf";
 
 const config = loadConfig();
@@ -69,6 +71,11 @@ for (const failure of slotBootstrap.failed) {
   console.warn(`[ai-cubes] slot bootstrap failed: ${failure.ref} — ${failure.message}`);
 }
 
+// 語言插槽（`locale`）：把 `site.default_locale`／`supported_locales` 這份快照
+// 拉回跟綁定的 Cube 一致（沒綁定就回到內建 `zh-Hant`）。`layout()` 是同步畫的，
+// 所以這件事必須在第一個頁面之前做完；讀不到時只記警告、不讓平台起不來。
+await refreshLocaleFromSlot(deps);
+
 // 稽核插槽（`audit`）：選配、預設不綁。沒綁就是不做稽核，平台照常跑。
 const audit = await openAuditSink(deps);
 if (audit) {
@@ -105,4 +112,8 @@ console.log(`[ai-cubes] internal http://127.0.0.1:${config.internalPort}`);
 // 「有沒有到期的工作」。沒有綁定時引擎照樣跑，問不到工作就不做事 —— 綁定之後
 // 下一個 tick 自動接上（換綁定／改設定會走 `reloadPlatformSlot`）。
 await openScheduleSource(deps);
+// 排程佇列 worker（v8.70）：先收斂上次跑一半的 running 並開始消化 queued，
+// 再由排程引擎把到期工作繼續排進來。worker 沒有自己的 timer；引擎每個 tick
+// 會踢一次，入隊與工作完成也會踢。
+await startScheduleQueue(deps);
 startScheduleEngine(deps);

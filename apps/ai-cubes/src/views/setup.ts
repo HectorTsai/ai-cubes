@@ -1,9 +1,10 @@
-import { esc, themeHead, themeToggle } from "./layout";
+import { esc, localeSwitcher, themeHead, themeToggle } from "./layout";
+import { currentLocale, t } from "../i18n";
 
 /**
  * setup 精靈：**0 → 1 → 2 → 3 → 4**。
  *
- * - 0 初始化：建庫（21 表）＋種貨架＋裝插槽定義＋官方 Skill／Assistant（畫面跑動畫）
+ * - 0 初始化：建庫（24 表）＋種貨架＋裝插槽定義＋官方 Skill／Assistant（畫面跑動畫）
  * - 1 歡迎＋端點名稱
  * - 2 擁有者（email ＋ 密碼；重跑＝更新）
  * - 3 去申請上線（可略過，之後到 `/bindings/upline` 重送）
@@ -107,12 +108,12 @@ function stepper(step: number): string {
     const classes =
       index === step ? "setup-step is-current" : index < step ? "setup-step is-done" : "setup-step";
     const flag = index === step ? ' aria-current="step"' : "";
-    const done = index < step ? `<span class="setup-step-flag">已完成，</span>` : "";
+    const done = index < step ? `<span class="setup-step-flag">${esc(t("已完成，"))}</span>` : "";
     return `<li class="${classes}"${flag}>
       <span class="setup-step-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${item.icon}" /></svg></span>
       <span class="setup-step-text">
-        <strong class="setup-step-title">${done}${esc(item.title)}</strong>
-        <span class="setup-step-desc">${esc(item.desc)}</span>
+        <strong class="setup-step-title">${done}${esc(t(item.title))}</strong>
+        <span class="setup-step-desc">${esc(t(item.desc))}</span>
       </span>
     </li>`;
   }).join("");
@@ -139,9 +140,9 @@ function stepBody(state: SetupViewState): string {
           <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.2" stroke-width="3"></circle>
           <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round"></path>
         </svg>
-        <p class="text-sm text-base-content/60">正在建立資料庫、貨架與基本插槽……</p>
+        <p class="text-sm text-base-content/60">${esc(t("正在建立資料庫、貨架與基本插槽……"))}</p>
         <form method="post" action="/setup/init" id="setup-init" class="w-full max-w-xs">
-          <button class="btn btn-primary w-full" type="submit">開始初始化</button>
+          <button class="btn btn-primary w-full" type="submit">${esc(t("開始初始化"))}</button>
         </form>
         <script>
           setTimeout(function () { document.getElementById("setup-init").requestSubmit(); }, 1200);
@@ -150,19 +151,19 @@ function stepBody(state: SetupViewState): string {
     case 1:
       return `<form method="post" action="/setup/step/1" class="grid gap-4">
         ${field(
-          "端點名稱",
+          t("端點名稱"),
           `<input class="input input-bordered" name="siteName" required maxlength="60"
                   value="${esc(state.siteName)}" autofocus />`,
-          "顯示在頁首與瀏覽器標題",
+          t("顯示在頁首與瀏覽器標題"),
         )}
         <div class="flex">
-          <button class="btn btn-primary" type="submit">下一步：擁有者</button>
+          <button class="btn btn-primary" type="submit">${esc(t("下一步：擁有者"))}</button>
         </div>
       </form>`;
     case 2:
-      return `<form method="post" action="/setup/step/2" class="grid gap-4">
+      return `<form method="post" action="/setup/step/2" id="setup-owner" class="grid gap-4">
         ${field(
-          "名稱",
+          t("名稱"),
           `<input class="input input-bordered" name="displayName" required maxlength="40" autocomplete="name" />`,
         )}
         ${field(
@@ -171,40 +172,68 @@ function stepBody(state: SetupViewState): string {
                   autocomplete="email" value="${esc(state.ownerEmail)}" />`,
         )}
         ${field(
-          "密碼",
+          t("密碼"),
           `<input class="input input-bordered" type="password" name="password" required minlength="8"
                   autocomplete="new-password" />`,
-          "至少 8 個字元",
+          t("至少 8 個字元"),
+        )}
+        ${field(
+          t("確認密碼"),
+          `<input class="input input-bordered" type="password" name="passwordConfirm" required minlength="8"
+                  autocomplete="new-password" />`,
+          t("請再輸入一次，兩次必須相同"),
         )}
         <div class="flex">
-          <button class="btn btn-primary" type="submit">下一步：上線</button>
+          <button class="btn btn-primary" type="submit">${esc(t("下一步：上線"))}</button>
         </div>
-      </form>`;
+      </form>
+      <script>
+        (function () {
+          var form = document.getElementById("setup-owner");
+          if (!form) return;
+          var password = form.querySelector('input[name="password"]');
+          var confirm = form.querySelector('input[name="passwordConfirm"]');
+          if (!password || !confirm) return;
+          function validate() {
+            confirm.setCustomValidity(
+              confirm.value !== "" && confirm.value !== password.value ? __t("兩次輸入的密碼不相同") : "",
+            );
+          }
+          password.addEventListener("input", validate);
+          confirm.addEventListener("input", validate);
+          validate();
+        })();
+      </script>`;
     case 3:
       return `<form method="post" action="/setup/step/3" class="grid gap-4">
         ${state.notice ? `<div class="alert alert-info"><span>${esc(state.notice)}</span></div>` : ""}
         ${field(
-          "上線網址（根目錄）",
+          t("上線網址（根目錄）"),
           `<input class="input input-bordered" type="url" name="baseUrl"
                   value="${esc(state.baseUrl)}" placeholder="https://www.aicubes.net" />`,
-          "例如 https://www.aicubes.net（不要填 /api/marketplace）",
+          t("例如 https://www.aicubes.net（不要填 /api/marketplace）"),
         )}
         <div class="flex gap-2">
-          <button class="btn btn-primary" type="submit">送出申請</button>
-          <button class="btn btn-ghost" type="submit" name="skip" value="1" formnovalidate>略過</button>
+          <button class="btn btn-primary" type="submit">${esc(t("送出申請"))}</button>
+          <button class="btn btn-ghost" type="submit" name="skip" value="1" formnovalidate>${esc(t("略過"))}</button>
         </div>
       </form>`;
     default:
+      // v8.62：Setup 不再產生 API Key（金鑰是識別碼，真正的憑證是 App 的裝置私鑰）。
+      // 完成後把擁有者導去「API Key」頁自己產生並配對 —— 那是刻意的動作。
       return `<form method="post" action="/setup/complete" class="grid gap-4">
         <div class="alert alert-info">
           <span>
-            接下來到總覽把六顆核心綁一綁就可以開始用：頭 <b>ai</b>、身體 <b>agent</b>、
-            左手 <b>embedding</b>、右手 <b>systemone</b>、左腳 <b>policy</b>、右腳 <b>schedule</b>。
-            沒綁的插槽會是灰的，少了它平台就不會執行。
+            ${esc(t("接下來到總覽把六顆核心綁一綁就可以開始用：頭"))} <b>ai</b>${esc(t("、身體"))} <b>agent</b>${esc(t("、\n            左手"))} <b>embedding</b>${esc(t("、右手"))} <b>systemone</b>${esc(t("、左腳"))} <b>policy</b>${esc(t("、右腳"))} <b>schedule</b>${esc(t("。\n            沒綁的插槽會是灰的，少了它平台就不會執行。"))}
+          </span>
+        </div>
+        <div class="alert alert-info">
+          <span>
+            ${esc(t("Setup 不再自動產生 API Key。完成後到「平台管理 → API Key」自己按「產生」，\n            再跟你的 App 後端配對 —— 在那之前這台機器人的"))} <code>/v1/*</code> ${esc(t("都是 404。"))}
           </span>
         </div>
         <div class="flex">
-          <button class="btn btn-primary" type="submit">完成，進入總覽</button>
+          <button class="btn btn-primary" type="submit">${esc(t("完成，進入總覽"))}</button>
         </div>
       </form>`;
   }
@@ -223,12 +252,15 @@ function stepBody(state: SetupViewState): string {
  */
 export function setupPage(state: SetupViewState, error?: string): string {
   const current = STEPS[state.step] ?? STEPS[0];
+  // setup 進行中也有介面語言（cookie／Accept-Language 協商）；見 `i18n.ts`。
+  const locale = currentLocale();
   return `<!doctype html>
-<html lang="zh-Hant">
+<html lang="${esc(locale)}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>初始化 · Ai-Cubes</title>
+  <title>${esc(t("初始化 · Ai-Cubes"))}</title>
+  <script src="/assets/i18n/${esc(locale)}.js"></script>
   ${themeHead()}
   <!--uno-->
 </head>
@@ -239,22 +271,23 @@ export function setupPage(state: SetupViewState, error?: string): string {
         <span class="grid h-9 w-9 place-items-center rounded-xl bg-primary-solid text-base font-black text-primary-content">A</span>
         <span class="text-base font-semibold tracking-tight">Ai-Cubes</span>
       </div>
+      ${localeSwitcher()}
       ${themeToggle()}
     </div>
   </header>
 
   <div class="mx-auto w-full max-w-2xl px-4 py-10">
     <div class="alert alert-error items-center rounded-xl px-3.5 py-2.5 text-xs font-medium" role="alert">
-      <span>⚠️ 請確保此服務尚未對公網暴露</span>
+      <span>${esc(t("⚠️ 請確保此服務尚未對公網暴露"))}</span>
     </div>
 
     <div class="card mt-4 border border-base-300 shadow-sm">
       <div class="card-body gap-6">
         ${stepper(state.step)}
         <div class="grid gap-1.5">
-          <p class="setup-kicker">第 ${state.step + 1} 步，共 ${STEPS.length} 步</p>
-          <h1 class="text-xl font-semibold tracking-tight">${esc(current.title)}</h1>
-          ${current.blurb ? `<p class="text-sm leading-relaxed text-base-content/60">${current.blurb}</p>` : ""}
+          <p class="setup-kicker">${esc(t("第"))} ${state.step + 1} ${esc(t("步，共"))} ${STEPS.length} ${esc(t("步"))}</p>
+          <h1 class="text-xl font-semibold tracking-tight">${esc(t(current.title))}</h1>
+          ${current.blurb ? `<p class="text-sm leading-relaxed text-base-content/60">${t(current.blurb)}</p>` : ""}
         </div>
         ${error ? `<div class="alert alert-error"><span>${esc(error)}</span></div>` : ""}
         ${stepBody(state)}
@@ -262,7 +295,7 @@ export function setupPage(state: SetupViewState, error?: string): string {
     </div>
 
     <p class="mt-4 px-1 text-xs leading-relaxed text-base-content/45">
-      此頁僅在平台尚未初始化時可用；完成後會自動關閉。失敗會停下來並顯示原因，可以改完再送。
+      ${esc(t("此頁僅在平台尚未初始化時可用；完成後會自動關閉。失敗會停下來並顯示原因，可以改完再送。"))}
     </p>
   </div>
 </body>

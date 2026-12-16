@@ -103,6 +103,35 @@ describe("ask_coder：叫得動插槽時", () => {
     expect(result.ok).toBe(true);
     expect(result.content).toBe("<svg/>");
   });
+
+  test("換過模型時在程式碼後面附一行註記（使用者才知道剛才失敗過）", async () => {
+    const run: RunFn = async () => ({
+      text: "<svg/>",
+      model: "deepseek-v3",
+      attempts: [
+        { model: "fast-model", ok: false, reason: "請求逾時（30 秒）" },
+        { model: "deepseek-v3", ok: true },
+      ],
+    });
+    const result = await coderTool.run(ctxOf(async () => handle({ run })), { prompt: "x" });
+
+    expect(result.ok).toBe(true);
+    // 程式碼本身要在最前面：註記不能插進程式碼裡（那會讓貼上去的 SVG 壞掉）。
+    expect(result.content.startsWith("<svg/>")).toBe(true);
+    expect(result.content).toContain("換過模型");
+    expect(result.content).toContain("fast-model（請求逾時（30 秒））");
+    expect(result.content).toContain("deepseek-v3");
+  });
+
+  test("一次就成功（或舊版 cube 沒回 attempts）時不加註記", async () => {
+    const result = await coderTool.run(
+      ctxOf(async () =>
+        handle({ run: async () => ({ text: "<svg/>", attempts: [{ model: "qwen3-coder", ok: true }] }) }),
+      ),
+      { prompt: "x" },
+    );
+    expect(result.content).toBe("<svg/>");
+  });
 });
 
 describe("ask_coder：叫不動時要講得出下一步", () => {

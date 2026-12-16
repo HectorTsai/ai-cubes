@@ -2,12 +2,15 @@ import type { PlatformStore } from "./platform-store";
 import { resourceContentHash } from "./resource-source";
 import type { ResourceSourceMeta } from "./resource-source";
 import { Errors, newId } from "@aicubes/shared";
+import type { ResourcePlace } from "@aicubes/shared";
 
 export interface SkillRecord {
   id: string;
   slug: string;
   name: string;
   description: string;
+  /** 平台自己的 Skill，還是開發環境的（見 `RESOURCE_PLACES`）。建立後不改。 */
+  place: ResourcePlace;
   content: string;
   enabled: boolean;
   /**
@@ -32,6 +35,7 @@ interface SkillRow {
   slug: string;
   name: string;
   description: string;
+  place: string | null;
   content: string;
   enabled: number;
   source: string | null;
@@ -48,6 +52,7 @@ function mapSkill(row: SkillRow): SkillRecord {
     slug: row.slug,
     name: row.name,
     description: row.description,
+    place: row.place === "dev" ? "dev" : "platform",
     content: row.content,
     enabled: row.enabled === 1,
     source: row.source,
@@ -59,8 +64,15 @@ function mapSkill(row: SkillRow): SkillRecord {
   };
 }
 
-export async function listSkills(store: PlatformStore): Promise<SkillRecord[]> {
-  return (await store.all<SkillRow>("SELECT * FROM skills ORDER BY name")).map(mapSkill);
+/** 列出 Skill。`place` 省略＝全部（計畫與市集要看兩邊），傳了只列那一邊。 */
+export async function listSkills(
+  store: PlatformStore,
+  place?: ResourcePlace,
+): Promise<SkillRecord[]> {
+  const rows = place
+    ? await store.all<SkillRow>("SELECT * FROM skills WHERE place = ? ORDER BY name", place)
+    : await store.all<SkillRow>("SELECT * FROM skills ORDER BY name");
+  return rows.map(mapSkill);
 }
 
 export async function listEnabledSkills(store: PlatformStore): Promise<SkillRecord[]> {
@@ -86,6 +98,8 @@ export interface SkillInput {
   slug: string;
   name: string;
   description: string;
+  /** 建立時必填；更新時**刻意忽略**（換邊＝換一份 Skill）。 */
+  place: ResourcePlace;
   content: string;
   enabled: boolean;
 }
@@ -101,12 +115,14 @@ export async function createSkill(
   const id = newId("skill");
   const now = Date.now();
   await store.run(
-    `INSERT INTO skills (id, slug, name, description, content, enabled, created_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO skills
+      (id, slug, name, description, place, content, enabled, created_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     input.slug,
     input.name,
     input.description,
+    input.place ?? "platform",
     input.content,
     input.enabled ? 1 : 0,
     createdBy,
@@ -154,7 +170,7 @@ export async function setSkillEnabled(
 }
 
 /** Skill 內容欄位的雜湊（不含 `enabled`；理由見 `ResourceSourceMeta`）。 */
-export function hashSkillContent(input: SkillInput): string {
+export function hashSkillContent(input: Omit<SkillInput, "place">): string {
   return resourceContentHash([input.slug, input.name, input.description, input.content]);
 }
 
@@ -201,13 +217,14 @@ export async function installSkill(
     const id = newId("skill");
     await store.run(
       `INSERT INTO skills
-        (id, slug, name, description, content, enabled, source, source_version, source_hash,
+        (id, slug, name, description, place, content, enabled, source, source_version, source_hash,
          created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       input.slug,
       input.name,
       input.description,
+      input.place ?? "platform",
       input.content,
       input.enabled ? 1 : 0,
       source.id,
@@ -242,6 +259,7 @@ export async function installSkill(
 
 const DEFAULT_SKILL = {
   slug: "general",
+  place: "platform" as const,
   name: "通用助理",
   description: "Ai-Cubes 平台的預設助理行為與回覆格式。",
   content: `# 通用助理

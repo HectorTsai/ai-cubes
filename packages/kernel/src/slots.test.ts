@@ -93,7 +93,7 @@ describe("installSlot", () => {
     await store.close();
   });
 
-  test("沒有 place 的定義裝不進來（三組必填，沒有預設值）", async () => {
+  test("沒有 place 的定義裝不進來（必填，沒有預設值）", async () => {
     const store = await memoryStore();
     const { place: _ignored, ...withoutPlace } = definition();
     await expect(
@@ -103,6 +103,63 @@ describe("installSlot", () => {
         definition: withoutPlace as unknown as SlotDefinition,
       }),
     ).rejects.toThrow("place");
+    await store.close();
+  });
+
+  test("v8.65 之前的 place（dev／head）在安裝時就換成新值", async () => {
+    const store = await memoryStore();
+    // 貨架上還留著舊版 zip，payload 就是這種寫法：`dev` 現在叫 `public`。
+    await installSlot(store, {
+      resourceId: "official.slot.audit",
+      version: "1.0.0",
+      definition: { ...definition(), place: "dev" } as unknown as SlotDefinition,
+    });
+    expect((await getSlot(store, "audit"))?.definition.place).toBe("public");
+    // `head` 現在是 `platform` ＋ `part: "head"`：頭的兩顆不對外，只是畫在頭上。
+    await installSlot(store, {
+      resourceId: "official.slot.audit",
+      version: "1.1.0",
+      definition: { ...definition(), place: "head" } as unknown as SlotDefinition,
+    });
+    const slot = await getSlot(store, "audit");
+    expect(slot?.definition.place).toBe("platform");
+    expect(slot?.definition.part).toBe("head");
+    await store.close();
+  });
+
+  test("不認識的 place 仍然被擋下來（只放行真的寫過的兩個舊值）", async () => {
+    const store = await memoryStore();
+    await expect(
+      installSlot(store, {
+        resourceId: "official.slot.audit",
+        version: "1.0.0",
+        definition: { ...definition(), place: "body" } as unknown as SlotDefinition,
+      }),
+    ).rejects.toThrow("place");
+    await store.close();
+  });
+
+  test("資料庫裡的舊列（v8.65 之前）：讀的那一次換成新值，資料庫不動", async () => {
+    const store = await memoryStore();
+    await installSlot(store, {
+      resourceId: "official.slot.audit",
+      version: "1.0.0",
+      definition: definition(),
+    });
+    // 模擬「平台升級之前就裝好的那一列」：`definition_json` 還是舊的詞。
+    await store.run(
+      "UPDATE slots SET definition_json = ?, place = ? WHERE `key` = ?",
+      JSON.stringify({ ...definition(), place: "dev" }),
+      "dev",
+      "audit",
+    );
+    expect((await getSlot(store, "audit"))?.definition.place).toBe("public");
+    // 只換讀出來的值，不改寫資料庫：換定義是「更新定義」的事（市集貨架）。
+    const raw = await store.get<{ definition_json: string }>(
+      "SELECT definition_json FROM slots WHERE `key` = ?",
+      "audit",
+    );
+    expect((JSON.parse(raw!.definition_json) as { place: string }).place).toBe("dev");
     await store.close();
   });
 

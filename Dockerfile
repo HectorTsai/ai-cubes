@@ -14,6 +14,9 @@ COPY packages/ui/package.json packages/ui/package.json
 RUN bun install --frozen-lockfile
 
 COPY . .
+# 建置目錄的檔案權限會跟著 COPY 進來（本機有 600/700）。容器改用非 root
+# （AICUBES_UID／GID）執行時，程式碼與 package.json 必須可讀、目錄可進入。
+RUN chmod -R a+rX /app
 # **不在 image 裡產生官方市集 registry**（v0.13 拆完）：插槽定義與官方 Skill／
 # Assistant 一律從貨架（`data/shelf/`，由 `seedShelf()` 從 `cubes/` 打包）安裝，
 # 所以全新 volume 開機不會「成功但裝 0 個插槽」。`cubes/` 本來就 `COPY . .` 進來，

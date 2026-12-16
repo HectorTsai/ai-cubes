@@ -76,8 +76,13 @@ afterEach(() => {
 describe("管理員主選單", () => {
   test("入口的順序固定，且分成「平台管理」與「預設機器人」兩段", () => {
     expect(adminMenu().groups.map((group) => [group.title, group.labels])).toEqual([
-      ["平台管理", ["總覽", "系統設定"]],
-      ["預設機器人", ["Cube 資源庫", "我的貨架", "技能", "助手"]],
+      // `API Key`（v8.60）：一台機器人一把金鑰，屬於平台管理 —— 它開的是這台
+      // 機器人的對外入口，不是某個 App 的東西。
+      ["平台管理", ["總覽", "API Key", "系統設定"]],
+      // `題庫`（v2.02）排在「模型測試」之前：測試要從題目來。
+      // `模型測試`（v2.01）排在「我的貨架」之後：它是「這顆模型值不值得用」的
+      // 診斷頁，不動任何綁定，也不是插槽頁。
+      ["預設機器人", ["Cube 資源庫", "我的貨架", "題庫", "模型測試", "技能", "助手"]],
     ]);
   });
 
@@ -99,6 +104,8 @@ describe("管理員主選單", () => {
     expect(adminMenu().groups[1]?.labels).toEqual([
       "Cube 資源庫",
       "我的貨架",
+      "題庫",
+      "模型測試",
       "技能",
       "助手",
       "市集",
@@ -191,6 +198,8 @@ describe("管理員主選單", () => {
     expect(adminMenu().groups[1]?.labels).toEqual([
       "Cube 資源庫",
       "我的貨架",
+      "題庫",
+      "模型測試",
       "技能",
       "助手",
       "市集",
@@ -199,17 +208,25 @@ describe("管理員主選單", () => {
     expect(adminMenu().hrefs).toContain("/downline");
   });
 
-  test("只有系統設定還在 /admin 底下，其他入口都是頂層路徑", () => {
+  test("平台管理留在 /admin 底下，其他入口都是頂層路徑", () => {
     const { hrefs } = adminMenu();
     expect(hrefs).toEqual([
       "/overview",
+      "/admin/keys",
       "/admin/settings",
       "/cubes",
       "/shelf",
+      "/question-banks",
+      "/model-tests",
       "/skills",
       "/assistants",
     ]);
-    expect(hrefs.filter((href) => href.startsWith("/admin/"))).toEqual(["/admin/settings"]);
+    // 平台管理自己那三頁留在 `/admin`：鑰匙、站台設定、稽核設定是「這台平台」的
+    // 事，不是機器人的插槽頁。其他入口一律頂層（v1.45）。
+    expect(hrefs.filter((href) => href.startsWith("/admin/"))).toEqual([
+      "/admin/keys",
+      "/admin/settings",
+    ]);
   });
 
   test("技能／助手在選單裡；稽核不在（那是插槽的附屬頁）", () => {
@@ -256,13 +273,13 @@ function status(partial: Partial<SlotStatus> & Pick<SlotStatus, "slot" | "name" 
 }
 
 const BODY_SLOTS: SlotStatus[] = [
-  status({ slot: "ai", name: "人工智慧插槽", place: "head" }),
-  status({ slot: "agent", name: "代理插槽", place: "head" }),
+  status({ slot: "ai", name: "人工智慧插槽", place: "platform", part: "head" }),
+  status({ slot: "agent", name: "代理插槽", place: "platform", part: "head" }),
   status({ slot: "embedding", name: "嵌入插槽", place: "platform" }),
   status({ slot: "systemone", name: "決策模型插槽", place: "platform" }),
   status({ slot: "policy", name: "政策插槽", place: "platform" }),
   status({ slot: "schedule", name: "排程插槽", place: "platform" }),
-  { ...status({ slot: "db", name: "資料庫插槽", place: "dev" }), core: false },
+  { ...status({ slot: "db", name: "資料庫插槽", place: "public" }), core: false },
   status({ slot: "marketplace", name: "市集插槽", place: "platform" }),
   status({
     slot: "audit",

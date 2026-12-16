@@ -2,21 +2,25 @@ import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
-import { AppError } from "@aicubes/shared";
+import { AppError, normalizeLocale } from "@aicubes/shared";
 import { getCubeVersion } from "@aicubes/kernel";
 import type { Deps } from "./config";
 import { sessionMiddleware } from "./middleware/session";
+import { localeMiddleware } from "./middleware/locale";
 import type { AppEnv } from "./middleware/session";
 import { adminRoutes } from "./routes/admin";
 import { consoleRoutes } from "./routes/console";
 import { internalApiRoutes } from "./routes/internal-api";
 import { marketplaceEndpointRoutes } from "./routes/marketplace-endpoint";
+import { modelTestRoutes } from "./routes/model-tests";
+import { questionBankRoutes } from "./routes/question-banks";
 import { uplineApplicationRoutes } from "./routes/upline-application";
 import { uplineExecutionRoutes } from "./routes/upline-execution";
 import { publicApiRoutes } from "./routes/public-api";
 import { setupRoutes } from "./routes/setup";
 import { errorPage, websiteRoutes } from "./routes/website";
 import { unoCssFor } from "./services/uno";
+import { clientI18nSource, runWithLocale, t } from "./i18n";
 import {
   findMarketplaceEntry,
   loadInstalledCubeIcon,
@@ -31,6 +35,10 @@ import {
   slotIconName,
 } from "./services/marketplace-icons";
 import { readShelfIndex } from "./services/shelf";
+import {
+  configureUiTranslationRuntime,
+  scheduleUiLocalePrewarm,
+} from "./services/ui-translation-runtime";
 
 /** layout 會在 <head> 留這個佔位符，回應前換成即時產生的 CSS。 */
 export const UNO_PLACEHOLDER = "<!--uno-->";
@@ -58,9 +66,15 @@ async function unoMiddleware(c: Parameters<Parameters<Hono<AppEnv>["use"]>[1]>[0
 
 /** 對外 app：主網站 + 公開區 + 控制台。 */
 export function createApp(deps: Deps) {
+  // 介面語言的執行期補丁（`data/locales`）與背景自動翻譯。`t()` 是同步查表，
+  // 所以要在第一個請求之前把補丁載入、把「缺 key」的通知者接好。
+  configureUiTranslationRuntime(deps);
+  // 新語言第一次出現時，背景把當下的整份 UI 字典預熱一次；之後只補用到的 key。
+  scheduleUiLocalePrewarm();
   const app = new Hono<AppEnv>();
 
   app.use("*", sessionMiddleware(deps));
+  app.use("*", localeMiddleware());
   app.use("*", unoMiddleware);
 
   // Alpine.js 由官方發佈的單檔 bundle 提供，不經打包步驟。
@@ -71,6 +85,21 @@ export function createApp(deps: Deps) {
     return c.body(readFileSync(alpinePath, "utf8"), 200, {
       "content-type": "text/javascript; charset=utf-8",
       "cache-control": "public, max-age=86400",
+    });
+  });
+
+  // 瀏覽器端的介面字串字典（見 `i18n.ts`）。只給內嵌 script 用 `window.__t()`；
+  // 頁面 HTML 的文字是伺服器端 `t()` 翻好的。v2.11.26 起語言插槽可以新增語言，
+  // 所以不再只認三個檔名；任何形狀正確的語言碼都可以進來（沒翻到的 key 由
+  // 內嵌字典先 fallback，背景自動翻譯會補進 `data/locales`）。
+  app.get("/assets/i18n/:file", (c) => {
+    const file = c.req.param("file");
+    if (!file.endsWith(".js")) return c.notFound();
+    const locale = normalizeLocale(file.slice(0, -".js".length));
+    if (!locale) return c.notFound();
+    return c.body(clientI18nSource(locale), 200, {
+      "content-type": "text/javascript; charset=utf-8",
+      "cache-control": "public, max-age=300",
     });
   });
 
@@ -163,6 +192,12 @@ export function createApp(deps: Deps) {
   app.route("/", websiteRoutes(deps));
   app.route("/", consoleRoutes(deps));
   app.route("/", adminRoutes(deps));
+  // 模型測試頁：`/model-tests` 與它的 JSON 端點（跑一步、抓模型清單、存結果）。
+  // 排在 admin 之後沒關係：路徑不重疊，而 `/model-tests` 不是 `/admin/*` 的轉址。
+  app.route("/", modelTestRoutes(deps));
+  // 題庫頁：內建題目的目錄與自訂題目的 CRUD。它不跑測試（跑測還在模型測試頁），
+  // 所以排在哪一頁後面都不影響路由；`/question-banks` 不是 `/admin/*`。
+  app.route("/", questionBankRoutes(deps));
   // 對下線的市集端點：`/.well-known/aicubes` ＋ `/api/marketplace/*`。
   // 認證走**下線憑據**（`Authorization: Bearer dl_live_…`），不是 session cookie，
   // 所以排在這裡（與 `/v1` 同一類「程式呼叫」的路由）。
@@ -174,36 +209,42 @@ export function createApp(deps: Deps) {
   app.route("/", uplineExecutionRoutes(deps));
   app.route("/", publicApiRoutes(deps));
 
-  app.notFound((c) => {
-    // 留一行在 server.log：setup 精靈全靠表單 POST／302，畫面只會說「找不到頁面」，
-    // 分不出是「路徑不存在」還是「那一步被關掉了」。method＋path＋referer 就夠定位。
-    console.warn(
-      `[ai-cubes] 404 ${c.req.method} ${c.req.path} referer=${c.req.header("referer") ?? "-"}`,
-    );
-    if (c.req.header("accept")?.includes("text/html")) {
-      return errorPage(404, "找不到這個頁面");
-    }
-    return c.json({ error: { code: "resource.not_found", message: "not found" } }, 404);
-  });
-
-  app.onError((error, c) => {
-    const isApi =
-      c.req.path.startsWith("/v1") || !c.req.header("accept")?.includes("text/html");
-    if (error instanceof AppError) {
-      if (isApi) {
-        return c.json(
-          { error: { code: error.code, message: error.message, details: error.details ?? null } },
-          error.status as never,
-        );
+  app.notFound((c) =>
+    // Hono 的 notFound／onError 可能在 locale middleware 的 AsyncLocalStorage 之外被呼叫；
+    // `c.get("locale")` 是唯一的請求語言來源，這裡再包一次，錯誤頁才不會突然退回預設語言。
+    runWithLocale(c.get("locale") ?? "", () => {
+      // 留一行在 server.log：setup 精靈全靠表單 POST／302，畫面只會說「找不到頁面」，
+      // 分不出是「路徑不存在」還是「那一步被關掉了」。method＋path＋referer 就夠定位。
+      console.warn(
+        `[ai-cubes] 404 ${c.req.method} ${c.req.path} referer=${c.req.header("referer") ?? "-"}`,
+      );
+      if (c.req.header("accept")?.includes("text/html")) {
+        return errorPage(404, t("找不到這個頁面"));
       }
-      return errorPage(error.status, error.message);
-    }
-    console.error("[ai-cubes] unhandled error", error);
-    if (isApi) {
-      return c.json({ error: { code: "system.internal", message: "系統錯誤" } }, 500);
-    }
-    return errorPage(500, "系統錯誤");
-  });
+      return c.json({ error: { code: "resource.not_found", message: "not found" } }, 404);
+    }),
+  );
+
+  app.onError((error, c) =>
+    runWithLocale(c.get("locale") ?? "", () => {
+      const isApi =
+        c.req.path.startsWith("/v1") || !c.req.header("accept")?.includes("text/html");
+      if (error instanceof AppError) {
+        if (isApi) {
+          return c.json(
+            { error: { code: error.code, message: error.message, details: error.details ?? null } },
+            error.status as never,
+          );
+        }
+        return errorPage(error.status, error.message);
+      }
+      console.error("[ai-cubes] unhandled error", error);
+      if (isApi) {
+        return c.json({ error: { code: "system.internal", message: t("系統錯誤") } }, 500);
+      }
+      return errorPage(500, t("系統錯誤"));
+    }),
+  );
 
   return app;
 }

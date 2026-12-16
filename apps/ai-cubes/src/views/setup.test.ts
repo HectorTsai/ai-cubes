@@ -78,6 +78,16 @@ describe("setup 精靈：步驟列", () => {
     expect(page(3)).toContain('action="/setup/step/3"');
     expect(page(4)).toContain('action="/setup/complete"');
   });
+
+  test("第 2 步有必填的確認密碼，兩次不一致時在送出前就擋下", () => {
+    const html = page(2);
+    expect(html).toContain('name="passwordConfirm"');
+    expect(html).toContain("確認密碼");
+    expect(html).toContain("請再輸入一次，兩次必須相同");
+    expect(html).toContain("兩次輸入的密碼不相同");
+    // 瀏覽器端只是即早提示；真正的否決在 `routes/setup.ts`。
+    expect(html).toContain('confirm.setCustomValidity');
+  });
 });
 
 describe("setup 精靈：樣式", () => {

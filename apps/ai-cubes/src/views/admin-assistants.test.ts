@@ -8,7 +8,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { AssistantRecord } from "@aicubes/kernel";
-import type { SessionUser } from "@aicubes/shared";
+import type { SessionUser, ToolSpec } from "@aicubes/shared";
 import { adminAssistantEditPage, adminAssistantsPage } from "./admin";
 
 const ADMIN: SessionUser = {
@@ -19,10 +19,28 @@ const ADMIN: SessionUser = {
   status: "active",
 };
 
+/**
+ * 路由實際會傳進來的工具清單（`listToolSpecs()` 的形狀）。
+ *
+ * 這一頁**不再自己去 registry 撈**：清單由路由傳進來，畫面上的 checkbox 只認名字與
+ * 它要的插槽。所以測試也照路由傳，而不是靠畫面自己猜。
+ */
+const PLATFORM_TOOLS: ToolSpec[] = [
+  { name: "platform_status", description: "查平台狀態", parameters: { type: "object", properties: {} } },
+  { name: "ask_coder", description: "叫 coder 寫程式", parameters: { type: "object", properties: {} }, layers: ["agent"] },
+  {
+    name: "decide",
+    description: "問決策模型",
+    parameters: { type: "object", properties: {} },
+    layers: ["preprocess", "agent"],
+  },
+];
+
 function assistant(patch: Partial<AssistantRecord> & { id: string; slug: string }): AssistantRecord {
   return {
     name: patch.slug,
     description: "",
+    place: "platform",
     systemPrompt: "你是助手。",
     scopeDescription: "",
     outOfScopeReply: "",
@@ -134,6 +152,7 @@ describe("對話歷史：紀錄範圍", () => {
       user: ADMIN,
       assistant: global,
       skills: [],
+      tools: [],
     });
     expect(html).toContain('name="historyScope"');
     expect(html).toContain('value="global" selected');
@@ -144,23 +163,32 @@ describe("對話歷史：紀錄範圍", () => {
     expect(html).toContain("誰來回答");
   });
 
-  test("編輯頁有「推理強度」下拉，帶出目前的值（四級，不能被洗回預設）", () => {
+  test("編輯頁有「推理強度（期望值）」下拉，四級全列並帶出目前的值（不會被目前的 AI 模型改寫）", () => {
     const html = adminAssistantEditPage({
       user: ADMIN,
       assistant: assistant({ id: "ast_r", slug: "fast-helper", name: "快助手", reasoning: "high" }),
       skills: [],
+      tools: PLATFORM_TOOLS,
     });
     expect(html).toContain('name="reasoning"');
     expect(html).toContain('value="high" selected');
     expect(html).not.toContain('value="medium" selected');
-    // 助手只表達意圖；實際效果由 AI Cube 依模型能力決定。
+    // 助手是從市集下載的也可能、AI 模型隨時會換：四級都要列出來，存的是期望值。
+    expect(html).toContain('value="none"');
+    expect(html).toContain('value="low"');
+    expect(html).toContain('value="medium"');
+    expect(html).toContain('value="high"');
+    expect(html).toContain("期望值");
+    expect(html).toContain("不是強制值");
+    // 執行時的上限與模型能力表。
+    expect(html).toContain("AI 插槽的「預設推理強度」為上限");
     expect(html).toContain("非推理模型一律不思考");
     expect(html).toContain("無／低＝關");
   });
 });
 
 describe("助手編輯頁：可用工具（平台提供）", () => {
-  test("清單直接來自工具的 registry，勾選狀態反映這個助手的白名單", () => {
+  test("清單來自路由篩好的那一邊（不是畫面自己去 registry 撈），勾選狀態反映白名單", () => {
     const html = adminAssistantEditPage({
       user: ADMIN,
       assistant: assistant({
@@ -169,6 +197,7 @@ describe("助手編輯頁：可用工具（平台提供）", () => {
         toolNames: ["platform_status"],
       }),
       skills: [],
+      tools: PLATFORM_TOOLS,
     });
     // 每一顆平台工具都要有一個勾選框；名字就是信封 `allow.tools` 的依據。
     expect(html).toContain('name="toolNames"');
@@ -185,6 +214,7 @@ describe("助手編輯頁：可用工具（平台提供）", () => {
       user: ADMIN,
       assistant: assistant({ id: "ast_t2", slug: "pure-helper" }),
       skills: [],
+      tools: PLATFORM_TOOLS,
     });
     expect(html).toContain('value="platform_status"');
     const block = html.slice(html.indexOf('value="platform_status"'), html.indexOf('value="platform_status"') + 200);
@@ -197,6 +227,7 @@ describe("助手編輯頁：可用工具（平台提供）", () => {
       user: ADMIN,
       assistant: assistant({ id: "ast_t3", slug: "coder-helper", toolNames: ["platform_status"] }),
       skills: [],
+      tools: PLATFORM_TOOLS,
     });
     expect(html).toContain('value="ask_coder"');
     const block = html.slice(html.indexOf('value="ask_coder"'), html.indexOf('value="ask_coder"') + 1200);

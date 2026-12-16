@@ -79,6 +79,23 @@ describe("due()：時間判斷", () => {
     const settings = config([{ id: "清理", target: "storage.cleanup", at: "9:05" }]);
     expect(await dueIds(settings, at(2026, 1, 2, 10), at(2026, 1, 1, 12))).toEqual(["清理"]);
   });
+
+  test("due() 帶 priority：有設的照傳，沒設的補 medium", async () => {
+    const settings = config([
+      { id: "高", target: "worker.scan", at: "09:30", priority: "high" },
+      { id: "低", target: "worker.scan", at: "09:31", priority: "low" },
+      { id: "預設", target: "worker.scan", at: "09:32" },
+    ]);
+    const instance = (await cube.create(createCtx(settings))) as {
+      due(input: { now: number; since: number | null }): Promise<{ id: string; priority: string }[]>;
+    };
+    const due = await instance.due({ now: at(2026, 1, 2, 10), since: at(2026, 1, 1, 0) });
+    expect(due.map((item) => [item.id, item.priority])).toEqual([
+      ["高", "high"],
+      ["低", "low"],
+      ["預設", "medium"],
+    ]);
+  });
 });
 
 describe("due()：重啟補跑（runOnStart）", () => {
@@ -90,6 +107,13 @@ describe("due()：重啟補跑（runOnStart）", () => {
   test("runOnStart 關掉：since 是 null 時什麼都不回（等下一次設定的時間）", async () => {
     const settings = config([{ id: "清理", target: "storage.cleanup", at: "09:30" }], false);
     expect(await dueIds(settings, at(2026, 1, 2, 10), null)).toEqual([]);
+  });
+
+  test("runOnStart 只補今天已到過的那次：今晚 23:00 的工作在早上十點開機不會提前跑", async () => {
+    const settings = config([{ id: "晚上", target: "worker.scan", at: "23:00" }], true);
+    expect(await dueIds(settings, at(2026, 1, 2, 10), null)).toEqual([]);
+    // 同一個工作到 23:01 才進入 since=null 的補跑範圍（今天那次已到）。
+    expect(await dueIds(settings, at(2026, 1, 2, 23, 1), null)).toEqual(["晚上"]);
   });
 });
 

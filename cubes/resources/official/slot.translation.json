@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "slot",
+  "id": "official.slot.translation",
+  "version": "1.2.0",
+  "payload": {
+    "key": "translation",
+    "name": "翻譯插槽",
+    "nameEn": "translation-slot",
+    "hint": "把一段文字翻成另一個語言（選配，內部插槽）。介面渲染（伺服器端翻好再送給前端）與需要多國語言的 Cube（requiresSlots: [\"translation\"]）用它；前端不直接呼叫這一顆。沒綁定時平台內建 Google 翻譯頂著（到設定頁可以關掉，關掉之後沒綁就明講「沒有翻譯」，不會安靜回原文）。",
+    "cubeType": "translation-cube",
+    "core": false,
+    "place": "platform",
+    "capabilities": [
+      {
+        "capability": "translation.text",
+        "version": "^1.0"
+      }
+    ],
+    "optionalCapabilities": [
+      {
+        "capability": "translation.languages",
+        "version": "^1.0"
+      }
+    ],
+    "sortOrder": 65
+  }
+}

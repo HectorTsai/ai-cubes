@@ -1,13 +1,11 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import {
-  createApiKey,
   createInstallation,
   getCubeVersion,
   getBinding,
   deleteBinding,
   getSlot,
-  listApiKeys,
   listCubeVersions,
   listEnabledSkills,
   listSlots,
@@ -15,7 +13,6 @@ import {
   recentRuns,
   resolveAssistantForRun,
   resolveSlot,
-  revokeApiKey,
   setBinding,
   usageSummary,
   verifyAgainstScope,
@@ -29,7 +26,6 @@ import { overviewStats } from "../services/overview-data";
 import { slotStatuses } from "../services/bootstrap";
 import {
   Errors,
-  apiKeyCreateSchema,
   runRequestSchema,
 } from "@aicubes/shared";
 import type { Deps } from "../config";
@@ -39,10 +35,10 @@ import { requireOwner } from "../middleware/session";
 import {
   catalogPage,
   developerAuditPage,
-  keysPage,
   playgroundPage,
   usagePage,
 } from "../views/developer";
+import { t } from "../i18n";
 
 function parseConfig(value: unknown): Record<string, unknown> {
   if (typeof value !== "string" || !value.trim()) return {};
@@ -64,78 +60,11 @@ export function consoleRoutes(deps: Deps) {
   // 搬過去了，這裡只留導頁。書籤、舊的登入後導向都還能用。
   router.get("/app", (c) => c.redirect("/overview"));
 
-  router.get("/app/keys", async (c) => {
-    const user = requireOwner(c);
-    return c.html(
-      keysPage({
-        user,
-        keys: await listApiKeys(deps.store),
-      }),
-    );
-  });
-
-  router.post("/app/keys", async (c) => {
-    const user = requireOwner(c);
-    const form = await c.req.formData();
-    const parsed = apiKeyCreateSchema.safeParse({
-      name: String(form.get("name") ?? ""),
-      scopes: form.getAll("scopes").map(String),
-      expiresInDays: String(form.get("expiresInDays") ?? "0"),
-    });
-    if (!parsed.success) {
-      return c.html(
-        keysPage({
-          user,
-          keys: await listApiKeys(deps.store),
-          error: parsed.error.issues[0]?.message ?? "API Key 設定不正確",
-        }),
-        400,
-      );
-    }
-    const days = parsed.data.expiresInDays ?? 0;
-    const { row, plain } = await createApiKey(
-      deps.store,
-      user.email,
-      {
-        name: parsed.data.name,
-        scopes: parsed.data.scopes,
-        expiresAt: days > 0 ? Date.now() + days * 24 * 60 * 60 * 1000 : null,
-      },
-      deps.config.apiKeyPepper,
-    );
-    await writeAudit(deps.store, {
-      actorType: "user",
-      actorId: user.id,
-      action: "apikey.create",
-      resource: row.id,
-      result: "ok",
-      detail: { scopes: parsed.data.scopes.join(",") },
-    });
-    return c.html(
-      keysPage({
-        user,
-        keys: await listApiKeys(deps.store),
-        newPlain: plain,
-      }),
-    );
-  });
-
-  router.post("/app/keys/:id/revoke", async (c) => {
-    const user = requireOwner(c);
-    const id = c.req.param("id");
-    const revoked = await revokeApiKey(deps.store, id);
-    if (!revoked) {
-      return c.redirect(`/app/keys?error=${encodeURIComponent("API Key 不存在或已撤銷")}`);
-    }
-    await writeAudit(deps.store, {
-      actorType: "user",
-      actorId: user.id,
-      action: "apikey.revoke",
-      resource: id,
-      result: "ok",
-    });
-    return c.redirect("/app/keys");
-  });
+  // API Key 只在一個地方管（v8.59）：平台管理 → `/admin/keys`。舊網址留轉址，
+  // 書籤與外面貼的文件不會掉進 404。
+  router.get("/app/keys", (c) => c.redirect("/admin/keys"));
+  router.post("/app/keys", (c) => c.redirect("/admin/keys"));
+  router.post("/app/keys/:id/revoke", (c) => c.redirect("/admin/keys"));
 
   router.get("/app/catalog", async (c) => {
     const user = requireOwner(c);
@@ -151,7 +80,7 @@ export function consoleRoutes(deps: Deps) {
   router.post("/app/catalog/:id/install", async (c) => {
     const user = requireOwner(c);
     const version = await getCubeVersion(deps.store, c.req.param("id"));
-    if (!version || version.status !== "published") throw Errors.notFound("Cube 版本不存在");
+    if (!version || version.status !== "published") throw Errors.notFound(t("Cube 版本不存在"));
     if (
       !(await listInstallations(deps.store)).some(
         (item) => item.cubeVersionId === version.id,
@@ -193,10 +122,10 @@ export function consoleRoutes(deps: Deps) {
     try {
       json = await c.req.json();
     } catch {
-      throw Errors.badRequest("請求必須是 JSON");
+      throw Errors.badRequest(t("請求必須是 JSON"));
     }
     const parsed = runRequestSchema.safeParse(json);
-    if (!parsed.success) throw Errors.badRequest("請求格式錯誤", parsed.error.flatten());
+    if (!parsed.success) throw Errors.badRequest(t("請求格式錯誤"), parsed.error.flatten());
     const result = await executeRun(deps, { user, request: parsed.data });
     return result.response;
   });
@@ -241,10 +170,10 @@ export function consoleRoutes(deps: Deps) {
     try {
       json = await c.req.json();
     } catch {
-      throw Errors.badRequest("請求必須是 JSON");
+      throw Errors.badRequest(t("請求必須是 JSON"));
     }
     const parsed = runRequestSchema.safeParse(json);
-    if (!parsed.success) throw Errors.badRequest("請求格式錯誤", parsed.error.flatten());
+    if (!parsed.success) throw Errors.badRequest(t("請求格式錯誤"), parsed.error.flatten());
     // 只有這裡採用 `pageModel`：同源對話框送出的是頁面自己渲染出來的資料。
     const result = await executeRun(deps, {
       user,

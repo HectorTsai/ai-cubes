@@ -3,7 +3,7 @@
   "id": "official.db.mariadb",
   "name": "MariaDB 資料庫",
   "nameEn": "mariadb-db-cube",
-  "version": "2.2.0",
+  "version": "2.4.0",
   "type": "db-cube",
   "apiVersion": "^1.0.0",
   "runtime": "worker",
@@ -31,7 +31,7 @@
   },
   "owner": "Ai-Cubes",
   "license": "internal",
-  "description": "連到你自己準備的 MariaDB，資料留在你的伺服器上。實作 db@1.0 插槽契約：select／query／describe／ping 是必需工具，向量檢索（search／upsert／create_table／drop_table）是選用。另外提供 exec（多語句 DDL）與 begin/commit/rollback（交易），所以也能當**平台資料庫**（db.platform@1.0）—— 平台改綁它之後，帳號、綁定、稽核都存在你的 MariaDB 上。資料庫還沒建立時，設定頁的「測試設定」會問你要不要建立（需要帳號有 CREATE 權限），不會自己偷偷建。支援向量檢索需要 MariaDB 11.7 以上；11.8 起才有 HNSW 向量索引。平台只保存連線設定與密碼，不會把資料抄一份過來，也不負責備份。",
+  "description": "連到你自己準備的 MariaDB，資料留在你的伺服器上。實作 db@1.0 插槽契約：插槽 API 是文件（JSON）——get／put／delete／find／collections，一台機器人一個資料庫（或一個 tablePrefix），文件不屬於某一把金鑰；select／query／describe／ping 與向量檢索（search／upsert／create_table／drop_table）是平台內部的工具。另外提供 exec（多語句 DDL）與 begin/commit/rollback（交易），所以也能當**平台資料庫**（db.platform@1.0）—— 平台改綁它之後，帳號、綁定、稽核都存在你的 MariaDB 上。資料庫還沒建立時，設定頁的「測試設定」會問你要不要建立（需要帳號有 CREATE 權限），不會自己偷偷建。支援向量檢索需要 MariaDB 11.7 以上；11.8 起才有 HNSW 向量索引。平台只保存連線設定與密碼，不會把資料抄一份過來，也不負責備份。",
   "defaultConfig": {
     "port": 3306,
     "ssl": false,

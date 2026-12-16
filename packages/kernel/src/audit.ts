@@ -59,6 +59,7 @@ const ALLOWED_DETAIL_KEYS = new Set([
   "freedBytes",
   "deletedCount",
   "retentionDays",
+  "timeoutMinutes",
   // 代執行（`/api/upline/run`）：誰要求、上線是哪一顆、它提供了哪幾顆插槽。
   "proxied",
   "upline",

@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OpenAI 相容翻譯設定",
+  "description": "這顆 Cube 只做一件事：把一批文字翻成另一種語言。端點只要支援 /chat/completions（OpenAI、Ollama、vLLM、llama.cpp 都可以），不必是專門的翻譯模型 —— 翻譯特化的模型（例如 Ollama 的 translategemma）通常更快、更守「只輸出譯文」。",
+  "type": "object",
+  "properties": {
+    "baseUrl": {
+      "type": "string",
+      "format": "uri",
+      "title": "API 端點",
+      "description": "呼叫時會接上 /chat/completions。例：https://api.openai.com/v1、http://127.0.0.1:11434/v1（貼了完整路徑也會被收掉）。"
+    },
+    "apiKey": {
+      "type": "string",
+      "format": "password",
+      "writeOnly": true,
+      "title": "API Key",
+      "description": "以平台主金鑰加密保存、存檔後不再回顯。端點不驗證金鑰時（例如內網的 Ollama）可以留空。"
+    },
+    "model": {
+      "type": "string",
+      "title": "模型",
+      "x-options-source": "models",
+      "description": "按旁邊的「抓取選項」會問端點的 /models，清單由這顆 Cube 自己產生。翻譯特化的模型（translategemma、Hunyuan-MT 等）通常比通用大模型更穩。"
+    },
+    "temperature": {
+      "type": "number",
+      "title": "溫度",
+      "description": "翻譯要的是穩定，預設 0；同一句話每次翻出來才會一樣。只有在譯文太死板時才調高。",
+      "minimum": 0,
+      "maximum": 2,
+      "default": 0
+    },
+    "maxTokens": {
+      "type": "integer",
+      "title": "回覆長度上限",
+      "description": "單次回覆的 token 上限（一次送多條時會自動往上加，不必自己算）。太小會讓最後幾條被截斷，太大的值不會比較慢。",
+      "minimum": 64,
+      "maximum": 32768,
+      "default": 2048
+    }
+  },
+  "required": [
+    "baseUrl",
+    "model"
+  ],
+  "additionalProperties": false
+}

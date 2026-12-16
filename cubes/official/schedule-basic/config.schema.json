@@ -13,7 +13,7 @@
     "jobs": {
       "type": "array",
       "title": "每日工作",
-      "description": "每天要執行的工作，一筆一個物件：{ \"id\": \"清理版本\", \"target\": \"<slot>.<action>\", \"at\": \"HH:MM\", \"enabled\": true }。target 可以是平台動作（storage.cleanup、audit.purge），也可以是任何已綁定插槽的動作（例：security.scan、sandbox.check）——加一種新工作只要多一筆，不必改平台。",
+      "description": "每天要執行的工作，一筆一個物件：{ \"id\": \"清理版本\", \"target\": \"<slot>.<action>\", \"at\": \"HH:MM\", \"priority\": \"medium\", \"enabled\": true }。target 可以是平台動作（storage.cleanup、audit.purge），也可以是任何已綁定插槽的動作（例：security.scan、sandbox.check）——加一種新工作只要多一筆，不必改平台。priority 只影響插槽動作進高／中／低哪一條 queue；平台動作一律走 system。",
       "x-widget": "json-editor@1",
       "x-group": "時間表",
       "items": {
@@ -27,12 +27,23 @@
           "target": {
             "type": "string",
             "title": "平台動作",
-            "description": "<slot>.<action>；到期時平台呼叫插槽的 run(action)。"
+            "description": "<slot>.<action>；到期時平台放進排程佇列（平台動作走 system，插槽動作依 priority）。"
           },
           "at": {
             "type": "string",
             "title": "時間",
             "description": "本地時間的 HH:MM（24 小時制）。"
+          },
+          "priority": {
+            "type": "string",
+            "title": "重要度",
+            "description": "low／medium／high（沒填＝medium）；只用在高／中／低 queue 的輪替。平台動作一律走 system。",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "default": "medium"
           },
           "enabled": {
             "type": "boolean",

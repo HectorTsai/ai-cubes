@@ -30,6 +30,7 @@ import { installCubeFromDir } from "@aicubes/cube-loader";
 import type { AppConfig, Deps } from "../config";
 import { ensureSystemInstallation } from "./bootstrap";
 import { isKnownTarget, runScheduledJob, splitTarget } from "./schedule-jobs";
+import { saveScheduleQueueSettings } from "./schedule-queue-settings";
 import { bindSlot, seedOwner, testDeps } from "./test-support";
 
 describe("splitTarget", () => {
@@ -50,6 +51,7 @@ describe("splitTarget", () => {
   test("平台維護動作也算認得的 target", () => {
     expect(isKnownTarget("storage.cleanup")).toBe(true);
     expect(isKnownTarget("audit.purge")).toBe(true);
+    expect(isKnownTarget("schedule.prune")).toBe(true);
     expect(isKnownTarget("worker.scan")).toBe(true);
     expect(isKnownTarget("nope")).toBe(false);
   });
@@ -93,7 +95,20 @@ function writeWorkerCube(dir: string, withRun: boolean, id = "test.worker"): voi
     return {
       async run(action, payload) {
         const { writeFileSync } = await import("node:fs");
-        writeFileSync(marker, JSON.stringify({ action, payload }));
+        writeFileSync(
+          marker,
+          JSON.stringify({
+            action,
+            payload: {
+              jobId: payload?.jobId,
+              scheduledFor: payload?.scheduledFor,
+              hasSignal: payload?.signal instanceof AbortSignal,
+              signalAborted: payload?.signal?.aborted ?? null,
+              timeoutMs: payload?.timeoutMs ?? null,
+              deadlineAt: payload?.deadlineAt ?? null,
+            },
+          }),
+        );
         return { summary: "掃描完成" };
       },
       async close() {},
@@ -146,7 +161,7 @@ describe("runScheduledJob：插槽動作路徑", () => {
         hint: "",
         cubeType: "worker-cube",
         core: false,
-        place: "dev",
+        place: "public",
         capabilities: [{ capability: "worker.job", version: "^1.0" }],
         extraLinks: [],
       },
@@ -162,7 +177,7 @@ describe("runScheduledJob：插槽動作路徑", () => {
         hint: "",
         cubeType: "worker-cube",
         core: false,
-        place: "dev",
+        place: "public",
         capabilities: [{ capability: "worker.job", version: "^1.0" }],
         extraLinks: [],
       },
@@ -201,11 +216,56 @@ describe("runScheduledJob：插槽動作路徑", () => {
     expect(outcome.summary).toBe("掃描完成");
     const written = JSON.parse(await Bun.file(marker).text()) as {
       action: string;
-      payload: { jobId: string; scheduledFor: number };
+      payload: { jobId: string; scheduledFor: number; hasSignal: boolean };
     };
     expect(written.action).toBe("scan");
     expect(written.payload.jobId).toBe("nightly-scan");
     expect(written.payload.scheduledFor).toBe(1_700_000_000_000);
+    // 直接呼叫沒有經過佇列：舊的 payload 形狀照樣成立，signal 等欄位省略。
+    expect(written.payload.hasSignal).toBe(false);
+  });
+
+  test("經過佇列時把 signal／timeoutMs／deadlineAt 放進 run() payload", async () => {
+    const controller = new AbortController();
+    const deadlineAt = 1_700_000_000_000 + 60_000;
+    const outcome = await runScheduledJob(
+      deps,
+      {
+        id: "with-deadline",
+        target: "worker.scan",
+        scheduledFor: 1_700_000_000_000,
+      },
+      { signal: controller.signal, timeoutMs: 60_000, deadlineAt },
+    );
+    expect(outcome.ok).toBe(true);
+    const written = JSON.parse(await Bun.file(marker).text()) as {
+      payload: {
+        hasSignal: boolean;
+        signalAborted: boolean | null;
+        timeoutMs: number | null;
+        deadlineAt: number | null;
+      };
+    };
+    expect(written.payload.hasSignal).toBe(true);
+    expect(written.payload.signalAborted).toBe(false);
+    expect(written.payload.timeoutMs).toBe(60_000);
+    expect(written.payload.deadlineAt).toBe(deadlineAt);
+  });
+
+  test("signal 已經 abort：不呼叫 run()，直接回一句取消", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const outcome = await runScheduledJob(
+      deps,
+      {
+        id: "already-expired",
+        target: "worker.scan",
+        scheduledFor: 1_700_000_000_000,
+      },
+      { signal: controller.signal, timeoutMs: 60_000, deadlineAt: Date.now() },
+    );
+    expect(outcome.ok).toBe(false);
+    expect(outcome.summary).toContain("取消");
   });
 
   test("插槽沒綁定 → 不拋錯，回一句可讀的原因", async () => {
@@ -239,8 +299,40 @@ describe("runScheduledJob：插槽動作路徑", () => {
   });
 
   test("已知的插槽動作不會被當成平台維護動作", async () => {
-    // 只有 PLATFORM_ACTIONS 裡的那兩個會走平台路徑；其餘一律走插槽路徑。
+    // 只有 PLATFORM_ACTIONS 裡的會走平台路徑；其餘一律走插槽路徑。
     expect(isKnownTarget("worker.scan")).toBe(true);
     expect(existsSync(marker)).toBe(true);
+  });
+
+  test("schedule.prune：用保留天數刪掉舊的 terminal 列", async () => {
+    await saveScheduleQueueSettings(store, {
+      system: 1,
+      high: 1,
+      medium: 1,
+      low: 1,
+      testGlobal: 1,
+      timeoutMinutes: 360,
+      retentionDays: 1,
+    });
+    const old = Date.now() - 2 * 24 * 60 * 60 * 1000;
+    await store.run(
+      `INSERT INTO schedule_queue
+         (schedule_id, scheduled_for, queue, target, status, enqueued_at, started_at, finished_at, summary)
+       VALUES ('old-queue-history', 1, 'system', 'audit.purge', 'failed', ?, ?, ?, '舊了')`,
+      old,
+      old,
+      old + 100,
+    );
+    const outcome = await runScheduledJob(deps, {
+      id: "platform.queue-prune",
+      target: "schedule.prune",
+      scheduledFor: Date.now(),
+    });
+    expect(outcome.ok).toBe(true);
+    expect(outcome.summary).toContain("1 筆");
+    const rows = await store.all<{ count: number }>(
+      "SELECT COUNT(*) AS count FROM schedule_queue WHERE schedule_id = 'old-queue-history'",
+    );
+    expect(rows[0].count).toBe(0);
   });
 });

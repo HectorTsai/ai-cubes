@@ -23,6 +23,55 @@
       "description": "寫程式的模型（例：qwen3-coder、deepseek-coder）。按旁邊的「抓取選項」會問端點的 /models，清單由這顆 Cube 自己產生。",
       "x-options-source": "models"
     },
+    "fallbackModels": {
+      "type": "array",
+      "title": "備援模型（依序換用）",
+      "description": "主模型失敗時依序換用的模型名稱，例如 [\"qwen3-coder-fast\", \"deepseek-v3\"]。數量不限：設定頁會把「模型測試」裡這台端點測過的模型（每一級思考各一列）列出來，點一下就能排進這條鏈（要排多長就多長）；只有在清單裡找不到時才需要自己改 JSON。每一項可以只寫模型名稱，也可以寫 {\"model\": \"…\", \"reasoning\": \"none|low|medium|high\"} 指定這一項自己的思考等級（例：主模型關思考，備援先換別顆、再換同一顆想一下）；沒寫等級＝沿用上面的「預設推理強度」。排越長，全部失敗時要等越久（整輪 170 秒依剩下的模型數均分，時間用完就不再送）。建議排成「快 → 中等 → 高思考」：先試便宜快的，最後一個放慢但想得久的。會觸發換模型的有：逾時、429 限流、端點 5xx、回空內容、輸出被長度上限截斷；金鑰或權限被拒（401／403）不會換，因為換了也一樣。留空＝只用主模型（行為與以前相同）。",
+      "items": {
+        "oneOf": [
+          {
+            "type": "string",
+            "maxLength": 200
+          },
+          {
+            "type": "object",
+            "properties": {
+              "model": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "reasoning": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            },
+            "required": [
+              "model"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "x-widget": "json-editor@1",
+      "default": []
+    },
+    "defaultReasoning": {
+      "type": "string",
+      "enum": [
+        "none",
+        "low",
+        "medium",
+        "high"
+      ],
+      "title": "預設推理強度",
+      "description": "寫程式時要模型想多久：none＝不思考（最快，適合照格式重寫的短程式碼）、medium＝照模型預設、high＝最強。四級各自要送什麼參數由「模型測試」量到的思考對照表決定（這顆模型在別的插槽測過「基本測試」就沿用）；沒量到對照表時這一格不會有作用，模型照端點預設行為跑。",
+      "default": "medium"
+    },
     "temperature": {
       "type": "number",
       "title": "溫度",

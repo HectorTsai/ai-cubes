@@ -64,18 +64,10 @@ async function resolveActor(deps: Deps, input: ExecuteInput): Promise<Actor> {
   if (input.apiKey) {
     const found = await findApiKey(deps, input.apiKey);
     if (!found) throw Errors.invalidKey();
-    return {
-      apiKeyId: found.key.id,
-      actorType: "api_key",
-      actorId: found.key.id,
-    };
+    return { apiKeyId: found.key.id, actorType: "api_key", actorId: found.key.id };
   }
   if (input.user) {
-    return {
-      apiKeyId: null,
-      actorType: "user",
-      actorId: input.user.id,
-    };
+    return { apiKeyId: null, actorType: "user", actorId: input.user.id };
   }
   throw Errors.unauthorized();
 }
@@ -258,23 +250,41 @@ async function executeInWorkspace(
 
   // Assistant 是唯一面對使用者的入口層（規劃書 §8.1）：
   // 先決定本次用哪個助手，再跑第一道安全檢查，之後才進 policy / agent。
-  const assistant = await resolveAssistantForRun(deps.store, {
-    slug: input.request.assistant,
-    pageKey: input.request.page,
-  });
-  // 解析不到助手＝設定缺了預設那一條（頁面對應 `/`）。不能默默跑一場沒有
-  // system prompt、也跳過助手模態／大小限制的對話 —— 那等於繞過入口層。
-  if (!assistant) {
-    const unresolved = Errors.assistantUnresolved(input.request.page || "/");
-    await writeAudit(deps.store, {
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      workspaceId,
-      action: "run.assistant_rejected",
-      result: "deny",
-      detail: { assistant: null, errorCode: unresolved.code, page: input.request.page ?? null },
+  //
+  // **`/v1/runs` 就是機器人本體**（v8.58）：API Key 只是另一個入口，用的跟網頁對話
+  // 是同一顆助手、同一組平台插槽 —— 差別只有入口（金鑰、用量、稽核、SSE）。
+  // 開發台（App 的插槽、App 的助手）不在核心，它是之後的 app cube。
+  //
+  // API Key 沒有「使用者正在看哪一頁」，所以頁面對應一律走根（`/`，這台機器人的
+  // 預設助手）；請求帶 `page` 也不採用 —— 那是平台自己的 UI 才知道的事。
+  const viaApiKey = actor.actorType === "api_key";
+  let assistant: AssistantRecord;
+  try {
+    const found = await resolveAssistantForRun(deps.store, {
+      slug: input.request.assistant,
+      pageKey: viaApiKey ? null : input.request.page,
     });
-    throw unresolved;
+    // 解析不到助手＝設定缺了預設那一條（頁面對應 `/`）。不能默默跑一場沒有
+    // system prompt、也跳過助手模態／大小限制的對話 —— 那等於繞過入口層。
+    if (!found) throw Errors.assistantUnresolved(viaApiKey ? "/" : input.request.page || "/");
+    if (found.place !== "platform") throw Errors.assistantPlaceMismatch(found.place);
+    assistant = found;
+  } catch (error) {
+    if (error instanceof AppError && error.code.startsWith("assistant.")) {
+      await writeAudit(deps.store, {
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        workspaceId,
+        action: "run.assistant_rejected",
+        result: "deny",
+        detail: {
+          assistant: input.request.assistant ?? null,
+          errorCode: error.code,
+          page: viaApiKey ? null : (input.request.page ?? null),
+        },
+      });
+    }
+    throw error;
   }
   try {
     if (assistant) enforceAssistantInput(assistant, input.request.input);

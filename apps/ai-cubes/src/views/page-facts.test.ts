@@ -133,8 +133,8 @@ describe("頁面資料含清單：Skills 與 Assistants", () => {
       }),
     );
     const facts = model.facts.join("\n");
-    expect(facts).toContain("正式語氣（啟用，官方 v1.1.0）");
-    expect(facts).toContain("JSON 輸出（停用，本機建立）");
+    expect(facts).toContain("正式語氣（已啟用，官方 v1.1.0）");
+    expect(facts).toContain("JSON 輸出（已停用，本機建立）");
     expectWithinBudget(model);
   });
 
@@ -185,8 +185,8 @@ describe("頁面資料含清單：Skills 與 Assistants", () => {
       }),
     );
     const facts = model.facts.join("\n");
-    expect(facts).toContain("頁面助手（啟用，本機建立，Skill 1 個，平台工具 platform_status）");
-    expect(facts).toContain("純聊天助手（啟用，本機建立，不帶 Skill，不使用工具）");
+    expect(facts).toContain("頁面助手（已啟用，本機建立，Skill 1 個，平台工具 platform_status）");
+    expect(facts).toContain("純聊天助手（已啟用，本機建立，不帶 Skill，不使用工具）");
     expect(facts).toContain("/ → 頁面助手");
     expect(facts).toContain("/overview → 頁面助手");
     expectWithinBudget(model);
@@ -268,7 +268,8 @@ describe("頁面資料含清單：總覽", () => {
     nameEn: "ai-slot",
     hint: "",
     cubeType: "ai-cube",
-    place: "head",
+    place: "platform",
+    part: "head",
     core: true,
     extraLinks: [],
     bound: true,

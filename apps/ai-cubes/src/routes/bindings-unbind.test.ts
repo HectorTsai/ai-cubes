@@ -43,7 +43,7 @@ const DB_SLOT: SlotDefinition = {
   hint: "擁有者 App 的資料庫（選配）。平台自己不讀它。",
   cubeType: "db-cube",
   core: false,
-  place: "dev",
+  place: "public",
   capabilities: [{ capability: "db.provider", version: "^1.0" }],
   extraLinks: [],
 };

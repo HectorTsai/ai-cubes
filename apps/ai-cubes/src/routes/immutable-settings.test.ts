@@ -179,8 +179,12 @@ describe("x-immutable：存過一次就鎖住", () => {
     expect(html).toContain("已鎖定的設定");
     expect(html).toContain('action="/bindings/embedding/config/unlock"');
     expect(html).toContain("text-embedding-3-small");
-    // 唯讀而不是 disabled：disabled 的欄位不會送出，存一次檔就會被當成「清空」。
-    expect(html).toMatch(/id="cfg-model"[^>]*readonly/);
+    // v2.11.9 起模型是「從測過的模型挑一顆」決定的（hidden input），不再有可編輯的框；
+    // 鎖住的那個值仍然照實送回伺服器，不會因為表單沒那一格就被當成「清空」。
+    expect(html).toContain('type="hidden" name="model" value="text-embedding-3-small"');
+    // 維度還是表單上的欄位：唯讀而不是 disabled（disabled 的欄位不會送出，
+    // 存一次檔就會被當成「清空」）。
+    expect(html).toMatch(/id="cfg-dimensions"[^>]*readonly/);
   });
 
   test("解除鎖定之後才能寫新值，而新值會重新鎖住", async () => {

@@ -70,6 +70,211 @@ export function getActiveJwtKey(store: PlatformStore): Promise<JwtKeyRow | null>
 
 export const ENVELOPE_TTL_SECONDS = 60;
 
+/**
+ * 對外 API 的**短期存取權杖**（v8.61）。
+ *
+ * ## 為什麼要有它
+ *
+ * 機器人 API Key 是一把**永久**的根憑證：只存 hash 是好事，但一旦被寫進前端
+ * 或 commit 進 repo，就等於把後端身分公開了。短期權杖把「長期秘密」與「每次
+ * 呼叫用的憑證」拆開：根金鑰只在後端換票，前端拿到的票 15 分鐘就爛掉。
+ *
+ * ## 與既有 JWT 的分工
+ *
+ * 這裡的 `iss`／`aud` 與 `signEnvelope()`（內部宿主信封，`aud` 不同）、
+ * `signDownlineDecision()`（上下線結論）都不同，不會互相冒用；`token_kind`
+ * 再多一層保險 —— 拿內部信封來當存取權杖會過不了 `jwtVerify` 的 `aud`，
+ * 拿結論 JWT 也一樣。
+ *
+ * ## 撤銷
+ *
+ * 無狀態 JWT 不能個別撤銷，所以**壽命就是撤銷機制**：預設 900 秒、上限 1 小時。
+ * 根金鑰被撤銷／過期時，先前發出的權杖一併失效（驗證端每次都會回頭查根金鑰）。
+ */
+export const ACCESS_TOKEN_ISSUER = "aicubes.robot";
+export const ACCESS_TOKEN_AUDIENCE = "aicubes.api";
+export const ACCESS_TOKEN_TTL_DEFAULT_SECONDS = 900;
+export const ACCESS_TOKEN_TTL_MIN_SECONDS = 60;
+export const ACCESS_TOKEN_TTL_MAX_SECONDS = 3600;
+
+export interface AccessTokenClaims {
+  /** 簽發這張票的根金鑰（`api_keys.id`）。 */
+  sub: string;
+  scopes: string[];
+  jti: string;
+  exp: number;
+  iat: number;
+}
+
+/** 把要求的 TTL 收進合法區間；沒給就用預設 15 分鐘。 */
+export function clampAccessTokenTtl(seconds?: number | null): number {
+  if (seconds === undefined || seconds === null || Number.isNaN(seconds)) {
+    return ACCESS_TOKEN_TTL_DEFAULT_SECONDS;
+  }
+  return Math.min(
+    ACCESS_TOKEN_TTL_MAX_SECONDS,
+    Math.max(ACCESS_TOKEN_TTL_MIN_SECONDS, Math.floor(seconds)),
+  );
+}
+
+export async function signAccessToken(
+  store: PlatformStore,
+  masterKey: Buffer,
+  input: { apiKeyId: string; scopes: string[]; ttlSeconds?: number | null; jti?: string },
+): Promise<{ token: string; jti: string; expiresAt: number; ttlSeconds: number }> {
+  const key = await getActiveJwtKey(store);
+  if (!key) throw new Error("JWT key not initialized");
+  const ttl = clampAccessTokenTtl(input.ttlSeconds);
+  const privateKey = await importPKCS8(decryptSecret(key.private_pem_enc, masterKey), "EdDSA");
+  const now = Math.floor(Date.now() / 1000);
+  const jti = input.jti ?? newId("jti");
+  const token = await new SignJWT({ scopes: input.scopes, token_kind: "access" })
+    .setProtectedHeader({ alg: "EdDSA", kid: key.kid, typ: "JWT" })
+    .setIssuer(ACCESS_TOKEN_ISSUER)
+    .setAudience(ACCESS_TOKEN_AUDIENCE)
+    .setSubject(input.apiKeyId)
+    .setJti(jti)
+    .setIssuedAt(now)
+    .setNotBefore(now)
+    .setExpirationTime(now + ttl)
+    .sign(privateKey);
+  return { token, jti, expiresAt: Date.now() + ttl * 1000, ttlSeconds: ttl };
+}
+
+/**
+ * 驗一張存取權杖。簽章對、`iss`／`aud` 對、沒過期、而且真的是存取權杖才回傳。
+ *
+ * **這裡不查根金鑰**：撤銷與否由呼叫端查（它才有 `api_keys` 的查詢語意）。
+ * 純函式只回答「這張票是不是我們簽的、還沒過期」。
+ */
+export async function verifyAccessToken(
+  store: PlatformStore,
+  token: string,
+): Promise<AccessTokenClaims> {
+  const key = await getActiveJwtKey(store);
+  if (!key) throw new Error("JWT key not initialized");
+  const publicKey = await importSPKI(key.public_pem, "EdDSA");
+  const { payload } = await jwtVerify(token, publicKey, {
+    issuer: ACCESS_TOKEN_ISSUER,
+    audience: ACCESS_TOKEN_AUDIENCE,
+    algorithms: ["EdDSA"],
+    clockTolerance: 5,
+  });
+  if (payload.token_kind !== "access") throw new Error("這不是存取權杖");
+  if (typeof payload.sub !== "string" || !payload.sub) throw new Error("權杖沒有 sub");
+  const scopes = payload.scopes;
+  if (!Array.isArray(scopes) || scopes.some((scope) => typeof scope !== "string")) {
+    throw new Error("權杖的 scopes 不合法");
+  }
+  return {
+    sub: payload.sub,
+    scopes: scopes as string[],
+    jti: String(payload.jti ?? ""),
+    exp: Number(payload.exp ?? 0),
+    iat: Number(payload.iat ?? 0),
+  };
+}
+
+/**
+ * **裝置憑證**：App 配對成功後拿到的簽章（v8.63）。
+ *
+ * ## 為什麼是簽章而不是「api key 加密後傳回」
+ *
+ * api key 本來就只是識別碼，加密沒有任何意義 —— 它能做的事，平台一查就知道；
+ * 不能做的事，加密也不會讓它能做。真正要的是「一張平台簽過的、帶得出身分的票」：
+ * 誰簽的（平台）、給誰（這把金鑰、這台裝置）、能幹嘛（scopes）、什麼時候過期。
+ *
+ * ## 與其他 JWT 的分工
+ *
+ * `aud` 與內部信封（`signEnvelope`）、存取權杖（`signAccessToken`）都不同，
+ * `token_kind` 再多一層保險：任何一張拿去冒充另一種都會被擋掉。
+ *
+ * ## 期限
+ *
+ * **預設沒有 `exp`**：每個請求都會回查裝置與金鑰（撤銷是即時的），過期時間
+ * 在這裡只會變成「每年要重配對一次」的儀式。想要硬期限的話把下面的常數改成
+ * 秒數就好，簽發端會自動加上 `exp`。
+ */
+export const DEVICE_TOKEN_ISSUER = "aicubes.robot";
+export const DEVICE_TOKEN_AUDIENCE = "aicubes.device";
+/** `null` ＝不設 `exp`（見上面的說明）。 */
+export const DEVICE_TOKEN_TTL_SECONDS: number | null = null;
+
+export interface DeviceTokenClaims {
+  /** 這張票代表哪把金鑰（`api_keys.id`）。 */
+  apiKeyId: string;
+  /** 哪一台裝置（`devices.id`）。撤銷裝置＝這張票立刻不能用。 */
+  deviceId: string;
+  name: string;
+  scopes: string[];
+  iat: number;
+  exp: number | null;
+}
+
+export async function signDeviceToken(
+  store: PlatformStore,
+  masterKey: Buffer,
+  input: { apiKeyId: string; deviceId: string; name: string; scopes: string[] },
+): Promise<{ token: string; expiresAt: number | null }> {
+  const key = await getActiveJwtKey(store);
+  if (!key) throw new Error("JWT key not initialized");
+  const privateKey = await importPKCS8(decryptSecret(key.private_pem_enc, masterKey), "EdDSA");
+  const now = Math.floor(Date.now() / 1000);
+  let jwt = new SignJWT({
+    scopes: input.scopes,
+    name: input.name,
+    did: input.deviceId,
+    token_kind: "device",
+  })
+    .setProtectedHeader({ alg: "EdDSA", kid: key.kid, typ: "JWT" })
+    .setIssuer(DEVICE_TOKEN_ISSUER)
+    .setAudience(DEVICE_TOKEN_AUDIENCE)
+    .setSubject(input.apiKeyId)
+    .setIssuedAt(now)
+    .setNotBefore(now);
+  if (DEVICE_TOKEN_TTL_SECONDS !== null) {
+    jwt = jwt.setExpirationTime(now + DEVICE_TOKEN_TTL_SECONDS);
+  }
+  return {
+    token: await jwt.sign(privateKey),
+    expiresAt: DEVICE_TOKEN_TTL_SECONDS === null ? null : Date.now() + DEVICE_TOKEN_TTL_SECONDS * 1000,
+  };
+}
+
+/**
+ * 驗一張裝置憑證。**這裡只驗簽章與形狀**：裝置還核准著嗎、金鑰撤銷了嗎，
+ * 由呼叫端回查（它才知道撤銷的語意）。
+ */
+export async function verifyDeviceToken(
+  store: PlatformStore,
+  token: string,
+): Promise<DeviceTokenClaims> {
+  const key = await getActiveJwtKey(store);
+  if (!key) throw new Error("JWT key not initialized");
+  const publicKey = await importSPKI(key.public_pem, "EdDSA");
+  const { payload } = await jwtVerify(token, publicKey, {
+    issuer: DEVICE_TOKEN_ISSUER,
+    audience: DEVICE_TOKEN_AUDIENCE,
+    algorithms: ["EdDSA"],
+    clockTolerance: 5,
+  });
+  if (payload.token_kind !== "device") throw new Error("這不是裝置憑證");
+  if (typeof payload.sub !== "string" || !payload.sub) throw new Error("裝置憑證沒有 sub");
+  if (typeof payload.did !== "string" || !payload.did) throw new Error("裝置憑證沒有 did");
+  const scopes = payload.scopes;
+  if (!Array.isArray(scopes) || scopes.some((scope) => typeof scope !== "string")) {
+    throw new Error("裝置憑證的 scopes 不合法");
+  }
+  return {
+    apiKeyId: payload.sub,
+    deviceId: payload.did,
+    name: String(payload.name ?? ""),
+    scopes: scopes as string[],
+    iat: Number(payload.iat ?? 0),
+    exp: payload.exp === undefined ? null : Number(payload.exp),
+  };
+}
+
 export async function signEnvelope(
   store: PlatformStore,
   masterKey: Buffer,

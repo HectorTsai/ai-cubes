@@ -15,7 +15,7 @@
  * 插槽跟 Cube 一樣有版本、可更新，平台不必重新發佈（規劃書 §4.1）。
  */
 
-import { Errors, slotDefinitionSchema } from "@aicubes/shared";
+import { Errors, legacySlotPlace, slotDefinitionSchema } from "@aicubes/shared";
 import type { CubeCapability, SlotDefinition } from "@aicubes/shared";
 import type { PlatformStore } from "./platform-store";
 
@@ -53,12 +53,28 @@ interface SlotRow {
 
 function toInstalled(row: SlotRow): InstalledSlot {
   return {
-    definition: JSON.parse(row.definition_json) as SlotDefinition,
+    definition: withCurrentPlace(JSON.parse(row.definition_json) as SlotDefinition),
     resourceId: row.resource_id,
     version: row.version,
     installedAt: Number(row.installed_at),
     updatedAt: Number(row.updated_at),
   };
+}
+
+/**
+ * 把 v8.65 以前存下來的 `place`（`dev`／`head`）讀成現在的值。
+ *
+ * **只換讀出來的值，不改寫資料庫**：那些列本身沒錯，只是當時的詞彙不一樣；
+ * 定義要換成新版仍然走「更新定義」那一條（市集貨架），不該在開機時偷偷換掉。
+ * 換完之後畫面上、`/v1/slots/*` 的判斷都只有 `platform`／`public` 兩種。
+ */
+function withCurrentPlace(definition: SlotDefinition & { place?: unknown }): SlotDefinition {
+  const mapped = legacySlotPlace(definition.place);
+  if (!mapped) return definition as SlotDefinition;
+  const next: SlotDefinition = { ...(definition as SlotDefinition), place: mapped.place };
+  if (mapped.part) next.part = definition.part ?? mapped.part;
+  if (mapped.place === "public") delete next.part;
+  return next;
 }
 
 export interface ListSlotsOptions {

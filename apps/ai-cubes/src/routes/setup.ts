@@ -25,6 +25,7 @@ import { applyForUpline } from "../services/upline-application";
 import { loadUplineState } from "../services/upline";
 import { setupPage } from "../views/setup";
 import type { SetupViewState } from "../views/setup";
+import { t } from "../i18n";
 
 /** 憑證格式與 official auth-local cube 一致（argon2id），之後可直接登入。 */
 async function hashPassword(password: string): Promise<string> {
@@ -113,7 +114,7 @@ export function setupRoutes(deps: Deps) {
       await loadPlatformSettings(deps.store);
       return c.redirect("/setup?step=1");
     } catch (error) {
-      return c.html(setupPage(await currentState(0), `初始化失敗：${(error as Error).message}`), 500);
+      return c.html(setupPage(await currentState(0), `${t("初始化失敗：")}${(error as Error).message}`), 500);
     }
   });
 
@@ -122,7 +123,7 @@ export function setupRoutes(deps: Deps) {
     const body = await c.req.parseBody();
     const siteName = String(body.siteName ?? "").trim();
     if (!siteName) {
-      return c.html(setupPage(await currentState(1), "請填端點名稱"), 400);
+      return c.html(setupPage(await currentState(1), t("請填端點名稱")), 400);
     }
     await setSetting(deps.store, PLATFORM_SETTING_KEYS.siteName, siteName);
     await loadPlatformSettings(deps.store);
@@ -138,7 +139,10 @@ export function setupRoutes(deps: Deps) {
       password: String(body.password ?? ""),
     });
     if (!parsed.success) {
-      return c.html(setupPage(await currentState(2), parsed.error.issues[0]?.message ?? "輸入資料不正確"), 400);
+      return c.html(setupPage(await currentState(2), parsed.error.issues[0]?.message ?? t("輸入資料不正確")), 400);
+    }
+    if (parsed.data.password !== String(body.passwordConfirm ?? "")) {
+      return c.html(setupPage(await currentState(2), t("兩次輸入的密碼不相同")), 400);
     }
     const passwordHash = await hashPassword(parsed.data.password);
     const existing = await findUserByEmail(deps.store, parsed.data.email);
@@ -189,7 +193,7 @@ export function setupRoutes(deps: Deps) {
     if (!baseUrl) return c.redirect("/setup?step=4");
     try {
       const version = await findUplineCubeVersion(deps);
-      if (!version) throw new Error("資源庫裡沒有官方上線 Cube（請確認貨架已種好）");
+      if (!version) throw new Error(t("資源庫裡沒有官方上線 Cube（請確認貨架已種好）"));
       let installationId = (
         await deps.store.get<{ id: string }>(
           "SELECT id FROM cube_installations WHERE cube_version_id = ? ORDER BY created_at DESC LIMIT 1",
@@ -218,7 +222,7 @@ export function setupRoutes(deps: Deps) {
         version,
       };
       const check = await verifyAgainstScope(deps.store, candidate);
-      if (!check.ok) throw new Error(check.reasons.join("；"));
+      if (!check.ok) throw new Error(check.reasons.join(t("；")));
       await setBinding(deps.store, { slot: "upline", installationId });
       await applyForUpline(deps, { label: await getSetting<string>(deps.store, PLATFORM_SETTING_KEYS.siteName, "Ai-Cubes") });
       await loadUplineState(deps);
@@ -227,7 +231,7 @@ export function setupRoutes(deps: Deps) {
       const state = await currentState(3);
       state.baseUrl = baseUrl;
       return c.html(
-        setupPage(state, `申請上線沒有成功（可以先略過）：${(error as Error).message}`),
+        setupPage(state, `${t("申請上線沒有成功（可以先略過）：")}${(error as Error).message}`),
         400,
       );
     }
@@ -236,14 +240,18 @@ export function setupRoutes(deps: Deps) {
   /** 第 4 步：完成 → 標記 ＋ 自動登入 → `/overview`。 */
   router.post("/setup/complete", async (c) => {
     if (await isSetupCompleted(deps.store)) return c.redirect("/login");
-    const owner = await deps.store.get<{ id: string }>(
-      "SELECT id FROM users WHERE role = 'owner' ORDER BY created_at LIMIT 1",
+    const owner = await deps.store.get<{ id: string; email: string }>(
+      "SELECT id, email FROM users WHERE role = 'owner' ORDER BY created_at LIMIT 1",
     );
     if (!owner) {
-      return c.html(setupPage(await currentState(4), "還沒有建立擁有者，請回到第 2 步"), 400);
+      return c.html(setupPage(await currentState(4), t("還沒有建立擁有者，請回到第 2 步")), 400);
     }
     await ensureJwtKey(deps.store, deps.config.masterKey, deps.config.paths.jwtPublicPem);
     await loadPlatformSettings(deps.store);
+    // v8.62：**Setup 不再產生 API Key**。金鑰是「這台機器人的識別碼」，而真正
+    // 的憑證是 App 自己的裝置私鑰 —— 只有一個擁有者、一個 App 的機器人，沒有
+    // 理由在還沒有人要連進來之前先發一把可能被貼進 repo 的字串。
+    // 擁有者到「平台管理 → API Key」自己按「產生」再配對（那是刻意的動作）。
     await markSetupCompleted(deps.store);
     const session = await createSession(
       deps.store,

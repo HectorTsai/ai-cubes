@@ -8,6 +8,16 @@ import {
   assistantIsLocallyModified,
   clearPageAssistant,
   createAssistant,
+  approveDeviceByCode,
+  closePairingWindow,
+  ensureRobotApiKey,
+  getApprovedDevice,
+  getRobotApiKey,
+  listDevices,
+  openPairingWindow,
+  pairingWindow,
+  pendingDeviceCount,
+  revokeDevice,
   createDownline,
   decideDownlineApplication,
   createSkill,
@@ -41,11 +51,13 @@ import {
   listSlots,
   markApplicationNotified,
   missingRequiredSlots,
+  normalizePairingCode,
   normalizePageKey,
   publicKeyFingerprint,
   recentRuns,
   removeSlot,
   resolveAssistantForPage,
+  revokeApiKey,
   revokeDownline,
   sealToPublicKey,
   signDownlineDecision,
@@ -88,6 +100,7 @@ import {
   Errors,
   assistantSchema,
   compareVersions,
+  normalizeLocale,
   normalizeReasoningLevel,
   pageAssistantSchema,
   platformSettingsSchema,
@@ -99,6 +112,7 @@ import type { Deps } from "../config";
 import type { AppEnv } from "../middleware/session";
 import { requireOwner, requireUser } from "../middleware/session";
 import { executeRun } from "../gateway/execute";
+import { listToolSpecs } from "../tools";
 import {
   applySlotUpdates,
   ensureSystemInstallation,
@@ -113,6 +127,23 @@ import {
 import type { DecisionTestStep } from "../services/decision-test";
 import { AI_TEST_STEPS, aiTestSupported, runAiTestStep } from "../services/ai-test";
 import type { AiTestStep } from "../services/ai-test";
+import { MODEL_TEST_STEPS } from "../services/ai-test";
+import {
+  MODEL_TEST_KIND_LABELS,
+  bindingModelChoices,
+  capabilityMatchesConfig,
+  modelHighlights,
+  modelOptionLabel,
+  modelSpeedText,
+  modelTestKindOfSlot,
+  normalizeBaseUrl,
+  normalizeModelName,
+  previousApiKey,
+  saveModelTest,
+  storedCapabilityProfile,
+} from "../services/model-tests";
+import { capabilityProfileFromSteps, summarizeRun } from "../services/model-test-suites";
+import type { RunStepResult } from "../services/model-test-suites";
 import { listUplineEntries, rememberUplineEntries } from "../services/upline-cache";
 import {
   cubeInstallStates,
@@ -152,7 +183,12 @@ import { downstreamEndpointUrl } from "./marketplace-endpoint";
 import { runCubeOptions, runCubeProbe, settingsCapabilities } from "../services/cube-settings";
 import { DEFAULT_AUDIT_PAGE_SIZE, auditPageData } from "../services/audit-query";
 import { auditSinkStatus, reloadPlatformSlot } from "../services/audit-sink";
-import { loadPlatformSettings, savePlatformSettings } from "../services/platform-settings";
+import {
+  currentPlatformSettings,
+  loadPlatformSettings,
+  savePlatformSettings,
+} from "../services/platform-settings";
+import { changeLocale, LocaleUnavailableError, localeSlotStatus } from "../services/locale";
 import { DEFAULT_AUDIT_RETENTION_DAYS, purgeExpiredAudit } from "../services/audit-retention";
 import { rebindPlatformCubeVersion } from "../services/marketplace-update";
 import {
@@ -164,8 +200,19 @@ import {
 } from "../services/shelf-import";
 import { readShelfIndex, removeFromShelf, shelfDir } from "../services/shelf";
 import { scheduleStatus } from "../services/schedule-source";
+import {
+  kickActiveScheduleQueue,
+  retryScheduleQueueJob,
+  scheduleQueueStatus,
+} from "../services/schedule-queue";
+import { listScheduleQueueJobs } from "../services/schedule-queue-history";
+import {
+  loadScheduleQueueSettings,
+  saveScheduleQueueSettings,
+  scheduleQueueSettingsSchema,
+} from "../services/schedule-queue-settings";
 import { listSlotDefs, slotDef } from "../services/slots";
-import type { SlotProbeView } from "../views/admin";
+import type { PageCapability, SlotProbeView } from "../views/admin";
 import {
   assertMarketplaceCoverage,
   assertQuota,
@@ -178,6 +225,7 @@ import {
   safeDeleteCandidates,
   usedBytes,
 } from "../services/storage";
+import { apiKeyPage } from "../views/admin-keys";
 import {
   adminAssistantEditPage,
   adminAssistantsPage,
@@ -197,6 +245,13 @@ import { uplineShareCard } from "../views/upline-share";
 import { shelfPage } from "../views/shelf";
 import { adminSkeletonPage } from "../views/skeleton";
 import type { SkeletonForcePrompt, SkeletonSlot } from "../views/skeleton";
+import { SOURCE_UI_LOCALE, allUiKeys, availableUiLocales, t } from "../i18n";
+import { buildUiTranslationAdminData } from "../services/ui-translation-admin";
+import {
+  ensureUiTranslationStore,
+  removeManualUiTranslation,
+  saveManualUiTranslation,
+} from "../services/ui-translations";
 
 /** 解析 Assistant 表單（checkbox 多值要用 FormData.getAll）。 */
 export function parseAssistantForm(form: FormData) {
@@ -250,6 +305,140 @@ export function parseCapabilityProfile(value: unknown): Record<string, unknown> 
   }
 }
 
+/** 物件就回它，其餘（null、陣列、字串）回 `null`。 */
+function objectOf(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/**
+ * 備援鏈上每一顆模型的思考對照表（v2.11.18）。
+ *
+ * 鏈上每一項可以指定自己的思考等級（`{"model": "…", "reasoning": "medium"}`），
+ * 而「這一級要送哪個字」（Qwen4 的中＝`high`、另一顆的中＝`low`）是**端點＋模型**
+ * 的屬性。只把主模型那一份 `_capabilities` 交出去，cube 就只能拿 A 的表去翻譯 B 的
+ * 等級 —— 那是猜的，而且猜錯時使用者看到的是端點的 400。
+ *
+ * 這裡把鏈上每一顆（含主模型）量到的那一份一起交出去；量不到的那一顆就不放，
+ * cube 自己會退回「沿用主模型那一組」。
+ */
+async function capabilityByModel(
+  deps: Deps,
+  config: Record<string, unknown>,
+): Promise<Record<string, unknown> | null> {
+  const baseUrl = String(config.baseUrl ?? "");
+  const primary = normalizeModelName(config.model);
+  const models = new Set<string>();
+  if (primary) models.add(primary);
+  for (const name of fallbackModelNamesOf(config.fallbackModels)) {
+    const model = normalizeModelName(name);
+    if (model) models.add(model);
+  }
+  const out: Record<string, unknown> = {};
+  for (const model of models) {
+    const stored = await storedCapabilityProfile(deps.store, { baseUrl, model });
+    if (!stored) continue;
+    if (!capabilityMatchesConfig(stored.profile, { baseUrl, model })) continue;
+    out[model] = stripEvidence(stored.profile);
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+/** 備援鏈上的模型名稱（字串／`{model}`／JSON 字串都收）；看不懂的項目跳過。 */
+function fallbackModelNamesOf(raw: unknown): string[] {
+  let items: unknown[] | null = null;
+  if (Array.isArray(raw)) {
+    items = raw;
+  } else if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) items = parsed;
+    } catch {
+      items = null;
+    }
+  }
+  if (!items) return [];
+  const out: string[] = [];
+  for (const item of items) {
+    const name =
+      typeof item === "string"
+        ? item.trim()
+        : item && typeof item === "object"
+          ? String((item as { model?: unknown; id?: unknown }).model ?? (item as { id?: unknown }).id ?? "").trim()
+          : "";
+    if (name) out.push(name);
+  }
+  return out;
+}
+
+/** 去掉 `evidence`（每個探測各自回了什麼，幾 KB）：cube 讀對照表時不看它。 */
+function stripEvidence(profile: Record<string, unknown>): Record<string, unknown> {
+  const { evidence: _evidence, ...rest } = profile;
+  return rest;
+}
+
+/**
+ * 設定頁要畫的能力結果：**能拿去存的那一份** 與 卡片上要畫的那一份。
+ *
+ * 來源有兩個：
+ * 1. 上次存檔寫進 `config_json` 的 `_capabilities`（跟現在的設定對得上才算）。
+ * 2. 「模型測試」記在 `model_tests.details_json` 的那一份（同樣要比對端點／模型／
+ *    額外請求參數）—— 這一個來源就是「綁定時不必再測」的關鍵（v2.01.18）。
+ *
+ * 都對不上時仍然把舊的畫出來（卡片會說「設定變了」），但不給 `usable`：
+ * 那顆 Cube 執行時也會用 `forConfig` 把它丟掉，存進去只會讓推理強度默默失效。
+ */
+async function pageCapability(
+  deps: Deps,
+  installation: InstallationView,
+  values: Record<string, unknown>,
+): Promise<PageCapability> {
+  const saved = objectOf(installation.config?._capabilities);
+  const current = { baseUrl: values.baseUrl, model: values.model, extraBody: values.extraBody };
+  if (saved && capabilityMatchesConfig(saved, current)) {
+    return {
+      usable: saved,
+      display: saved,
+      displaySource: "saved",
+      displayAt: Number(saved.probedAt) || 0,
+      displayRun: null,
+    };
+  }
+  const stored = await storedCapabilityProfile(deps.store, {
+    baseUrl: String(values.baseUrl ?? ""),
+    model: String(values.model ?? ""),
+  });
+  if (stored && capabilityMatchesConfig(stored.profile, current)) {
+    return {
+      usable: stored.profile,
+      display: stored.profile,
+      displaySource: "tested",
+      displayAt: stored.at,
+      displayRun: { score: stored.score, total: stored.total, verdict: stored.verdict, points: stored.points },
+    };
+  }
+  if (saved) {
+    return {
+      usable: null,
+      display: saved,
+      displaySource: "saved",
+      displayAt: Number(saved.probedAt) || 0,
+      displayRun: null,
+    };
+  }
+  if (stored) {
+    return {
+      usable: null,
+      display: stored.profile,
+      displaySource: "tested",
+      displayAt: stored.at,
+      displayRun: { score: stored.score, total: stored.total, verdict: stored.verdict, points: stored.points },
+    };
+  }
+  return { usable: null, display: null, displaySource: null, displayAt: 0, displayRun: null };
+}
+
 /**
  * 出向市集插槽（`marketplace`）綁的是哪一顆，給畫面顯示用（`cubeId@version`）。
  *
@@ -292,7 +481,7 @@ function snapshotShelf(deps: Deps): ShelfSnapshot | null {
     const entries = readShelfIndex(deps) as MarketplaceCubeEntry[];
     return { loaded: loadShelfMarketplace(deps), entries };
   } catch (cause) {
-    console.log("[skeleton] 讀取貨架清單失敗：", (cause as Error).message);
+    console.log(t("[skeleton] 讀取貨架清單失敗："), (cause as Error).message);
     return null;
   }
 }
@@ -315,7 +504,8 @@ async function skeletonSlotList(
       nameEn: slot.definition.nameEn ?? slot.definition.key,
       hint: slot.definition.hint,
       cubeType: slot.definition.cubeType,
-      place: slot.definition.place ?? "dev",
+      place: slot.definition.place ?? "platform",
+      part: slot.definition.part,
       core: slot.definition.core,
       version: slot.version,
       resourceId: slot.resourceId,
@@ -396,26 +586,26 @@ async function inspectDefinitionUpdate(
   try {
     bytes = new Uint8Array(await loaded.cube.fetchCube(entry.id));
   } catch (cause) {
-    return { kind: "invalid", name, reason: `讀取貨架條目失敗：${(cause as Error).message}` };
+    return { kind: "invalid", name, reason: `${t("讀取貨架條目失敗：")}${(cause as Error).message}` };
   }
   let parsedEnvelope;
   try {
     parsedEnvelope = slotResourceSchema.safeParse(JSON.parse(new TextDecoder().decode(bytes)));
   } catch {
-    return { kind: "invalid", name, reason: "資源檔不是合法 JSON" };
+    return { kind: "invalid", name, reason: t("資源檔不是合法 JSON") };
   }
   if (!parsedEnvelope.success) {
     return {
       kind: "invalid",
       name,
-      reason: `插槽定義格式不正確：${parsedEnvelope.error.issues[0]?.message ?? "未知錯誤"}`,
+      reason: `${t("插槽定義格式不正確：")}${parsedEnvelope.error.issues[0]?.message ?? t("未知錯誤")}`,
     };
   }
   if (parsedEnvelope.data.id !== entry.id) {
     return {
       kind: "invalid",
       name,
-      reason: `插槽資源 id 與貨架條目不一致：條目 ${entry.id}，檔案 ${parsedEnvelope.data.id}`,
+      reason: `${t("插槽資源 id 與貨架條目不一致：條目")} ${entry.id}${t("，檔案")} ${parsedEnvelope.data.id}`,
     };
   }
 
@@ -472,26 +662,26 @@ function describeNotReady(
 ): { kind: "ok" | "error"; message: string; dialog?: boolean } {
   switch (report.kind) {
     case "missing":
-      return { kind: "error", message: "這個插槽已經不存在（可能剛被刪除）。" };
+      return { kind: "error", message: t("這個插槽已經不存在（可能剛被刪除）。") };
     case "no-shelf":
       return {
         kind: "error",
-        message: "讀不到「我的貨架」（`data/shelf/index.json`），拿不到插槽定義的新版本。",
+        message: t("讀不到「我的貨架」（`data/shelf/index.json`），拿不到插槽定義的新版本。"),
       };
     case "no-entry":
       return {
         kind: "error",
-        message: `貨架上找不到「${report.name}」的來源條目（${report.resourceId}），無法更新定義。`,
+        message: `${t("貨架上找不到「")}${report.name}${t("」的來源條目（")}${report.resourceId}${t("），無法更新定義。")}`,
       };
     case "same":
       return {
         kind: "ok",
         dialog: true,
         // 標題已經寫「已經是最新」了，內文不再重複一次，只講是哪一版。
-        message: `「${report.name}」目前是 v${report.version}，貨架上沒有更新的版本。`,
+        message: `${t("「")}${report.name}${t("」目前是 v")}${report.version}${t("，貨架上沒有更新的版本。")}`,
       };
     case "invalid":
-      return { kind: "error", message: `更新「${report.name}」失敗：${report.reason}` };
+      return { kind: "error", message: `${t("更新「")}${report.name}${t("」失敗：")}${report.reason}` };
   }
 }
 
@@ -535,6 +725,24 @@ async function _listSecretNames(store: Deps["store"], installationId: string): P
   return rows.map((row) => row.key);
 }
 
+/**
+ * 能力偵測結果裡的「這是為哪一組設定測的」：端點與模型名稱。
+ *
+ * 模型的身分靠它，而不是從 `config` 的欄位猜 —— `forConfig` 是**測試當下**的
+ * 端點與模型，換了設定就跟目前的 config 不同，舊紀錄才不會被誤認成新模型。
+ */
+function capabilityForConfig(installation: InstallationView | null): { baseUrl: string; model: string } {
+  const profile = installation?.config._capabilities;
+  if (profile && typeof profile === "object" && !Array.isArray(profile)) {
+    const forConfig = (profile as Record<string, unknown>).forConfig;
+    if (forConfig && typeof forConfig === "object" && !Array.isArray(forConfig)) {
+      const row = forConfig as Record<string, unknown>;
+      return { baseUrl: String(row.baseUrl ?? ""), model: String(row.model ?? "") };
+    }
+  }
+  return { baseUrl: "", model: "" };
+}
+
 function skillFromBody(body: Record<string, string | File>) {
   const parsed = skillSchema.safeParse({
     slug: String(body.slug ?? "").trim(),
@@ -544,14 +752,14 @@ function skillFromBody(body: Record<string, string | File>) {
     enabled: body.enabled === "1",
   });
   if (!parsed.success) {
-    throw Errors.badRequest(parsed.error.issues[0]?.message ?? "Skill 資料不正確");
+    throw Errors.badRequest(parsed.error.issues[0]?.message ?? t("Skill 資料不正確"));
   }
   return parsed.data;
 }
 
 async function publishedVersionOrThrow(deps: Deps, versionId: string): Promise<CubeVersionRecord> {
   const version = await getCubeVersion(deps.store, versionId);
-  if (!version || version.status !== "published") throw Errors.notFound("Cube 版本不存在");
+  if (!version || version.status !== "published") throw Errors.notFound(t("Cube 版本不存在"));
   return version;
 }
 
@@ -559,6 +767,32 @@ async function publishedVersionOrThrow(deps: Deps, versionId: string): Promise<C
  * 表單送來的開發者政策。認不得的值**沿用舊的**，不要靜默降級成 `off` ——
  * 那會讓「我只改版本」變成「順手關掉開發者的繼承」。
  */
+
+function uiPlaceholderSignature(text: string): string {
+  return [...text.matchAll(/\{[A-Za-z0-9_]+\}/g)]
+    .map((match) => match[0])
+    .sort()
+    .join("\u0000");
+}
+
+function uiTranslationRedirect(input: {
+  locale?: string;
+  q?: string;
+  status?: string;
+  page?: string | number;
+  ok?: string;
+  error?: string;
+}): string {
+  const params = new URLSearchParams();
+  params.set("tab", "translations");
+  if (input.locale) params.set("locale", input.locale);
+  if (input.q) params.set("q", input.q);
+  if (input.status && input.status !== "all") params.set("status", input.status);
+  if (input.page && String(input.page) !== "1") params.set("page", String(input.page));
+  if (input.ok) params.set("ok", input.ok);
+  if (input.error) params.set("error", input.error);
+  return `/admin/settings?${params.toString()}`;
+}
 
 export function adminRoutes(deps: Deps) {
   const router = new Hono<AppEnv>();
@@ -634,21 +868,21 @@ export function adminRoutes(deps: Deps) {
         return c.redirect(
           `/cubes?ok=${encodeURIComponent(
             result.skipped.length > 0
-              ? "沒有刪除任何版本：符合條件的舊版在確認期間被綁定了，請重新整理後再看一次。"
-              : "目前沒有可安全刪除的舊版。",
+              ? t("沒有刪除任何版本：符合條件的舊版在確認期間被綁定了，請重新整理後再看一次。")
+              : t("目前沒有可安全刪除的舊版。"),
           )}`,
         );
       }
       const skipped =
-        result.skipped.length > 0 ? `，${result.skipped.length} 個因為仍被綁定而保留` : "";
+        result.skipped.length > 0 ? `${t("，")}${result.skipped.length} ${t("個因為仍被綁定而保留")}` : "";
       return c.redirect(
         `/cubes?ok=${encodeURIComponent(
-          `已安全刪除 ${result.deleted.length} 個舊版，釋放 ${(result.freedBytes / 1024).toFixed(1)} KB${skipped}`,
+          `${t("已安全刪除")} ${result.deleted.length} ${t("個舊版，釋放")} ${(result.freedBytes / 1024).toFixed(1)} KB${skipped}`,
         )}`,
       );
     } catch (error) {
       const message = error instanceof AppError ? error.message : (error as Error).message;
-      return c.redirect(`/cubes?error=${encodeURIComponent(`安全刪除失敗：${message}`)}`);
+      return c.redirect(`/cubes?error=${encodeURIComponent(`${t("安全刪除失敗：")}${message}`)}`);
     }
   });
 
@@ -662,7 +896,7 @@ export function adminRoutes(deps: Deps) {
     }
     const file = body.package;
     if (!file || typeof file === "string") {
-      return c.redirect(`/cubes?error=${encodeURIComponent("請選擇 zip 檔案")}`);
+      return c.redirect(`/cubes?error=${encodeURIComponent(t("請選擇 zip 檔案"))}`);
     }
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -672,7 +906,7 @@ export function adminRoutes(deps: Deps) {
       if (info.kind !== "cube") {
         return c.redirect(
           `/cubes?error=${encodeURIComponent(
-            "這不是 Cube 套件（少了 cube.json）：插槽／Skill／Assistant 的 zip 請到「我的貨架」匯入。",
+            t("這不是 Cube 套件（少了 cube.json）：插槽／Skill／Assistant 的 zip 請到「我的貨架」匯入。"),
           )}`,
         );
       }
@@ -687,7 +921,7 @@ export function adminRoutes(deps: Deps) {
       });
       return c.redirect(
         `/cubes?ok=${encodeURIComponent(
-          `已發布 ${result.entry.id}@${result.version}（同時上架到「我的貨架」）`,
+          `${t("已發布")} ${result.entry.id}@${result.version}${t("（同時上架到「我的貨架」）")}`,
         )}`,
       );
     } catch (error) {
@@ -700,10 +934,10 @@ export function adminRoutes(deps: Deps) {
     const body = await c.req.parseBody();
     const status = String(body.status ?? "");
     if (status !== "published" && status !== "security_hold" && status !== "deprecated") {
-      throw Errors.badRequest("狀態不正確");
+      throw Errors.badRequest(t("狀態不正確"));
     }
     const version = await getCubeVersion(deps.store, c.req.param("id"));
-    if (!version) throw Errors.notFound("Cube 版本不存在");
+    if (!version) throw Errors.notFound(t("Cube 版本不存在"));
     // 官方市集不能連最後一個 published 版本都下架（那顆是給下線的貨架端點）。
     if (status !== "published") {
       try {
@@ -731,7 +965,7 @@ export function adminRoutes(deps: Deps) {
   router.post("/cubes/:id/delete", async (c) => {
     const user = requireOwner(c);
     const version = await getCubeVersion(deps.store, c.req.param("id"));
-    if (!version) throw Errors.notFound("Cube 版本不存在");
+    if (!version) throw Errors.notFound(t("Cube 版本不存在"));
     const ref = `${version.cubeId}@${version.version}`;
     try {
       await deleteVersion(deps, version.id);
@@ -747,7 +981,7 @@ export function adminRoutes(deps: Deps) {
       result: "ok",
       detail: { sizeBytes: version.sizeBytes },
     });
-    return c.redirect(`/cubes?ok=${encodeURIComponent(`已刪除 ${ref}`)}`);
+    return c.redirect(`/cubes?ok=${encodeURIComponent(`${t("已刪除")} ${ref}`)}`);
   });
 
   // ── 我的貨架（`data/shelf/`）─────────────────────────────────────────
@@ -781,7 +1015,7 @@ export function adminRoutes(deps: Deps) {
     }
     const file = body.package;
     if (!file || typeof file === "string") {
-      return c.redirect(`/shelf?error=${encodeURIComponent("請選擇 zip 檔案")}`);
+      return c.redirect(`/shelf?error=${encodeURIComponent(t("請選擇 zip 檔案"))}`);
     }
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -797,8 +1031,8 @@ export function adminRoutes(deps: Deps) {
       return c.redirect(
         `/shelf?ok=${encodeURIComponent(
           result.created
-            ? `已匯入並安裝 ${result.entry.id}@${result.version}（${result.entry.kind}）`
-            : `已上架 ${result.entry.id}@${result.version}（這一版資源庫已經有了）`,
+            ? `${t("已匯入並安裝")} ${result.entry.id}@${result.version}${t("（")}${result.entry.kind}${t("）")}`
+            : `${t("已上架")} ${result.entry.id}@${result.version}${t("（這一版資源庫已經有了）")}`,
         )}`,
       );
     } catch (error) {
@@ -811,7 +1045,7 @@ export function adminRoutes(deps: Deps) {
         result: "error",
         detail: { errorCode: error instanceof AppError ? error.code : "shelf.invalid_zip" },
       });
-      return c.redirect(`/shelf?error=${encodeURIComponent(`匯入失敗：${message}`)}`);
+      return c.redirect(`/shelf?error=${encodeURIComponent(`${t("匯入失敗：")}${message}`)}`);
     }
   });
 
@@ -819,7 +1053,7 @@ export function adminRoutes(deps: Deps) {
     const user = requireOwner(c);
     const id = c.req.param("id");
     const entry = readShelfIndex(deps).find((candidate) => candidate.id === id);
-    if (!entry) throw Errors.notFound(`貨架上沒有 ${id}：先匯入它的 zip`);
+    if (!entry) throw Errors.notFound(`${t("貨架上沒有")} ${id}${t("：先匯入它的 zip")}`);
     try {
       const bytes = new Uint8Array(readFileSync(join(shelfDir(deps), entry.file)));
       const result = await installShelfEntry(deps, entry, bytes);
@@ -834,13 +1068,13 @@ export function adminRoutes(deps: Deps) {
       return c.redirect(
         `/shelf?ok=${encodeURIComponent(
           result.created
-            ? `已從貨架安裝 ${result.ref}`
-            : `${result.ref} 本來就在資源庫裡`,
+            ? `${t("已從貨架安裝")} ${result.ref}`
+            : `${result.ref} ${t("本來就在資源庫裡")}`,
         )}`,
       );
     } catch (error) {
       const message = error instanceof AppError ? error.message : (error as Error).message;
-      return c.redirect(`/shelf?error=${encodeURIComponent(`安裝失敗：${message}`)}`);
+      return c.redirect(`/shelf?error=${encodeURIComponent(`${t("安裝失敗：")}${message}`)}`);
     }
   });
 
@@ -848,7 +1082,7 @@ export function adminRoutes(deps: Deps) {
     const user = requireOwner(c);
     const id = c.req.param("id");
     const result = removeFromShelf(deps, id);
-    if (!result.removed) throw Errors.notFound(`貨架上沒有 ${id}`);
+    if (!result.removed) throw Errors.notFound(`${t("貨架上沒有")} ${id}`);
     await writeAudit(deps.store, {
       actorType: "user",
       actorId: user.id,
@@ -856,7 +1090,7 @@ export function adminRoutes(deps: Deps) {
       resource: id,
       result: "ok",
     });
-    return c.redirect(`/shelf?ok=${encodeURIComponent(`已下架 ${id}（已安裝的版本不受影響）`)}`);
+    return c.redirect(`/shelf?ok=${encodeURIComponent(`${t("已下架")} ${id}${t("（已安裝的版本不受影響）")}`)}`);
   });
 
   // 舊的「綁定」頁已經併進總覽（v1.47）：`/bindings` 只留導頁，書籤、舊的
@@ -924,7 +1158,7 @@ export function adminRoutes(deps: Deps) {
     const installedSlot = await getSlot(deps.store, slot);
     if (!installedSlot) {
       throw Errors.notFound(
-        `插槽 ${slot} 尚未安裝：請先到「我的貨架」安裝它的插槽定義，才會有這一頁`,
+        `${t("插槽")} ${slot} ${t("尚未安裝：請先到「我的貨架」安裝它的插槽定義，才會有這一頁")}`,
       );
     }
     const def = installedSlot.definition;
@@ -959,6 +1193,24 @@ export function adminRoutes(deps: Deps) {
     // 插槽 key → 名字：綁定頁的「需先綁定 X」要畫成人看得懂的名字。
     const slotLabels = await slotNameMap();
 
+    // 這個插槽的模型欄要比哪一種測試（沒有模型欄的插槽回 null）：決定要不要畫
+    // 「從測過的模型挑一顆」，以及清單上要標的結論。
+    const modelKind = modelTestKindOfSlot(slot);
+    // 測過的模型（冠軍與「適合」的最前面）：挑了它、存檔直接沿用那次的結果。
+    const modelChoices = modelKind ? await bindingModelChoices(deps.store, modelKind) : [];
+    // 備援模型的候選（v2.11.17）**不只看這一種測試**：備援鏈只記模型名稱，端點沿用
+    // 主模型那一個，所以同一台端點上測過的任何種類都排得進去。只算這一種的話，
+    // 一台端點測過 8 顆、只有 5 顆跑過程式題時，使用者會看到「只有 4 個可以選」。
+    const fallbackChoices = modelKind
+      ? await bindingModelChoices(deps.store, modelKind, { anyKind: true })
+      : [];
+    // 「這組設定」現在有沒有可以直接用的能力結果（上次存檔的、或模型測試量到的）。
+    // 只有 AI 插槽的儲存鈕被這一份擋著（其他插槽的 cube 沒有推理能力這回事）。
+    const capability =
+      slot === "ai" && installation
+        ? await pageCapability(deps, installation, values ?? {})
+        : undefined;
+
     return adminSlotPage({
       user,
       slot,
@@ -984,18 +1236,10 @@ export function adminRoutes(deps: Deps) {
       locks: installation ? await listImmutableSettings(deps.store, installation.id) : undefined,
       configErrors: extra.configErrors,
       canTest: extra.canTest,
-      // 決策模型插槽的專屬測試：由能力決定，不看插槽 key（換一顆支援
-      // `systemone.decide` 的 cube 也一樣有按鈕）。
-      canDecisionTest: installation ? decisionTestSupported(installation) : false,
-      // AI 插槽的模型測試：同樣由能力決定（換一顆提供 `ai.provider` 的 cube 也一樣有按鈕）。
-      canAiTest: installation ? aiTestSupported(installation) : false,
-      // 這顆 AI Cube 有沒有實作 `capabilities()`：有的話「先測試才能儲存」。
-      // 但要同時有「測試 AI 模型」按鈕（`ai.provider`）才能解鎖 —— 有 capabilities()
-      // 卻沒有 chat() 的 Cube 會變成「儲存鈕永遠鎖住、又沒有按鈕可解」，那是死鎖。
-      canCapabilityTest:
-        slot === "ai" && installation && aiTestSupported(installation)
-          ? (await settingsCapabilities(deps, installation)).capabilities
-          : false,
+      modelKind,
+      modelChoices,
+      fallbackChoices,
+      capability,
       status: (await slotStatuses(deps.store, deps.config.paths)).find((item) => item.slot === slot) ?? null,
       ok: extra.ok ?? null,
       error: extra.error ?? null,
@@ -1148,14 +1392,14 @@ export function adminRoutes(deps: Deps) {
    */
   async function schemaSlotProbe(user: SessionUser, slot: string, c: Context<AppEnv>) {
     const installation = await bindingInstallation(slot);
-    if (!installation) throw Errors.badRequest("這個插槽還沒綁定 Cube，先在「綁定與版本」選一個版本");
+    if (!installation) throw Errors.badRequest(t("這個插槽還沒綁定 Cube，先在「綁定與版本」選一個版本"));
 
     const schemaResult = loadConfigSchema(deps.config.paths, installation.version);
     if (!schemaResult.ok) {
       return c.html(
         await slotPageHtml(user, slot, {
           tab: "config",
-          error: `讀不到這顆 Cube 的設定 schema：${schemaResult.reason}`,
+          error: `${t("讀不到這顆 Cube 的設定 schema：")}${schemaResult.reason}`,
         }),
       );
     }
@@ -1185,7 +1429,7 @@ export function adminRoutes(deps: Deps) {
       return await rerender({
         tab: "config",
         values: formValues,
-        error: `測試需要金鑰：請先填 ${missing.map((secret) => secret.label).join("、")}`,
+        error: `${t("測試需要金鑰：請先填")} ${missing.map((secret) => secret.label).join(t("、"))}`,
       });
     }
 
@@ -1195,8 +1439,14 @@ export function adminRoutes(deps: Deps) {
       ? { name: confirmName, payload: readConfirmPayload(body.confirmPayload) }
       : null;
 
+    // 測試要與執行時送一樣的東西（v2.11.18）：備援鏈上每一顆的對照表也一起給 cube，
+    // 不然「測試連線」通過了、真的跑起來卻在備援那一段被 400 擋掉。
+    const probeConfig = { ...parsed.config };
+    const probeByModel = await capabilityByModel(deps, probeConfig);
+    if (probeByModel) probeConfig._capabilitiesByModel = probeByModel;
+
     const probe = await runCubeProbe(deps, installation, {
-      config: parsed.config,
+      config: probeConfig,
       secrets: parsed.secrets,
       confirm,
     });
@@ -1269,30 +1519,30 @@ export function adminRoutes(deps: Deps) {
       if (broken.length > 0) {
         return c.redirect(
           `/bindings?error=${encodeURIComponent(
-            `已更新 ${updated.length} 個插槽，但契約驗證未通過：${broken
+            `${t("已更新")} ${updated.length} ${t("個插槽，但契約驗證未通過：")}${broken
               .flatMap((check) => check.reasons)
-              .join("；")}`,
+              .join(t("；"))}`,
           )}`,
         );
       }
     }
     if (results.length === 0) {
-      return c.redirect(`/bindings?ok=${encodeURIComponent("目前沒有可更新的插槽。")}`);
+      return c.redirect(`/bindings?ok=${encodeURIComponent(t("目前沒有可更新的插槽。"))}`);
     }
     const summary = [
       updated.length > 0
-        ? `已更新 ${updated
+        ? `${t("已更新")} ${updated
             .map((item) => `${item.name} ${item.from} → ${item.to}`)
-            .join("、")}`
+            .join(t("、"))}`
         : "",
       failed.length > 0
-        ? `${failed.length} 個未更新：${failed
-            .map((item) => `${item.name}（${item.reason}）`)
-            .join("、")}`
+        ? `${failed.length} ${t("個未更新：")}${failed
+            .map((item) => `${item.name}${t("（")}${item.reason}${t("）")}`)
+            .join(t("、"))}`
         : "",
     ]
       .filter(Boolean)
-      .join("；");
+      .join(t("；"));
     const target = only ? `/bindings/${encodeURIComponent(only)}?tab=bind` : "/bindings";
     // 單一插槽的目標網址已經帶 `?tab=bind`，第二個參數要用 `&` 接。
     const separator = target.includes("?") ? "&" : "?";
@@ -1307,7 +1557,7 @@ export function adminRoutes(deps: Deps) {
     const user = requireOwner(c);
     const slot = c.req.param("slot");
     const installedSlot = await getSlot(deps.store, slot);
-    if (!installedSlot) throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先到「我的貨架」安裝插槽定義）`);
+    if (!installedSlot) throw Errors.notFound(`${t("插槽")} ${slot} ${t("尚未安裝（請先到「我的貨架」安裝插槽定義）")}`);
     const def = installedSlot.definition;
     const type = def.cubeType;
     const slotLabels = await slotNameMap();
@@ -1332,10 +1582,10 @@ export function adminRoutes(deps: Deps) {
       }
       // 讓執行中的 sink／排程跟資料庫一致，不必等重啟。
       await reloadPlatformSlot(deps, slot);
-      return c.redirect(`/bindings/${slot}?tab=bind&ok=${encodeURIComponent("已解除綁定")}`);
+      return c.redirect(`/bindings/${slot}?tab=bind&ok=${encodeURIComponent(t("已解除綁定"))}`);
     }
     const version = await publishedVersionOrThrow(deps, versionId);
-    if (version.type !== type) throw Errors.badRequest("選擇的 Cube 版本不適用於此插槽");
+    if (version.type !== type) throw Errors.badRequest(t("選擇的 Cube 版本不適用於此插槽"));
 
     // 綁定只選貨架上的商品（使用者 2026-11-28）。畫面已經過濾過，這裡再擋一次：
     // `/bindings/:slot` 是一般的 POST，只看畫面藏不藏得住它。
@@ -1350,7 +1600,7 @@ export function adminRoutes(deps: Deps) {
       });
       return c.redirect(
         `/bindings/${slot}?tab=bind&error=${encodeURIComponent(
-          `${version.cubeId}@${version.version} 不在你的貨架上：先到「我的貨架」上架同一個版本，才綁得起來。已保留原有綁定。`,
+          `${version.cubeId}@${version.version} ${t("不在你的貨架上：先到「我的貨架」上架同一個版本，才綁得起來。已保留原有綁定。")}`,
         )}`,
       );
     }
@@ -1371,7 +1621,7 @@ export function adminRoutes(deps: Deps) {
       });
       return c.redirect(
         `/bindings/${slot}?tab=bind&error=${encodeURIComponent(
-          `${version.name} 不適用於 ${def.name} 插槽：${api.reasons.join("；")}。已保留原有綁定。`,
+          `${version.name} ${t("不適用於")} ${def.name} ${t("插槽：")}${api.reasons.join(t("；"))}${t("。已保留原有綁定。")}`,
         )}`,
       );
     }
@@ -1397,22 +1647,22 @@ export function adminRoutes(deps: Deps) {
       const notBound = missing.filter((item) => item.installed).map((item) => item.slot);
       const wanted = [
         notInstalled.length > 0
-          ? `先到「我的貨架」安裝 ${notInstalled.join("、")} 插槽`
+          ? `${t("先到「我的貨架」安裝")} ${notInstalled.join(t("、"))} ${t("插槽")}`
           : "",
         notBound.length > 0
-          ? `先綁定 ${notBound
+          ? `${t("先綁定")} ${notBound
               .map((key) => {
                 const label = slotLabels[key] ?? key;
-                return `${label}（/bindings/${key}）`;
+                return `${label}${t("（/bindings/")}${key}${t("）")}`;
               })
-              .join("、")}`
+              .join(t("、"))}`
           : "",
       ]
         .filter(Boolean)
-        .join("、");
+        .join(t("、"));
       return c.redirect(
         `/bindings/${slot}?tab=bind&error=${encodeURIComponent(
-          `${version.name} 需要${wanted}，才能選用它。已保留原有綁定。`,
+          `${version.name} ${t("需要")}${wanted}${t("，才能選用它。已保留原有綁定。")}`,
         )}`,
       );
     }
@@ -1448,7 +1698,7 @@ export function adminRoutes(deps: Deps) {
       });
       return c.redirect(
         `/bindings/${slot}?tab=bind&error=${encodeURIComponent(
-          `契約驗證未通過，已保留原有綁定：${check.reasons.join("；")}`,
+          `${t("契約驗證未通過，已保留原有綁定：")}${check.reasons.join(t("；"))}`,
         )}`,
       );
     }
@@ -1475,7 +1725,7 @@ export function adminRoutes(deps: Deps) {
     if (failed.length > 0) {
       return c.redirect(
         `/bindings/${slot}?tab=bind&error=${encodeURIComponent(
-          `已綁定但契約驗證未通過：${failed.flatMap((item) => item.reasons).join("；")}`,
+          `${t("已綁定但契約驗證未通過：")}${failed.flatMap((item) => item.reasons).join(t("；"))}`,
         )}`,
       );
     }
@@ -1484,7 +1734,7 @@ export function adminRoutes(deps: Deps) {
     if (slot === UPLINE_SLOT) await resetUplineApplication(deps);
     // 綁好之後直接帶去「設定」：新綁定的插槽通常還有參數要填。
     return c.redirect(
-      `/bindings/${slot}?tab=config&ok=${encodeURIComponent("綁定完成，契約驗證通過")}`,
+      `/bindings/${slot}?tab=config&ok=${encodeURIComponent(t("綁定完成，契約驗證通過"))}`,
     );
   });
 
@@ -1500,7 +1750,7 @@ export function adminRoutes(deps: Deps) {
       const result = await applyForUpline(deps);
       return c.redirect(
         `/bindings/${UPLINE_SLOT}?tab=config&ok=${encodeURIComponent(
-          `已送出申請（編號 ${result.id}）：等上線那一台按下同意。「市集」選單會在同意之後出現。`,
+          `${t("已送出申請（編號")} ${result.id}${t("）：等上線那一台按下同意。「市集」選單會在同意之後出現。")}`,
         )}`,
       );
     } catch (error) {
@@ -1526,14 +1776,14 @@ export function adminRoutes(deps: Deps) {
     }
     const text =
       result.status === "approved"
-        ? "上線已同意：憑據已存進 UPLINE_TOKEN，「市集」選單出現了"
+        ? t("上線已同意：憑據已存進 UPLINE_TOKEN，「市集」選單出現了")
         : result.status === "rejected"
-          ? "上線拒絕了這次申請：可以改好設定後重新申請"
+          ? t("上線拒絕了這次申請：可以改好設定後重新申請")
           : result.status === "revoked"
-            ? "上線撤銷了這台的憑據：「市集」選單已收起，要恢復請重新申請"
+            ? t("上線撤銷了這台的憑據：「市集」選單已收起，要恢復請重新申請")
             : result.status === "superseded"
-              ? "這筆申請已被新的申請取代"
-              : "上線還沒決定：可以過一會再按一次（它每分鐘也會自動查）";
+              ? t("這筆申請已被新的申請取代")
+              : t("上線還沒決定：可以過一會再按一次（它每分鐘也會自動查）");
     return c.redirect(`/bindings/${UPLINE_SLOT}?tab=config&ok=${encodeURIComponent(text)}`);
   });
 
@@ -1552,14 +1802,14 @@ export function adminRoutes(deps: Deps) {
     const body = await c.req.parseBody();
     const key = String(body.key ?? "").trim();
     if (!(await slotDef(deps.store, slot))) {
-      throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先到「我的貨架」安裝插槽定義）`);
+      throw Errors.notFound(`${t("插槽")} ${slot} ${t("尚未安裝（請先到「我的貨架」安裝插槽定義）")}`);
     }
-    if (!key) throw Errors.badRequest("要指定要解鎖的欄位（key）");
+    if (!key) throw Errors.badRequest(t("要指定要解鎖的欄位（key）"));
     const binding = await getBinding(deps.store, slot);
     const installation = binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
       : null;
-    if (!installation) throw Errors.badRequest("這個插槽還沒綁定 Cube");
+    if (!installation) throw Errors.badRequest(t("這個插槽還沒綁定 Cube"));
     const removed = await unlockImmutableSetting(deps.store, installation.id, key);
     await writeAudit(deps.store, {
       actorType: "user",
@@ -1570,8 +1820,8 @@ export function adminRoutes(deps: Deps) {
       detail: { slot, key, installationId: installation.id },
     });
     const message = removed
-      ? `${key} 已解除鎖定：下一次存檔會寫入新值，並重新鎖成那個值`
-      : `${key} 本來就沒有鎖（可能已經被別人解掉了）`;
+      ? `${key} ${t("已解除鎖定：下一次存檔會寫入新值，並重新鎖成那個值")}`
+      : `${key} ${t("本來就沒有鎖（可能已經被別人解掉了）")}`;
     return c.redirect(
       `/bindings/${slot}?tab=config&${removed ? "ok" : "error"}=${encodeURIComponent(message)}`,
     );
@@ -1583,13 +1833,13 @@ export function adminRoutes(deps: Deps) {
     const user = requireOwner(c);
     const slot = c.req.param("slot");
     if (!(await slotDef(deps.store, slot))) {
-      throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先到「我的貨架」安裝插槽定義）`);
+      throw Errors.notFound(`${t("插槽")} ${slot} ${t("尚未安裝（請先到「我的貨架」安裝插槽定義）")}`);
     }
     const binding = await getBinding(deps.store, slot);
     const installation = binding?.installation_id
       ? await getInstallation(deps.store, binding.installation_id)
       : null;
-    if (!installation) throw Errors.badRequest("這個插槽還沒綁定 Cube，先在「綁定與版本」選一個版本");
+    if (!installation) throw Errors.badRequest(t("這個插槽還沒綁定 Cube，先在「綁定與版本」選一個版本"));
     const body = await c.req.parseBody();
     let config: Record<string, unknown>;
     /**
@@ -1619,8 +1869,21 @@ export function adminRoutes(deps: Deps) {
     const schemaResult = loadConfigSchema(deps.config.paths, installation.version);
     if (!schemaResult.ok) {
       return c.redirect(
-        `/bindings/${slot}?tab=config&error=${encodeURIComponent(`無法載入設定：${schemaResult.reason}`)}`,
+        `/bindings/${slot}?tab=config&error=${encodeURIComponent(`${t("無法載入設定：")}${schemaResult.reason}`)}`,
       );
+    }
+    // 金鑰沿用模型測試（v2.11.8 AI；v2.11.9 起嵌入／決策也一樣）：模型插槽的設定頁
+    // 只剩金鑰一格。挑完模型直接按存檔時，這一格如果是空的，就用「模型測試」存過的
+    // 同一端點＋模型那一把 —— 使用者已經在那裡貼過、也驗證過了，不該再打一次。
+    // 只補空欄位，不會蓋掉使用者剛打的字；端點或模型換了，查到的也是另一把
+    // （查不到就照舊要自己填）。
+    if (modelTestKindOfSlot(slot) && !String(body.apiKey ?? "").trim()) {
+      const baseUrl = normalizeBaseUrl(String(body.baseUrl ?? ""));
+      const model = normalizeModelName(String(body.model ?? ""));
+      if (baseUrl && model) {
+        const known = await previousApiKey(deps.store, deps.config.masterKey, { baseUrl, model });
+        if (known) body.apiKey = known;
+      }
     }
     {
       const { doc } = schemaResult;
@@ -1639,28 +1902,37 @@ export function adminRoutes(deps: Deps) {
     }
 
     /**
-     * AI 插槽的能力偵測（v1.96）：這顆 Cube 有 `capabilities()` 的話，存檔前一定
-     * 要有一次成功的測試結果（表單帶回來的 `_capabilities`）。
+     * 思考對照表（v1.96；v2.11.8 起不再擋存檔；v2.11.16 起程式碼插槽也吃）。
      *
-     * 測試本身不寫資料庫（`/ai-test` 只回結果），這裡才寫 —— 所以「先輸入一個新
-     * 模型測試、再決定要不要存」不會把原本的設定蓋掉。
+     * 表單帶回來的 `_capabilities` 優先；對不上（或根本沒帶）就沿用「模型測試」
+     * 量到的同一顆模型那一份。都沒有就**照樣存**（這顆 Cube 執行時會退回預設
+     * 行為，推理強度不會有作用）—— 設定頁從 v2.11.8 起不提供測試，不能再用
+     * 「先測才能存」把人鎖在這一頁。
+     *
+     * 判準是 **schema 有沒有 `defaultReasoning`**，不是插槽名。那正是「這顆 Cube
+     * 會自己把四級翻譯成端點參數」的宣告：以前寫死 `slot === "ai"`，於是程式碼
+     * 插槽挑了「思考：低」的模型、畫面顯示得出來，對照表卻存不進去 —— 執行時
+     * 推理強度默默沒作用，而那正是使用者看不出來的那種錯。`defaultReasoning`
+     * 只有 cube 自己讀得懂，平台只負責把量到的結果交給它。
      */
-    const capabilitySupport = await settingsCapabilities(deps, installation);
-    // 能力偵測是 AI 插槽的契約；其他插槽的 cube 就算有同名方法也不该被它擋存檔。
-    const requiresCapability = slot === "ai" && capabilitySupport.capabilities;
+    const requiresCapability = (configDoc?.fields ?? []).some(
+      (field) => field.key === "defaultReasoning",
+    );
     const submittedProfile = parseCapabilityProfile(body._capabilities);
+    let savedProfile: Record<string, unknown> | null = null;
     if (requiresCapability) {
-      if (!submittedProfile) {
-        configErrors = [
-          ...configErrors,
-          typeof body._capabilities === "string" && body._capabilities.trim()
-            ? "能力偵測結果格式不對：請重新按「測試 AI 模型」。"
-            : "請先按「測試 AI 模型」完成能力偵測，再儲存。",
-        ];
+      const current = { baseUrl: config.baseUrl, model: config.model, extraBody: config.extraBody };
+      if (submittedProfile && capabilityMatchesConfig(submittedProfile, current)) {
+        savedProfile = submittedProfile;
       } else {
-        // 存檔失敗要重畫表單時，讓剛剛測好的結果還在，不必重測。
-        formValues = { ...formValues, _capabilities: submittedProfile };
+        const stored = await storedCapabilityProfile(deps.store, {
+          baseUrl: String(config.baseUrl ?? ""),
+          model: String(config.model ?? ""),
+        });
+        if (stored && capabilityMatchesConfig(stored.profile, current)) savedProfile = stored.profile;
       }
+      // 存檔失敗要重畫表單時，讓沿用（或表單帶回來）的結果還在，不必重測。
+      if (savedProfile) formValues = { ...formValues, _capabilities: savedProfile };
     }
 
     // 欄位驗證不過就**整份不寫**：解析器是「壞的欄位跳過、好的照樣填進 config」，
@@ -1702,11 +1974,11 @@ export function adminRoutes(deps: Deps) {
           values: formValues,
           configErrors: conflicts.map(
             (item) =>
-              `${item.key} 已鎖定為「${String(item.value ?? "")}」（${new Date(
+              `${item.key} ${t("已鎖定為「")}${String(item.value ?? "")}${t("」（")}${new Date(
                 item.lockedAt,
-              ).toISOString().slice(0, 10)}）：這次輸入的是「${String(
+              ).toISOString().slice(0, 10)}${t("）：這次輸入的是「")}${String(
                 item.nextValue ?? "",
-              )}」。這個值一改，用舊值產生的資料就對不上了 —— 真要換請先按「解除鎖定」。`,
+              )}${t("」。這個值一改，用舊值產生的資料就對不上了 —— 真要換請先按「解除鎖定」。")}`,
           ),
           canTest: await canTest(slot),
         }),
@@ -1737,9 +2009,18 @@ export function adminRoutes(deps: Deps) {
       );
     }
     if (saveOutcome.data) config = saveOutcome.data;
-    // 能力偵測結果跟著設定一起存；測試沒有寫 DB，這裡才是唯一落庫的地方。
-    if (requiresCapability && submittedProfile) {
-      config = { ...config, _capabilities: submittedProfile };
+    // 思考對照表跟著設定一起存（存檔才是唯一落庫的地方）。這顆 Cube 的
+    // `saveSetting()` 回的是「完整狀態」，會把舊的 `_capabilities` 一起帶回來；
+    // 對不上時要**明確刪掉**，否則換了端點／模型／額外參數之後，舊的對照表還會
+    // 留在 `config_json` 裡，下次執行被當成這一組設定量到的（v2.11.8）。
+    if (requiresCapability) {
+      if (savedProfile) config = { ...config, _capabilities: savedProfile };
+      else delete config._capabilities;
+      // v2.11.18：鏈上每一顆自己的對照表（沒實作 fallbackModels 的 cube 只會拿到主模型
+      // 那一份；cube 讀不到 `_capabilitiesByModel` 時行為與以前完全相同）。
+      const byModel = await capabilityByModel(deps, config);
+      if (byModel) config = { ...config, _capabilitiesByModel: byModel };
+      else delete config._capabilitiesByModel;
     }
     // `undefined` ＝ cube 沒有要覆寫（它沒實作 `saveSetting`，或只回了 data）：
     // 那就沿用平台按 schema 切出來的 `secretsToWrite`，不是「清空」。
@@ -1790,7 +2071,7 @@ export function adminRoutes(deps: Deps) {
       detail: {
         slot,
         secretUpdated: Object.keys(secretsToWrite).length > 0,
-        capabilityProbe: Boolean(submittedProfile),
+        capabilityProbe: Boolean(savedProfile),
       },
     });
     // 契約驗證失敗就回表格帶錯；驗證通過再導走。設定已經寫進去了，訊息要說清楚。
@@ -1800,7 +2081,7 @@ export function adminRoutes(deps: Deps) {
           tab: "config",
           values: formValues,
           canTest: await canTest(slot),
-          error: `設定已儲存，但契約驗證未通過：${failed.flatMap((item) => item.reasons).join("；")}`,
+          error: `${t("設定已儲存，但契約驗證未通過：")}${failed.flatMap((item) => item.reasons).join(t("；"))}`,
         }),
       );
     }
@@ -1819,7 +2100,7 @@ export function adminRoutes(deps: Deps) {
         await slotPageHtml(user, slot, {
           tab: "config",
           values: formValues,
-          warn: `設定已儲存，但還缺 ${readiness.missing.join("、")}：這個插槽會一直顯示「待設定」。補上之後再按一次「儲存設定」。`,
+          warn: `${t("設定已儲存，但還缺")} ${readiness.missing.join(t("、"))}${t("：這個插槽會一直顯示「待設定」。補上之後再按一次「儲存設定」。")}`,
         }),
         200,
         // 頁面裡可能帶著剛貼的金鑰，不進任何快取。
@@ -1828,8 +2109,8 @@ export function adminRoutes(deps: Deps) {
     }
     const saved =
       newlyLocked.length > 0
-        ? `設定已儲存；${newlyLocked.join("、")} 從此鎖住（${newlyLocked.length} 個欄位，存過一次就不能再改，要換得先解除鎖定）`
-        : "設定已儲存";
+        ? `${t("設定已儲存；")}${newlyLocked.join(t("、"))} ${t("從此鎖住（")}${newlyLocked.length} ${t("個欄位，存過一次就不能再改，要換得先解除鎖定）")}`
+        : t("設定已儲存");
     return c.redirect(`/bindings/${slot}?tab=config&ok=${encodeURIComponent(saved)}`);
   });
 
@@ -1847,13 +2128,13 @@ export function adminRoutes(deps: Deps) {
     const slot = c.req.param("slot");
     if (!UPLINE_SLOTS.includes(slot)) {
       throw Errors.notFound(
-        `${slot} 不是可以給下線的插槽（只有 ${UPLINE_SLOTS.join("／")}）`,
+        `${slot} ${t("不是可以給下線的插槽（只有")} ${UPLINE_SLOTS.join(t("／"))}${t("）")}`,
       );
     }
     const body = await c.req.parseBody();
     const mode = String(body.mode ?? "");
     if (!isUplineAccess(mode)) {
-      throw Errors.badRequest("「給下線用」只有兩種：給（fallback）、不給（off）");
+      throw Errors.badRequest(t("「給下線用」只有兩種：給（fallback）、不給（off）"));
     }
     const before = await uplineAccessFor(deps.store, slot);
     await saveUplineAccess(deps.store, slot, mode);
@@ -1869,8 +2150,8 @@ export function adminRoutes(deps: Deps) {
     });
     const message =
       before === mode
-        ? `沒有改變（${mode}）`
-        : `已改成「${mode === "off" ? "不給" : "給"}下線用」`;
+        ? `${t("沒有改變（")}${mode}${t("）")}`
+        : `${t("已改成「")}${mode === "off" ? t("不給") : t("給")}${t("下線用」")}`;
     return c.redirect(`/bindings/${slot}?tab=config&ok=${encodeURIComponent(message)}`);
   });
 
@@ -1903,30 +2184,30 @@ export function adminRoutes(deps: Deps) {
 
     const installation = await bindingInstallation(slot);
     if (!installation) {
-      return fail("這個插槽還沒綁定 Cube，先在「綁定與版本」選一個版本");
+      return fail(t("這個插槽還沒綁定 Cube，先在「綁定與版本」選一個版本"));
     }
     if (!decisionTestSupported(installation)) {
-      return fail("這顆 Cube 沒有宣告 systemone.decide，不能做決策測試");
+      return fail(t("這顆 Cube 沒有宣告 systemone.decide，不能做決策測試"));
     }
     const schemaResult = loadConfigSchema(deps.config.paths, installation.version);
     if (!schemaResult.ok) {
-      return fail(`讀不到這顆 Cube 的設定 schema：${schemaResult.reason}`);
+      return fail(`${t("讀不到這顆 Cube 的設定 schema：")}${schemaResult.reason}`);
     }
     const body = await c.req.parseBody();
     const step = String(body.step ?? "");
     if (!DECISION_TEST_STEPS.some((item) => item === step)) {
-      return fail(`不認得的測試步驟「${step}」（只接受 ${DECISION_TEST_STEPS.join("／")}）`);
+      return fail(`${t("不認得的測試步驟「")}${step}${t("」（只接受")} ${DECISION_TEST_STEPS.join(t("／"))}${t("）")}`);
     }
     const parsed = await candidateSettings(installation, schemaResult.doc, body);
     if (parsed.errors.length > 0) {
-      return fail(parsed.errors.join("；"));
+      return fail(parsed.errors.join(t("；")));
     }
     // 必填金鑰還沒填就別連：cube 一定失敗，而「連不上」會蓋掉真正的原因。
     const missing = schemaResult.doc.fields.filter(
       (field) => field.writeOnly && field.required && !parsed.secrets[field.key],
     );
     if (missing.length > 0) {
-      return fail(`測試需要金鑰：請先填 ${missing.map((secret) => secret.label).join("、")}`);
+      return fail(`${t("測試需要金鑰：請先填")} ${missing.map((secret) => secret.label).join(t("、"))}`);
     }
 
     const outcome = await runDecisionTestStep(deps, installation, {
@@ -1954,6 +2235,93 @@ export function adminRoutes(deps: Deps) {
   });
 
   /**
+   * 把綁定頁對話框跑完的 agent 結果寫進 `model_tests`（`kind=agent`）。
+   *
+   * 為什麼要一支專屬端點：這裡的模型身分**只能**從能力偵測的 `profile.forConfig`
+   * 得知（平台平常不認得設定欄位），而那一步剛好在同一輪測試裡跑過 —— 讓前端把
+   * profile 帶回來，比對「這次測的端點與模型」再寫入，比事後猜哪顆模型準。
+   *
+   * 分數與判定由伺服器算（`summarizeRun()`／`modelTestVerdict()`），前端只回報
+   * 每一步的原始結果。
+   */
+  router.post("/bindings/:slot/agent-test/save", async (c) => {
+    const user = requireOwner(c);
+    const slot = c.req.param("slot");
+    const installation = await bindingInstallation(slot);
+    if (!installation) {
+      return c.json({ ok: false, message: t("這個插槽還沒綁定 Cube") }, 400 as never);
+    }
+    if (!aiTestSupported(installation)) {
+      return c.json({ ok: false, message: t("這顆 Cube 沒有宣告 ai.provider，不能記錄 agent 測試") }, 400 as never);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const steps = Array.isArray(body.steps) ? (body.steps as RunStepResult[]) : [];
+    if (steps.length === 0) {
+      return c.json({ ok: false, message: t("沒有步驟結果，不能記錄這一輪") }, 400 as never);
+    }
+    // 前端帶回來的 profile 優先（那就是這一輪測的設定）；沒有就用已存的那一份。
+    const submitted =
+      typeof body.profile === "string" && body.profile.trim()
+        ? (JSON.parse(body.profile) as Record<string, unknown> | null)
+        : null;
+    const forConfig =
+      submitted && typeof submitted.forConfig === "object" && submitted.forConfig
+        ? (submitted.forConfig as Record<string, unknown>)
+        : null;
+    const identity = {
+      baseUrl: String(forConfig?.baseUrl ?? capabilityForConfig(installation).baseUrl),
+      model: String(forConfig?.model ?? capabilityForConfig(installation).model),
+    };
+    if (!identity.model) {
+      return c.json(
+        {
+          ok: false,
+          message: t("這輪沒有推理能力偵測的結果，不知道這顆模型叫什麼；先到「模型測試」測一輪再存。"),
+        },
+        400 as never,
+      );
+    }
+    const summary = summarizeRun("agent", steps);
+    // 推理能力那一份 profile 一起存：之後在設定頁挑到這顆模型時，存檔直接沿用它
+    // （v2.01.18）。沒有那一步（舊呼叫端）就照樣不存。v2.11.8 起設定頁已沒有這個
+    // 對話框，端點留給既有腳本。
+    const capabilityProfile = capabilityProfileFromSteps(steps);
+    const record = await saveModelTest(deps.store, deps.config.masterKey, {
+      kind: "agent",
+      modelType: "chat",
+      slot,
+      cubeId: installation.version.cubeId,
+      cubeVersion: installation.version.version,
+      baseUrl: identity.baseUrl,
+      model: identity.model,
+      source: "binding",
+      score: summary.score,
+      total: summary.total,
+      vision: summary.vision,
+      capabilities: summary.capabilities,
+      metrics: summary.metrics,
+      details: capabilityProfile
+        ? { ...summary.details, capabilityProfile }
+        : summary.details,
+      actorId: user.id,
+    });
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "model.test.save",
+      resource: slot,
+      result: "ok",
+      detail: {
+        slot,
+        cubeId: installation.version.cubeId,
+        cubeVersion: installation.version.version,
+        count: record.score ?? 0,
+      },
+    });
+    return c.json({ ok: true, record }, 200, { "cache-control": "no-store" });
+  });
+
+  /**
    * AI 插槽的「測試」：**一次一步**，回 JSON（暖機 → 首字延遲 → 生成速度）。
    *
    * 為什麼不沿用 `/bindings/:slot/test`：那一條是 cube 的 `probe()`，送
@@ -1972,23 +2340,25 @@ export function adminRoutes(deps: Deps) {
 
     const installation = await bindingInstallation(slot);
     if (!installation) {
-      return fail("這個插槽還沒綁定 Cube，先在「綁定與版本」選一個版本");
+      return fail(t("這個插槽還沒綁定 Cube，先在「綁定與版本」選一個版本"));
     }
     if (!aiTestSupported(installation)) {
-      return fail("這顆 Cube 沒有宣告 ai.provider，不能做 AI 模型測試");
+      return fail(t("這顆 Cube 沒有宣告 ai.provider，不能做 AI 模型測試"));
     }
     const schemaResult = loadConfigSchema(deps.config.paths, installation.version);
     if (!schemaResult.ok) {
-      return fail(`讀不到這顆 Cube 的設定 schema：${schemaResult.reason}`);
+      return fail(`${t("讀不到這顆 Cube 的設定 schema：")}${schemaResult.reason}`);
     }
     const body = await c.req.parseBody();
     const step = String(body.step ?? "");
-    if (!AI_TEST_STEPS.some((item) => item === step)) {
-      return fail(`不認得的測試步驟「${step}」（只接受 ${AI_TEST_STEPS.join("／")}）`);
+    // 綁定頁的對話框現在送 agent 那一組；沿用同一支 runner，所以驗證用三組的聯集
+    // （舊頁面還送 quality 也照樣能跑 —— 不要因為改題庫就讓開著的舊分頁壞掉）。
+    if (!MODEL_TEST_STEPS.some((item) => item === step)) {
+      return fail(`${t("不認得的測試步驟「")}${step}${t("」（只接受")} ${MODEL_TEST_STEPS.join(t("／"))}${t("）")}`);
     }
     const parsed = await candidateSettings(installation, schemaResult.doc, body);
     if (parsed.errors.length > 0) {
-      return fail(parsed.errors.join("；"));
+      return fail(parsed.errors.join(t("；")));
     }
     // 測速與品質要沿用「剛剛能力偵測」的結果（能力步驟本身不需要，但無害）。
     // 表單帶回來的優先；沒有就用已存的那一份。
@@ -2006,7 +2376,7 @@ export function adminRoutes(deps: Deps) {
       (field) => field.writeOnly && field.required && !parsed.secrets[field.key],
     );
     if (missing.length > 0) {
-      return fail(`測試需要金鑰：請先填 ${missing.map((secret) => secret.label).join("、")}`);
+      return fail(`${t("測試需要金鑰：請先填")} ${missing.map((secret) => secret.label).join(t("、"))}`);
     }
 
     const outcome = await runAiTestStep(deps, installation, {
@@ -2045,26 +2415,26 @@ export function adminRoutes(deps: Deps) {
     const user = requireOwner(c);
     const slot = c.req.param("slot");
     if (!(await slotDef(deps.store, slot))) {
-      throw Errors.notFound(`插槽 ${slot} 尚未安裝（請先到「我的貨架」安裝插槽定義）`);
+      throw Errors.notFound(`${t("插槽")} ${slot} ${t("尚未安裝（請先到「我的貨架」安裝插槽定義）")}`);
     }
     const source = String(c.req.query("source") ?? "").trim();
     if (!source) {
       return c.json(
-        { error: { code: "cube.options_source", message: "缺少要抓取的選項來源（source）" } },
+        { error: { code: "cube.options_source", message: t("缺少要抓取的選項來源（source）") } },
         400 as never,
       );
     }
     const installation = await bindingInstallation(slot);
     if (!installation) {
       return c.json(
-        { error: { code: "cube.no_installation", message: "這個插槽還沒綁定 Cube" } },
+        { error: { code: "cube.no_installation", message: t("這個插槽還沒綁定 Cube") } },
         400 as never,
       );
     }
     const schemaResult = loadConfigSchema(deps.config.paths, installation.version);
     if (!schemaResult.ok) {
       return c.json(
-        { error: { code: "cube.schema_invalid", message: `讀不到設定 schema：${schemaResult.reason}` } },
+        { error: { code: "cube.schema_invalid", message: `${t("讀不到設定 schema：")}${schemaResult.reason}` } },
         400 as never,
       );
     }
@@ -2072,7 +2442,7 @@ export function adminRoutes(deps: Deps) {
     // 只接受 schema 真的宣告過的來源：不接受任意字串轉給 cube。
     if (!doc.fields.some((field) => field.optionsFrom === source)) {
       return c.json(
-        { error: { code: "cube.options_unknown", message: `這顆 Cube 沒有「${source}」這種選項來源` } },
+        { error: { code: "cube.options_unknown", message: `${t("這顆 Cube 沒有「")}${source}${t("」這種選項來源")}` } },
         400 as never,
       );
     }
@@ -2105,7 +2475,31 @@ export function adminRoutes(deps: Deps) {
         502 as never,
       );
     }
-    return c.json({ options: result.options });
+    // 模型清單（AI／嵌入／決策插槽的 `model` 欄）補上測試結論與冠軍：綁定時使用者
+    // 看到的就是這份清單，而名字本身看不出哪一顆跑得動、哪一顆最好（v2.01.13）。
+    let options = result.options;
+    let note = "";
+    const kind = modelTestKindOfSlot(slot);
+    const baseUrl = typeof parsed.config.baseUrl === "string" ? parsed.config.baseUrl : "";
+    if (source === "models" && kind && baseUrl) {
+      const highlights = await modelHighlights(deps.store, { baseUrl, kind });
+      options = options.map((option) => ({
+        value: option.value,
+        label: modelOptionLabel(option.label, highlights.get(normalizeModelName(option.value)), kind),
+      }));
+      const champion = [...highlights.values()].find((item) => item.champion);
+      // 冠軍不在這份清單裡（端點已經拿掉那顆、或那顆是另一台機器測的）就不提，
+      // 免得使用者在下拉選單裡找不到被推薦的那一顆。
+      if (champion && options.some((option) => option.value === champion.model)) {
+        const speed = modelSpeedText(kind, {
+          tokensPerSecond: champion.tokensPerSecond,
+          medianMs: champion.medianMs,
+        });
+        // 冠軍是**分數**最高（v2.01.23）：寫「測過最快的」會讓人以為快就好。
+        note = `${t("🏆 冠軍是「")}${champion.model}${t("」")}${speed ? `${t("（")}${speed}${t("）")}` : ""} ${t("—— 這個端點上分數最高的")}${MODEL_TEST_KIND_LABELS[kind]}${t("（品質 70%＋速度 30%）。")}`;
+      }
+    }
+    return c.json({ options, note });
   });
 
   /**
@@ -2163,8 +2557,8 @@ export function adminRoutes(deps: Deps) {
           enriched.rows.map((row) => [row.entry.id, row.state]),
         ) as Record<string, MarketplaceListingState>;
         if (enriched.failedDetails > 0) {
-          const note = `有 ${enriched.failedDetails} 筆的明細讀不到（上線的 detail 回應不正常），那幾張卡只有 id 與版本`;
-          cacheNote = cacheNote ? `${cacheNote}；${note}` : note;
+          const note = `${t("有")} ${enriched.failedDetails} ${t("筆的明細讀不到（上線的 detail 回應不正常），那幾張卡只有 id 與版本")}`;
+          cacheNote = cacheNote ? `${cacheNote}${t("；")}${note}` : note;
         }
         // 把問到的明細併回暫存：同一個五分鐘視窗裡再開一次這頁，連明細都不必重問。
         rememberUplineEntries(deps, loaded, entries);
@@ -2172,7 +2566,7 @@ export function adminRoutes(deps: Deps) {
     } catch (cause) {
       // 上線壞掉（連不上、回的格式不對、綁錯一顆不是市集的 Cube）不該讓整頁 500：
       // 空狀態要說得出「上線現在怎麼了」。
-      error = `讀取上線的市集失敗：${(cause as Error).message}`;
+      error = `${t("讀取上線的市集失敗：")}${(cause as Error).message}`;
     } finally {
       // 上線是插槽 Cube：每次載入都是新實例，用完一定放掉。
       await loaded?.close?.();
@@ -2240,7 +2634,7 @@ export function adminRoutes(deps: Deps) {
       loaded = await loadMarketplace(deps);
       if (loaded) entry = await findMarketplaceEntry(loaded, id);
     } catch (cause) {
-      error = `讀取上線的資料失敗：${(cause as Error).message}`;
+      error = `${t("讀取上線的資料失敗：")}${(cause as Error).message}`;
     } finally {
       await loaded?.close?.();
     }
@@ -2291,7 +2685,7 @@ export function adminRoutes(deps: Deps) {
     const loaded = await loadMarketplace(deps);
     if (!loaded) {
       throw Errors.badRequest(
-        "這台還沒有上線：先到「上線插槽」綁一顆市集 Cube。要安裝自己手上的 zip，請到「我的貨架」",
+        t("這台還沒有上線：先到「上線插槽」綁一顆市集 Cube。要安裝自己手上的 zip，請到「我的貨架」"),
       );
     }
     const cubeId = c.req.param("id");
@@ -2305,7 +2699,7 @@ export function adminRoutes(deps: Deps) {
       // 走 `findMarketplaceEntry()`：有 `describeCube()` 就只問那一筆（一次請求，
       // 而且拿到的就是**完整**條目 —— 清單現在只有 id 與版本，比不出舊版）。
       const entry = await findMarketplaceEntry(loaded, cubeId);
-      if (!entry) throw Errors.notFound("市集沒有此項目");
+      if (!entry) throw Errors.notFound(t("市集沒有此項目"));
       const kind = entry.kind ?? "cube";
       const target = requested ?? entry.version;
       if (!entryVersions(entry).some((item) => item.version === target)) {
@@ -2320,7 +2714,7 @@ export function adminRoutes(deps: Deps) {
           throw new AppError(
             "resource.downgrade_confirm",
             409,
-            `市集版 v${target} 比目前安裝的 v${installedVersion} 舊；確定要降級請在版本清單再按一次`,
+            `${t("市集版 v")}${target} ${t("比目前安裝的 v")}${installedVersion} ${t("舊；確定要降級請在版本清單再按一次")}`,
           );
         }
       }
@@ -2353,41 +2747,41 @@ export function adminRoutes(deps: Deps) {
       if (kind === "slot") {
         const failed = (await verifyBoundScope(deps.store)).filter((result) => !result.ok);
         if (failed.length > 0) {
-          verifyNote = `；但有 ${failed.length} 個既有綁定未通過重驗：${failed
+          verifyNote = `${t("；但有")} ${failed.length} ${t("個既有綁定未通過重驗：")}${failed
             .flatMap((item) => item.reasons)
-            .join("；")}`;
+            .join(t("；"))}`;
         }
       }
 
       let message: string;
       if (kind === "cube") {
-        const parts = [outcome.created ? `已下載 ${outcome.ref}` : `${outcome.ref} 已存在`];
+        const parts = [outcome.created ? `${t("已下載")} ${outcome.ref}` : `${outcome.ref} ${t("已存在")}`];
         for (const item of rebound?.rebound ?? []) {
-          parts.push(`${item.slot} 已從 v${item.from} 換到 v${item.to}`);
+          parts.push(`${item.slot} ${t("已從 v")}${item.from} ${t("換到 v")}${item.to}`);
         }
         for (const item of rebound?.skipped ?? []) {
-          parts.push(`${item.slot} 未切換（${item.reason}）`);
+          parts.push(`${item.slot} ${t("未切換（")}${item.reason}${t("）")}`);
         }
         if ((rebound?.rebound.length ?? 0) === 0 && (rebound?.skipped.length ?? 0) === 0) {
-          parts.push("要到綁定頁選用這個版本");
+          parts.push(t("要到綁定頁選用這個版本"));
         }
         if (rebound && rebound.workspaceInstalls > 0) {
-          parts.push(`${rebound.workspaceInstalls} 個工作區安裝仍使用舊版（不代為更新）`);
+          parts.push(`${rebound.workspaceInstalls} ${t("個工作區安裝仍使用舊版（不代為更新）")}`);
         }
-        message = parts.join("；") + verifyNote;
+        message = parts.join(t("；")) + verifyNote;
       } else if (kind === "slot") {
         message = outcome.created
-          ? `已安裝插槽定義：${outcome.ref}`
-          : `已更新插槽定義：${outcome.ref}（v${outcome.version}）` + verifyNote;
+          ? `${t("已安裝插槽定義：")}${outcome.ref}`
+          : `${t("已更新插槽定義：")}${outcome.ref}${t("（v")}${outcome.version}${t("）")}` + verifyNote;
       } else {
         const previous = installedVersion ?? outcome.previousVersion ?? null;
         message = outcome.created
-          ? `已安裝 ${outcome.kind}：${outcome.ref}`
-          : `已更新 ${outcome.kind}：${outcome.ref}（${previous ?? "版本未記錄"} → v${outcome.version}）`;
+          ? `${t("已安裝")} ${outcome.kind}${t("：")}${outcome.ref}`
+          : `${t("已更新")} ${outcome.kind}${t("：")}${outcome.ref}${t("（")}${previous ?? t("版本未記錄")} → v${outcome.version}${t("）")}`;
       }
       // 驗過就安靜，沒得驗就要講：上線沒給 checksum 時，這份位元組只靠 TLS 背書。
       if (outcome.checksum === "missing") {
-        message += "（上線沒有提供這個版本的 checksum，內容未經驗證）";
+        message += t("（上線沒有提供這個版本的 checksum，內容未經驗證）");
       }
       return c.redirect(
         `/marketplace?${verifyNote ? "error" : "ok"}=${encodeURIComponent(message)}`,
@@ -2406,7 +2800,7 @@ export function adminRoutes(deps: Deps) {
         },
       });
       return c.redirect(
-        `/marketplace?error=${encodeURIComponent(`下載失敗：${message}`)}`,
+        `/marketplace?error=${encodeURIComponent(`${t("下載失敗：")}${message}`)}`,
       );
     } finally {
       // 上線是插槽 Cube：下載成功或失敗都要放掉這個實例。
@@ -2503,7 +2897,7 @@ export function adminRoutes(deps: Deps) {
         sealed ? { status, sealed } : { status },
       );
     } catch (error) {
-      return { ok: false, detail: `簽不出結論（${(error as Error).message}），對方會自己來查` };
+      return { ok: false, detail: `${t("簽不出結論（")}${(error as Error).message}${t("），對方會自己來查")}` };
     }
     return pushDownlineDecision(source, token);
   }
@@ -2560,8 +2954,8 @@ export function adminRoutes(deps: Deps) {
     return c.redirect(
       `/downline?ok=${encodeURIComponent(
         review === "auto"
-          ? `已改成自動審查：受理後當場核准（名冊上限 ${MAX_AUTO_DOWNLINES} 台）`
-          : "已改回人工審查：先前自動核准的下線不受影響",
+          ? `${t("已改成自動審查：受理後當場核准（名冊上限")} ${MAX_AUTO_DOWNLINES} ${t("台）")}`
+          : t("已改回人工審查：先前自動核准的下線不受影響"),
       )}`,
     );
   });
@@ -2571,7 +2965,7 @@ export function adminRoutes(deps: Deps) {
     const door = await loadDownstreamState(deps);
     if (!door.cubeId) {
       return c.redirect(
-        `/downline?error=${encodeURIComponent("先綁定「下線插槽」才能發憑據：沒有門的話憑據發了也用不了")}`,
+        `/downline?error=${encodeURIComponent(t("先綁定「下線插槽」才能發憑據：沒有門的話憑據發了也用不了"))}`,
       );
     }
     const form = await c.req.formData();
@@ -2626,7 +3020,7 @@ export function adminRoutes(deps: Deps) {
     const id = c.req.param("id");
     const revoked = await revokeDownline(deps.store, id);
     if (!revoked) {
-      return c.redirect(`/downline?error=${encodeURIComponent("下線不存在或已經撤銷")}`);
+      return c.redirect(`/downline?error=${encodeURIComponent(t("下線不存在或已經撤銷"))}`);
     }
     await writeAudit(deps.store, {
       actorType: "user",
@@ -2635,7 +3029,7 @@ export function adminRoutes(deps: Deps) {
       resource: id,
       result: "ok",
     });
-    return c.redirect(`/downline?ok=${encodeURIComponent("已撤銷：對方的下一次請求就會被拒絕")}`);
+    return c.redirect(`/downline?ok=${encodeURIComponent(t("已撤銷：對方的下一次請求就會被拒絕"))}`);
   });
 
   /**
@@ -2652,7 +3046,7 @@ export function adminRoutes(deps: Deps) {
     const id = c.req.param("id");
     const row = await getDownlineApplication(deps.store, id);
     if (!row) {
-      return c.redirect(`/downline?error=${encodeURIComponent("找不到這筆申請")}`);
+      return c.redirect(`/downline?error=${encodeURIComponent(t("找不到這筆申請"))}`);
     }
     // 封存用的公鑰是**申請時收到的**那一把：私鑰在對方身上，這台解不開。
     //
@@ -2674,7 +3068,7 @@ export function adminRoutes(deps: Deps) {
     });
     if (!decided) {
       return c.redirect(
-        `/downline?error=${encodeURIComponent("這筆申請已經決定過了（重新整理看目前狀態）")}`,
+        `/downline?error=${encodeURIComponent(t("這筆申請已經決定過了（重新整理看目前狀態）"))}`,
       );
     }
     await writeAudit(deps.store, {
@@ -2689,7 +3083,7 @@ export function adminRoutes(deps: Deps) {
     if (pushed.ok) await markApplicationNotified(deps.store, id);
     return c.redirect(
       `/downline?ok=${encodeURIComponent(
-        `已同意「${decided.label}」：憑據已用它的公鑰封存，只有它解得開。${pushed.detail}`,
+        `${t("已同意「")}${decided.label}${t("」：憑據已用它的公鑰封存，只有它解得開。")}${pushed.detail}`,
       )}`,
     );
   });
@@ -2700,18 +3094,18 @@ export function adminRoutes(deps: Deps) {
     const id = c.req.param("id");
     const row = await getDownlineApplication(deps.store, id);
     if (!row) {
-      return c.redirect(`/downline?error=${encodeURIComponent("找不到這筆申請")}`);
+      return c.redirect(`/downline?error=${encodeURIComponent(t("找不到這筆申請"))}`);
     }
     const decided = await decideDownlineApplication(deps.store, id, "rejected", user.id, {
       pepper: deps.config.apiKeyPepper,
       // 拒絕時不會用到封存；給一個明確會爆的實作，免得哪天有人不小心在拒絕路徑呼叫它。
       seal: () => {
-        throw new Error("拒絕申請不該產生憑據");
+        throw new Error(t("拒絕申請不該產生憑據"));
       },
     });
     if (!decided) {
       return c.redirect(
-        `/downline?error=${encodeURIComponent("這筆申請已經決定過了（重新整理看目前狀態）")}`,
+        `/downline?error=${encodeURIComponent(t("這筆申請已經決定過了（重新整理看目前狀態）"))}`,
       );
     }
     await writeAudit(deps.store, {
@@ -2726,7 +3120,7 @@ export function adminRoutes(deps: Deps) {
     if (pushed.ok) await markApplicationNotified(deps.store, id);
     return c.redirect(
       `/downline?ok=${encodeURIComponent(
-        `已拒絕「${decided.label}」。${pushed.detail}`,
+        `${t("已拒絕「")}${decided.label}${t("」。")}${pushed.detail}`,
       )}`,
     );
   });
@@ -2788,7 +3182,7 @@ export function adminRoutes(deps: Deps) {
     const back = (kind: "ok" | "error", message: string) =>
       c.redirect(`/skeleton?${kind}=${encodeURIComponent(message)}`);
 
-    if (!slotKey) return back("error", "沒有指定要更新哪一個插槽。");
+    if (!slotKey) return back("error", t("沒有指定要更新哪一個插槽。"));
     const report = await inspectDefinitionUpdate(deps, slotKey);
     if (report.kind !== "ready") {
       const outcome = describeNotReady(report);
@@ -2804,8 +3198,8 @@ export function adminRoutes(deps: Deps) {
     if (incompatible && DEFINITION_UNBIND_FORBIDDEN.has(slotKey)) {
       return back(
         "error",
-        `「${report.name}」的新定義跟目前綁定的 ${report.cubeRef} 不相容：${report.reasons.join("；")}。` +
-          `${report.name}不能解除綁定（平台會失去入口），請先把目前綁定的 Cube 更新到支援新定義的版本（或改綁到其他 Cube）。`,
+        `${t("「")}${report.name}${t("」的新定義跟目前綁定的")} ${report.cubeRef} ${t("不相容：")}${report.reasons.join(t("；"))}${t("。")}` +
+          `${report.name}${t("不能解除綁定（平台會失去入口），請先把目前綁定的 Cube 更新到支援新定義的版本（或改綁到其他 Cube）。")}`,
       );
     }
     if (incompatible && !force) {
@@ -2844,7 +3238,7 @@ export function adminRoutes(deps: Deps) {
           errorCode: cause instanceof AppError ? cause.code : "slot.invalid",
         },
       });
-      return back("error", `更新「${report.name}」的定義失敗：${message}`);
+      return back("error", `${t("更新「")}${report.name}${t("」的定義失敗：")}${message}`);
     }
 
     let unbound = false;
@@ -2879,19 +3273,19 @@ export function adminRoutes(deps: Deps) {
     // 立刻重驗一次，把名字講出來，而不是等管理員下次開頁面才發現。
     const failed = (await verifyBoundScope(deps.store)).filter((check) => !check.ok);
     const notes = [];
-    if (unbound) notes.push("新定義與原本的 Cube 不相容，已解除該綁定");
-    if (report.direction === "down") notes.push("這是降級安裝");
-    const note = notes.length > 0 ? `（${notes.join("；")}）` : "";
+    if (unbound) notes.push(t("新定義與原本的 Cube 不相容，已解除該綁定"));
+    if (report.direction === "down") notes.push(t("這是降級安裝"));
+    const note = notes.length > 0 ? `${t("（")}${notes.join(t("；"))}${t("）")}` : "";
     if (failed.length > 0) {
       return back(
         "error",
-        `已更新「${report.name}」的定義 v${report.installed.version} → v${nextVersion}${note}，` +
-          `但有 ${failed.length} 個既有綁定未通過重驗：${failed
+        `${t("已更新「")}${report.name}${t("」的定義 v")}${report.installed.version} → v${nextVersion}${note}${t("，")}` +
+          `${t("但有")} ${failed.length} ${t("個既有綁定未通過重驗：")}${failed
             .flatMap((check) => check.reasons)
-            .join("；")}`,
+            .join(t("；"))}`,
       );
     }
-    return back("ok", `已更新「${report.name}」的定義 v${report.installed.version} → v${nextVersion}${note}`);
+    return back("ok", `${t("已更新「")}${report.name}${t("」的定義 v")}${report.installed.version} → v${nextVersion}${note}`);
   });
 
   /**
@@ -2910,9 +3304,9 @@ export function adminRoutes(deps: Deps) {
     const body = await c.req.parseBody();
     const force = String(body.force ?? "") === "1";
     const installed = await getSlot(deps.store, key);
-    if (!installed) throw Errors.notFound(`插槽 ${key} 不存在`);
+    if (!installed) throw Errors.notFound(`${t("插槽")} ${key} ${t("不存在")}`);
     if (installed.definition.core) {
-      const message = `${installed.definition.name} 是核心插槽，不能移除。`;
+      const message = `${installed.definition.name} ${t("是核心插槽，不能移除。")}`;
       return c.redirect(
         force
           ? `/skeleton?error=${encodeURIComponent(message)}`
@@ -2927,7 +3321,7 @@ export function adminRoutes(deps: Deps) {
     if (bound > 0 && !force) {
       return c.redirect(
         `/bindings/${key}?tab=bind&error=${encodeURIComponent(
-          `${installed.definition.name} 還有 ${bound} 個綁定（平台或工作區），請先解除綁定再移除。`,
+          `${installed.definition.name} ${t("還有")} ${bound} ${t("個綁定（平台或工作區），請先解除綁定再移除。")}`,
         )}`,
       );
     }
@@ -2946,8 +3340,8 @@ export function adminRoutes(deps: Deps) {
       result: "ok",
       detail: { resourceId: installed.resourceId, version: installed.version, unbound: bound },
     });
-    const message = `已移除插槽 ${installed.definition.name}（${key}）${
-      bound > 0 ? `，並解除 ${bound} 個綁定` : ""
+    const message = `${t("已移除插槽")} ${installed.definition.name}${t("（")}${key}${t("）")}${
+      bound > 0 ? `${t("，並解除")} ${bound} ${t("個綁定")}` : ""
     }`;
     return c.redirect(
       force
@@ -3013,7 +3407,7 @@ export function adminRoutes(deps: Deps) {
   router.get("/assistants", async (c) => {
     const user = requireOwner(c);
     const [assistants, pages, resourceStates] = await Promise.all([
-      listAssistants(deps.store),
+      listAssistants(deps.store, "platform"),
       listPageAssistants(deps.store),
       loadOfficialResourceStates(deps),
     ]);
@@ -3040,7 +3434,7 @@ export function adminRoutes(deps: Deps) {
     const parsed = assistantSchema.safeParse(parseAssistantForm(await c.req.formData()));
     if (!parsed.success) {
       return c.redirect(
-        `/assistants?error=${encodeURIComponent(parsed.error.issues[0]?.message ?? "輸入不正確")}`,
+        `/assistants?error=${encodeURIComponent(parsed.error.issues[0]?.message ?? t("輸入不正確"))}`,
       );
     }
     const assistant = await createAssistant(deps.store, parsed.data, user.id);
@@ -3052,7 +3446,7 @@ export function adminRoutes(deps: Deps) {
       result: "ok",
       detail: { assistant: assistant.slug, enabled: assistant.enabled },
     });
-    return c.redirect(`/assistants?ok=${encodeURIComponent(`已建立 ${assistant.name}`)}`);
+    return c.redirect(`/assistants?ok=${encodeURIComponent(`${t("已建立")} ${assistant.name}`)}`);
   });
 
   // 頁面對應必須排在 /assistants/:id 之前，否則 "pages" 會被當成 id。
@@ -3065,16 +3459,16 @@ export function adminRoutes(deps: Deps) {
     });
     if (!parsed.success) {
       return c.redirect(
-        `/assistants?error=${encodeURIComponent(parsed.error.issues[0]?.message ?? "輸入不正確")}`,
+        `/assistants?error=${encodeURIComponent(parsed.error.issues[0]?.message ?? t("輸入不正確"))}`,
       );
     }
     // `/` 是預設；schema 只收以 `/` 開頭的路徑，`*` 這種舊寫法會被擋下。
     const pageKey = normalizePageKey(parsed.data.pageKey);
-    const assistant = (await listAssistants(deps.store)).find(
+    const assistant = (await listAssistants(deps.store, "platform")).find(
       (item) => item.slug === parsed.data.assistantSlug,
     );
     if (!assistant) {
-      return c.redirect(`/assistants?error=${encodeURIComponent("選擇的助手不存在")}`);
+      return c.redirect(`/assistants?error=${encodeURIComponent(t("選擇的助手不存在"))}`);
     }
     await setPageAssistant(deps.store, pageKey, assistant.id);
     await writeAudit(deps.store, {
@@ -3086,7 +3480,7 @@ export function adminRoutes(deps: Deps) {
       detail: { assistant: assistant.slug },
     });
     return c.redirect(
-      `/assistants?ok=${encodeURIComponent(`已設定 ${pageKey} → ${assistant.name}`)}`,
+      `/assistants?ok=${encodeURIComponent(`${t("已設定")} ${pageKey} → ${assistant.name}`)}`,
     );
   });
 
@@ -3094,7 +3488,7 @@ export function adminRoutes(deps: Deps) {
     const user = requireOwner(c);
     const body = await c.req.parseBody();
     const raw = String(body.pageKey ?? "").trim();
-    if (!raw) throw Errors.badRequest("缺少 pageKey");
+    if (!raw) throw Errors.badRequest(t("缺少 pageKey"));
     const pageKey = normalizePageKey(raw);
     await clearPageAssistant(deps.store, pageKey);
     await writeAudit(deps.store, {
@@ -3110,12 +3504,17 @@ export function adminRoutes(deps: Deps) {
   router.get("/assistants/:id", async (c) => {
     const user = requireOwner(c);
     const assistant = await getAssistant(deps.store, c.req.param("id"));
-    if (!assistant) throw Errors.notFound("assistant 不存在");
+    // v8.60 之後只剩平台助手；`place: "dev"` 的舊資料列不再有入口，回 404 比顯示一個
+    // 編輯不動的頁面誠實（工具清單已經不再依 place 分池，見 v8.64）。
+    if (!assistant || assistant.place !== "platform") throw Errors.notFound(t("assistant 不存在"));
     return c.html(
       adminAssistantEditPage({
         user,
         assistant,
-        skills: await listSkills(deps.store),
+        skills: await listSkills(deps.store, "platform"),
+        // 全部工具都列得出來（v8.64）：插槽的 `place` 不再決定工具屬於哪一邊的助手。
+        // 勾了但插槽沒綁 = 存得下去、執行時不列給模型（`listRunnableToolSpecs()`）。
+        tools: listToolSpecs(),
         forked: assistantIsLocallyModified(assistant),
         error: c.req.query("error") ?? null,
       }),
@@ -3125,10 +3524,12 @@ export function adminRoutes(deps: Deps) {
   router.post("/assistants/:id", async (c) => {
     const user = requireOwner(c);
     const id = c.req.param("id");
+    const existing = await getAssistant(deps.store, id);
+    if (!existing || existing.place !== "platform") throw Errors.notFound(t("assistant 不存在"));
     const parsed = assistantSchema.safeParse(parseAssistantForm(await c.req.formData()));
     if (!parsed.success) {
       return c.redirect(
-        `/assistants/${id}?error=${encodeURIComponent(parsed.error.issues[0]?.message ?? "輸入不正確")}`,
+        `/assistants/${id}?error=${encodeURIComponent(parsed.error.issues[0]?.message ?? t("輸入不正確"))}`,
       );
     }
     const assistant = await updateAssistant(deps.store, id, parsed.data);
@@ -3140,13 +3541,13 @@ export function adminRoutes(deps: Deps) {
       result: "ok",
       detail: { assistant: assistant.slug, enabled: assistant.enabled },
     });
-    return c.redirect(`/assistants?ok=${encodeURIComponent(`已更新 ${assistant.name}`)}`);
+    return c.redirect(`/assistants?ok=${encodeURIComponent(`${t("已更新")} ${assistant.name}`)}`);
   });
 
   router.post("/assistants/:id/restore", async (c) => {
     const user = requireOwner(c);
     const assistant = await getAssistant(deps.store, c.req.param("id"));
-    if (!assistant) throw Errors.notFound("assistant 不存在");
+    if (!assistant || assistant.place !== "platform") throw Errors.notFound(t("assistant 不存在"));
     try {
       const result = await restoreResourceFromMarketplace(deps, "assistant", assistant.id);
       await writeAudit(deps.store, {
@@ -3157,9 +3558,9 @@ export function adminRoutes(deps: Deps) {
         result: "ok",
         detail: { version: result.version, exact: result.exact },
       });
-      const note = result.exact ? "" : "（市集已沒有分叉當時那一版，改裝目前版本）";
+      const note = result.exact ? "" : t("（市集已沒有分叉當時那一版，改裝目前版本）");
       return c.redirect(
-        `/assistants?ok=${encodeURIComponent(`已還原「${assistant.name}」到市集版 v${result.version}${note}`)}`,
+        `/assistants?ok=${encodeURIComponent(`${t("已還原「")}${assistant.name}${t("」到市集版 v")}${result.version}${note}`)}`,
       );
     } catch (error) {
       return c.redirect(`/assistants?error=${encodeURIComponent((error as Error).message)}`);
@@ -3169,7 +3570,7 @@ export function adminRoutes(deps: Deps) {
   router.post("/assistants/:id/toggle", async (c) => {
     const user = requireOwner(c);
     const assistant = await getAssistant(deps.store, c.req.param("id"));
-    if (!assistant) throw Errors.notFound("assistant 不存在");
+    if (!assistant || assistant.place !== "platform") throw Errors.notFound(t("assistant 不存在"));
     await setAssistantEnabled(deps.store, assistant.id, !assistant.enabled);
     await writeAudit(deps.store, {
       actorType: "user",
@@ -3185,7 +3586,7 @@ export function adminRoutes(deps: Deps) {
   router.post("/assistants/:id/delete", async (c) => {
     const user = requireOwner(c);
     const assistant = await getAssistant(deps.store, c.req.param("id"));
-    if (!assistant) throw Errors.notFound("assistant 不存在");
+    if (!assistant || assistant.place !== "platform") throw Errors.notFound(t("assistant 不存在"));
     await deleteAssistant(deps.store, assistant.id);
     await writeAudit(deps.store, {
       actorType: "user",
@@ -3195,7 +3596,7 @@ export function adminRoutes(deps: Deps) {
       result: "ok",
       detail: { assistant: assistant.slug },
     });
-    return c.redirect(`/assistants?ok=${encodeURIComponent(`已刪除 ${assistant.name}`)}`);
+    return c.redirect(`/assistants?ok=${encodeURIComponent(`${t("已刪除")} ${assistant.name}`)}`);
   });
 
   /**
@@ -3209,18 +3610,18 @@ export function adminRoutes(deps: Deps) {
   router.post("/assistants/:id/chat", async (c) => {
     const user = requireOwner(c);
     const assistant = await getAssistant(deps.store, c.req.param("id"));
-    if (!assistant) throw Errors.notFound("assistant 不存在");
+    if (!assistant || assistant.place !== "platform") throw Errors.notFound(t("assistant 不存在"));
     if (!assistant.enabled) {
-      return c.json({ message: "這個助手目前是停用狀態；請先啟用再試聊。" }, 400);
+      return c.json({ message: t("這個助手目前是停用狀態；請先啟用再試聊。") }, 400);
     }
     let json: unknown;
     try {
       json = await c.req.json();
     } catch {
-      throw Errors.badRequest("請求必須是 JSON");
+      throw Errors.badRequest(t("請求必須是 JSON"));
     }
     const parsed = runRequestSchema.safeParse(json);
-    if (!parsed.success) throw Errors.badRequest("請求格式錯誤", parsed.error.flatten());
+    if (!parsed.success) throw Errors.badRequest(t("請求格式錯誤"), parsed.error.flatten());
     const result = await executeRun(deps, {
       user,
       request: { ...parsed.data, assistant: assistant.slug, page: undefined },
@@ -3231,7 +3632,7 @@ export function adminRoutes(deps: Deps) {
   router.get("/skills", async (c) => {
     const user = requireOwner(c);
     const [skills, resourceStates] = await Promise.all([
-      listSkills(deps.store),
+      listSkills(deps.store, "platform"),
       loadOfficialResourceStates(deps),
     ]);
     return c.html(
@@ -3262,13 +3663,13 @@ export function adminRoutes(deps: Deps) {
       result: "ok",
       detail: { enabled: skill.enabled },
     });
-    return c.redirect(`/skills?ok=${encodeURIComponent(`已新增 ${skill.name}`)}`);
+    return c.redirect(`/skills?ok=${encodeURIComponent(`${t("已新增")} ${skill.name}`)}`);
   });
 
   router.get("/skills/:id", async (c) => {
     const user = requireOwner(c);
     const skill = await getSkill(deps.store, c.req.param("id"));
-    if (!skill) throw Errors.notFound("Skill 不存在");
+    if (!skill || skill.place !== "platform") throw Errors.notFound(t("Skill 不存在"));
     return c.html(
       adminSkillEditPage({ user, skill, forked: skillIsLocallyModified(skill) }),
     );
@@ -3277,7 +3678,7 @@ export function adminRoutes(deps: Deps) {
   router.post("/skills/:id", async (c) => {
     const user = requireOwner(c);
     const skill = await getSkill(deps.store, c.req.param("id"));
-    if (!skill) throw Errors.notFound("Skill 不存在");
+    if (!skill || skill.place !== "platform") throw Errors.notFound(t("Skill 不存在"));
     const body = (await c.req.parseBody()) as Record<string, string | File>;
     try {
       const updated = await updateSkill(deps.store, skill.id, skillFromBody(body));
@@ -3289,7 +3690,7 @@ export function adminRoutes(deps: Deps) {
         result: "ok",
         detail: { enabled: updated.enabled },
       });
-      return c.redirect(`/skills?ok=${encodeURIComponent(`已更新 ${updated.name}`)}`);
+      return c.redirect(`/skills?ok=${encodeURIComponent(`${t("已更新")} ${updated.name}`)}`);
     } catch (error) {
       return c.html(
         adminSkillEditPage({ user, skill, error: (error as Error).message }),
@@ -3307,7 +3708,7 @@ export function adminRoutes(deps: Deps) {
   router.post("/skills/:id/restore", async (c) => {
     const user = requireOwner(c);
     const skill = await getSkill(deps.store, c.req.param("id"));
-    if (!skill) throw Errors.notFound("Skill 不存在");
+    if (!skill || skill.place !== "platform") throw Errors.notFound(t("Skill 不存在"));
     try {
       const result = await restoreResourceFromMarketplace(deps, "skill", skill.id);
       await writeAudit(deps.store, {
@@ -3318,9 +3719,9 @@ export function adminRoutes(deps: Deps) {
         result: "ok",
         detail: { version: result.version, exact: result.exact },
       });
-      const note = result.exact ? "" : "（市集已沒有分叉當時那一版，改裝目前版本）";
+      const note = result.exact ? "" : t("（市集已沒有分叉當時那一版，改裝目前版本）");
       return c.redirect(
-        `/skills?ok=${encodeURIComponent(`已還原「${skill.name}」到市集版 v${result.version}${note}`)}`,
+        `/skills?ok=${encodeURIComponent(`${t("已還原「")}${skill.name}${t("」到市集版 v")}${result.version}${note}`)}`,
       );
     } catch (error) {
       return c.redirect(`/skills?error=${encodeURIComponent((error as Error).message)}`);
@@ -3330,7 +3731,7 @@ export function adminRoutes(deps: Deps) {
   router.post("/skills/:id/toggle", async (c) => {
     const user = requireOwner(c);
     const skill = await getSkill(deps.store, c.req.param("id"));
-    if (!skill) throw Errors.notFound("Skill 不存在");
+    if (!skill || skill.place !== "platform") throw Errors.notFound(t("Skill 不存在"));
     await setSkillEnabled(deps.store, skill.id, !skill.enabled);
     await writeAudit(deps.store, {
       actorType: "user",
@@ -3354,21 +3755,221 @@ export function adminRoutes(deps: Deps) {
     );
   });
 
+  /* ------------------------------------------------------------------ */
+  /* API Key（平台管理 → API Key）                                        */
+  /* ------------------------------------------------------------------ */
+
+  // 金鑰是**這台機器人對外的入口**，不是某個 App 的東西（v8.59）：`/v1/runs` 走平台
+  // 助手、`/v1/slots/:slot/:method` 走公開插槽。以前那頁在 `/dev`（開發台），開發台拿掉
+  // 之後它屬於平台管理；`/dev` 留一個轉址，舊書籤不會掉進 404。
+  router.get("/dev", (c) => c.redirect("/admin/keys"));
+
+  router.get("/admin/keys", async (c) => {
+    const user = requireOwner(c);
+    return c.html(
+      apiKeyPage({
+        user,
+        key: await getRobotApiKey(deps.store),
+        devices: await listDevices(deps.store),
+        pairing: await pairingWindow(deps.store),
+        pending: await pendingDeviceCount(deps.store),
+        notice: c.req.query("ok") ?? null,
+        error: c.req.query("error") ?? null,
+      }),
+    );
+  });
+
+  // 重新產生：**先撤銷、再建一把**。舊的立刻 401（不給「新舊並存」的過渡期，
+  // 那會讓「換掉了嗎」變成一個要猜的問題）；新的只顯示這一次。
+  //
+  // v8.62：**有配對裝置時不給按**。一台機器人只有一把金鑰、一個裝置，
+  // 「換了金鑰但裝置還核准著」會變成兩件事各自成立、合起來說不通的狀態。
+  // 要求先解除配對，是唯一能讓「現在這台機器人是誰」保持單一真相的順序 ——
+  // 而且解除的警告會明講「原來的 xxx 會再也無法連上」。
+  router.post("/admin/keys/rotate", async (c) => {
+    const user = requireOwner(c);
+    const paired = await getApprovedDevice(deps.store);
+    if (paired) {
+      return c.redirect(
+        `/admin/keys?error=${encodeURIComponent(
+          `${t("請先解除與「")}${paired.name}${t("」的配對，再重新產生金鑰——它會再也無法連上")}`,
+        )}`,
+      );
+    }
+    const current = await getRobotApiKey(deps.store);
+    if (current) await revokeApiKey(deps.store, current.id);
+    const { row, plain } = await ensureRobotApiKey(
+      deps.store,
+      user.email,
+      deps.config.apiKeyPepper,
+    );
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "apikey.rotate",
+      resource: row.id,
+      result: "ok",
+      detail: { previous: current?.id ?? null },
+    });
+    // 金鑰只顯示這一次：直接回頁面，不走 redirect（查詢字串會被記錄在瀏覽器歷史、
+    // 反向代理日誌與參照頁）。
+    return c.html(
+      apiKeyPage({
+        user,
+        key: row,
+        newPlain: plain,
+        devices: await listDevices(deps.store),
+        pairing: await pairingWindow(deps.store),
+        pending: await pendingDeviceCount(deps.store),
+        notice: null,
+        error: null,
+      }),
+    );
+  });
+
+  /**
+   * 開始配對：開 10 分鐘窗口。
+   *
+   * 窗口是公開註冊**唯一**的防護 —— 沒有它，任何人都能往待核准清單灌資料。
+   * 有配對裝置時不開（先解除）；沒有金鑰時也不開（連識別碼都還沒有）。
+   */
+  router.post("/admin/keys/pairing/open", async (c) => {
+    const user = requireOwner(c);
+    const paired = await getApprovedDevice(deps.store);
+    if (paired) {
+      return c.redirect(
+        `/admin/keys?error=${encodeURIComponent(
+          `${t("已經配對「")}${paired.name}${t("」了；要換一台請先解除配對")}`,
+        )}`,
+      );
+    }
+    if (!(await getRobotApiKey(deps.store))) {
+      return c.redirect(`/admin/keys?error=${encodeURIComponent(t("請先產生 API Key，再開始配對"))}`);
+    }
+    const until = await openPairingWindow(deps.store);
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "pairing.open",
+      resource: "device",
+      result: "ok",
+      detail: { until },
+    });
+    return c.redirect(
+      `/admin/keys?ok=${encodeURIComponent(
+        t("配對窗口已開啟 10 分鐘：啟動 App 後端送出申請，再把它 log 上的 6 位數打進來核准"),
+      )}`,
+    );
+  });
+
+  router.post("/admin/keys/pairing/close", async (c) => {
+    const user = requireOwner(c);
+    await closePairingWindow(deps.store);
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "pairing.close",
+      resource: "device",
+      result: "ok",
+    });
+    return c.redirect(`/admin/keys?ok=${encodeURIComponent(t("已關閉配對窗口"))}`);
+  });
+
+  /**
+   * 核准配對：擁有者把 App log 上那 6 位數打進來（v8.63）。
+   *
+   * **為什麼是打碼，不是按某一列**：名字可以從 repo 猜（它會出現在設定檔、
+   * compose、部署腳本裡），小偷用同一個名字送申請時，清單上會出現兩筆同名。
+   * 碼是 App 每次啟動現產的，只出現在那台機器的 log 上 —— 對得起來的那一筆
+   * 才是自己的。核准同時把其他 pending 作廢。
+   *
+   * 核准是**唯一**能讓裝置生效的動作，而它只存在於瀏覽器 session（小偷沒有
+   * 這個），所以就算他拿到 api key、也在窗口內送出了申請，他也只能得到一筆 pending。
+   */
+  router.post("/admin/keys/pairing/approve", async (c) => {
+    const user = requireOwner(c);
+    const body = await c.req.parseBody();
+    const code = normalizePairingCode(body.code);
+    if (!code) {
+      return c.redirect(
+        `/admin/keys?error=${encodeURIComponent(t("配對碼必須是 6 位數字（App log 上那一組）"))}`,
+      );
+    }
+    const paired = await getApprovedDevice(deps.store);
+    if (paired) {
+      return c.redirect(
+        `/admin/keys?error=${encodeURIComponent(`${t("已經配對「")}${paired.name}${t("」了；要換一台請先解除配對")}`)}`,
+      );
+    }
+    const approved = await approveDeviceByCode(deps.store, code);
+    if (!approved) {
+      return c.redirect(
+        `/admin/keys?error=${encodeURIComponent(
+          t("沒有待核准的申請對得上這組碼：確認 App 正在跑、而且打的是它 log 上那一組"),
+        )}`,
+      );
+    }
+    await closePairingWindow(deps.store);
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "device.approve",
+      resource: approved.id,
+      result: "ok",
+      detail: { name: approved.name },
+    });
+    return c.redirect(
+      `/admin/keys?ok=${encodeURIComponent(
+        `${t("已配對「")}${approved.name}${t("」：App 下一次輪詢就會拿到簽章（只發一次，記得保存）")}`,
+      )}`,
+    );
+  });
+
+  /**
+   * 解除配對：**立刻**失效，api key 不動（它只是識別碼）。
+   *
+   * 這是「重新產生金鑰」的前一步，也是洩漏時最快的一刀：不用碰 repo、
+   * 不用改環境變數、不用重新部署 —— 按下去，那台機器再也簽不出章。
+   */
+  router.post("/admin/keys/devices/:id/revoke", async (c) => {
+    const user = requireOwner(c);
+    const id = c.req.param("id");
+    const devices = await listDevices(deps.store);
+    const target = devices.find((device) => device.id === id);
+    if (!target) {
+      return c.redirect(`/admin/keys?error=${encodeURIComponent(t("找不到這個裝置"))}`);
+    }
+    if (!(await revokeDevice(deps.store, id))) {
+      return c.redirect(`/admin/keys?error=${encodeURIComponent(t("這台裝置已經是解除狀態"))}`);
+    }
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "device.revoke",
+      resource: id,
+      result: "ok",
+      detail: { name: target.name },
+    });
+    return c.redirect(
+      `/admin/keys?ok=${encodeURIComponent(`${t("已解除配對：「")}${target.name}${t("」再也無法連上")}`)}`,
+    );
+  });
+
+
   // 保留天數與每頁筆數不是平台設定：那是 audit-cube 的 config，改在
   // `/bindings/audit`。這裡只留「現在清一次」的入口。
   // 手動清一次過期稽核。跟每日排程走同一個函式，避免兩邊的「過期」定義漂移。
-  router.post("/admin/settings/audit/purge", async (c) => {
-    const user = requireOwner(c);
+  router.post("/admin/settings/audit/purge", async (c) => {    const user = requireOwner(c);
     try {
       const result = await purgeExpiredAudit(deps.store, { actorId: user.id });
       return c.redirect(
         `/admin/settings?ok=${encodeURIComponent(
-          `已清除 ${result.deleted} 筆超過 ${result.days} 天的稽核紀錄（${result.driver}）`,
+          `${t("已清除")} ${result.deleted} ${t("筆超過")} ${result.days} ${t("天的稽核紀錄（")}${result.driver}${t("）")}`,
         )}`,
       );
     } catch (error) {
       const message = error instanceof AppError ? error.message : (error as Error).message;
-      return c.redirect(`/admin/settings?error=${encodeURIComponent(`清除失敗：${message}`)}`);
+      return c.redirect(`/admin/settings?error=${encodeURIComponent(`${t("清除失敗：")}${message}`)}`);
     }
   });
 
@@ -3388,11 +3989,33 @@ export function adminRoutes(deps: Deps) {
     // 自動清理是排程插槽驅動的：沒綁定就什麼都不會跑，卡片必須講出來。
     const schedule = await scheduleStatus(deps.store);
     const settings = await loadPlatformSettings(deps.store);
+    const queueSettings = await loadScheduleQueueSettings(deps.store);
+    const queueStatus = await scheduleQueueStatus(deps.store);
+    const queueJobs = await listScheduleQueueJobs(deps.store);
     // 預設助手就是頁面對應的 `/`（`pageKeyCandidates()` 的最後一層）；
     // 系統設定只**顯示**它是誰，改要在 /assistants 改。
     const defaultAssistant = await resolveAssistantForPage(deps.store, "/");
     const requestedTab = c.req.query("tab");
-    const tab = requestedTab === "storage" ? "storage" : requestedTab === "audit" ? "audit" : "site";
+    const tab =
+      requestedTab === "storage"
+        ? "storage"
+        : requestedTab === "audit"
+          ? "audit"
+          : requestedTab === "queue"
+            ? "queue"
+            : requestedTab === "translations"
+              ? "translations"
+              : "site";
+    const translations =
+      tab === "translations"
+        ? buildUiTranslationAdminData(deps, {
+            locale: c.req.query("locale"),
+            q: c.req.query("q"),
+            status: c.req.query("status"),
+            page: c.req.query("page"),
+            edit: c.req.query("edit"),
+          })
+        : null;
     return c.html(
       adminSettingsPage({
         user,
@@ -3411,12 +4034,93 @@ export function adminRoutes(deps: Deps) {
         scheduleDriver: schedule.driver,
         scheduleJobs: schedule.jobs,
         tab,
+        translations,
         settings,
+        localeSlot: await localeSlotStatus(deps),
         defaultAssistant: defaultAssistant ? { slug: defaultAssistant.slug, name: defaultAssistant.name } : null,
         publicUrl: deps.config.publicUrl,
+        queueSettings,
+        queueStatus,
+        queueJobs,
         ok: c.req.query("ok") ?? null,
         error: c.req.query("error") ?? null,
       }),
+    );
+  });
+
+  /**
+   * 排程佇列並發設定存檔（v8.70）。
+   *
+   * 這幾個數字是平台執行政策（並發與歷史保留），不屬於任何一顆 Cube；存完立刻
+   * `kick` worker，讓排隊中的工作馬上吃到新的上限（不用等下一個排程 tick）。
+   * 驗證失敗時保留舊值、把原因放進 flash。
+   */
+  router.post("/admin/settings/queue", async (c) => {
+    const user = requireOwner(c);
+    const body = await c.req.parseBody();
+    const parsed = scheduleQueueSettingsSchema.safeParse({
+      system: body.system,
+      high: body.high,
+      medium: body.medium,
+      low: body.low,
+      testGlobal: body.testGlobal,
+      timeoutMinutes: body.timeoutMinutes,
+      retentionDays: body.retentionDays,
+    });
+    if (!parsed.success) {
+      const message = parsed.error.issues[0]?.message ?? t("輸入不正確");
+      return c.redirect(`/admin/settings?tab=queue&error=${encodeURIComponent(message)}`);
+    }
+    await saveScheduleQueueSettings(deps.store, parsed.data);
+    kickActiveScheduleQueue(deps.store);
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "settings.update",
+      resource: "schedule_queue",
+      result: "ok",
+      // 稽核白名單有 method、timeoutMinutes 與 retentionDays；五個並發數字不在
+      // 白名單，仍以 method 留痕，數值在設定頁可查。逾時與保留天數是執行／保存
+      // 政策，另外記下來。
+      detail: {
+        method: "queue.update",
+        timeoutMinutes: parsed.data.timeoutMinutes,
+        retentionDays: parsed.data.retentionDays,
+      },
+    });
+    return c.redirect(`/admin/settings?tab=queue&ok=${encodeURIComponent(t("排程佇列設定已儲存"))}`);
+  });
+
+  /**
+   * 手動重跑一筆失敗／中斷的排程工作（v8.71）。
+   *
+   * 原本的失敗列留著（歷史），另插一筆 queued；服務層限制只有 failed／interrupted
+   * 可以重跑，避免重複執行 succeeded 或已在跑的工作。
+   */
+  router.post("/admin/settings/queue/retry", async (c) => {
+    const user = requireOwner(c);
+    const body = await c.req.parseBody();
+    const scheduleId = String(body.scheduleId ?? "").trim();
+    const scheduledFor = Number(body.scheduledFor);
+    if (!scheduleId || !Number.isFinite(scheduledFor) || scheduledFor <= 0) {
+      return c.redirect(
+        `/admin/settings?tab=queue&error=${encodeURIComponent(t("重跑參數不正確"))}`,
+      );
+    }
+    const result = await retryScheduleQueueJob(deps, scheduleId, scheduledFor);
+    if (!result.ok) {
+      return c.redirect(`/admin/settings?tab=queue&error=${encodeURIComponent(result.reason)}`);
+    }
+    await writeAudit(deps.store, {
+      actorType: "user",
+      actorId: user.id,
+      action: "schedule.retry",
+      resource: `${scheduleId}@${scheduledFor}`,
+      result: "ok",
+      detail: { method: "queue.retry", status: "queued" },
+    });
+    return c.redirect(
+      `/admin/settings?tab=queue&ok=${encodeURIComponent(t("已重新排入佇列"))}`,
     );
   });
 
@@ -3430,13 +4134,17 @@ export function adminRoutes(deps: Deps) {
   router.post("/admin/settings/site", async (c) => {
     const user = requireOwner(c);
     const body = await c.req.parseBody();
+    // **介面語言不在這張表單裡**：那兩個值屬於語言插槽（`services/locale.ts`），
+    // 後台只透過 `/admin/settings/locale` 呼叫插槽 API 去改。這裡把目前的快照
+    // 原樣帶回去，免得存站名時順手把語言蓋成表單上的舊值。
+    const current = currentPlatformSettings();
     const parsed = platformSettingsSchema.safeParse({
       siteName: String(body.siteName ?? ""),
-      registration: body.registration === "1",
-      passwordMinLength: Number(body.passwordMinLength || 8),
+      defaultLocale: current.defaultLocale,
+      supportedLocales: current.supportedLocales,
     });
     if (!parsed.success) {
-      const message = parsed.error.issues[0]?.message ?? "輸入不正確";
+      const message = parsed.error.issues[0]?.message ?? t("輸入不正確");
       return c.redirect(`/admin/settings?tab=site&error=${encodeURIComponent(message)}`);
     }
     await savePlatformSettings(deps.store, parsed.data);
@@ -3448,11 +4156,161 @@ export function adminRoutes(deps: Deps) {
       result: "ok",
       detail: {
         siteName: parsed.data.siteName,
-        registration: parsed.data.registration,
-        passwordMinLength: parsed.data.passwordMinLength,
       },
     });
-    return c.redirect(`/admin/settings?tab=site&ok=${encodeURIComponent("站台設定已儲存")}`);
+    return c.redirect(`/admin/settings?tab=site&ok=${encodeURIComponent(t("站台設定已儲存"))}`);
+  });
+
+  /**
+   * 介面語言：**只透過語言插槽改**（沒綁定就沒有這條路）。
+   *
+   * 三個動作各自獨立，跟插槽 API 的四個方法一一對應（`config` 只是讀）：
+   * `default` → `setDefault`、`add` → `addLocale`、`remove` → `removeLocale`。
+   * 一次只改一件事，是因為「預設語言一定要在支援清單裡」這個不變量要由那顆
+   * Cube 維持 —— 平台若把整包中間狀態拼出來，就會有兩邊各算一次的機會。
+   *
+   * 成功的回應（完整的 `{ default, supported }`）由 `changeLocale()` 寫成新快照；
+   * 失敗時快照不動，所以畫面不會顯示一組 Cube 其實沒接受的語言。
+   */
+  router.post("/admin/settings/locale", async (c) => {
+    const user = requireOwner(c);
+    const body = await c.req.parseBody();
+    const action = String(body.action ?? "").trim();
+    const locale = String(body.locale ?? "").trim();
+    const method =
+      action === "default" ? "setDefault" : action === "add" ? "addLocale" : action === "remove" ? "removeLocale" : null;
+    if (!method) {
+      return c.redirect(`/admin/settings?tab=site&error=${encodeURIComponent(t("不認得的介面語言動作"))}`);
+    }
+    try {
+      const config = await changeLocale(deps, method, locale);
+      await writeAudit(deps.store, {
+        actorType: "user",
+        actorId: user.id,
+        action: "settings.update",
+        resource: "locale",
+        result: "ok",
+        detail: {
+          action: method,
+          locale,
+          defaultLocale: config.default,
+          supportedLocales: config.supported,
+        },
+      });
+      return c.redirect(
+        `/admin/settings?tab=site&ok=${encodeURIComponent(
+          `${t("介面語言已更新：預設")} ${config.default}${t("，支援")} ${config.supported.join(t("、"))}`,
+        )}`,
+      );
+    } catch (error) {
+      const message = error instanceof LocaleUnavailableError ? error.message : (error as Error).message;
+      await writeAudit(deps.store, {
+        actorType: "user",
+        actorId: user.id,
+        action: "settings.update",
+        resource: "locale",
+        result: "error",
+        detail: { action: method, locale, error: message },
+      });
+      return c.redirect(`/admin/settings?tab=site&error=${encodeURIComponent(message)}`);
+    }
+  });
+
+  /**
+   * 介面翻譯的人工覆寫（v2.11.26）。
+   *
+   * 只寫 `data/locales/overrides/<locale>.json`，不碰出廠語言檔與自動補丁。
+   * 原文（繁體中文 key）不在這裡改：那是程式的 key，改了等於改程式。空字串是
+   * 合法翻譯；要恢復出廠／自動值請按重設。
+   */
+  router.post("/admin/settings/translations", async (c) => {
+    const user = requireOwner(c);
+    ensureUiTranslationStore(deps.config.paths?.dataDir ?? null);
+    const body = await c.req.parseBody();
+    const action = String(body.action ?? "").trim();
+    const localeInput = String(body.locale ?? "").trim();
+    const key = String(body.key ?? "");
+    const q = String(body.q ?? "").trim();
+    const statusInput = String(body.status ?? "all");
+    const status = ["all", "base", "auto", "manual", "missing"].includes(statusInput)
+      ? statusInput
+      : "all";
+    const pageInput = String(body.page ?? "");
+    const page = /^\d+$/.test(pageInput) ? pageInput : "1";
+    const locale = normalizeLocale(localeInput);
+    const targets = availableUiLocales().filter((tag) => tag !== SOURCE_UI_LOCALE);
+    const back = (extra: { ok?: string; error?: string }): string =>
+      uiTranslationRedirect({ locale: locale ?? undefined, q, status, page, ...extra });
+
+    if (!locale || !targets.includes(locale)) {
+      return c.redirect(back({ error: t("這個語言目前不可用") }));
+    }
+    if (!key || !allUiKeys().includes(key)) {
+      return c.redirect(back({ error: t("找不到這個翻譯 key") }));
+    }
+
+    if (action === "save") {
+      if (typeof body.text !== "string") {
+        return c.redirect(back({ error: t("譯文欄位不完整") }));
+      }
+      if (uiPlaceholderSignature(key) !== uiPlaceholderSignature(body.text)) {
+        return c.redirect(back({ error: t("譯文的變數和原文不一致") }));
+      }
+      if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(body.text)) {
+        return c.redirect(back({ error: t("譯文不能包含控制字元") }));
+      }
+      try {
+        saveManualUiTranslation(locale, key, body.text);
+        await writeAudit(deps.store, {
+          actorType: "user",
+          actorId: user.id,
+          action: "settings.update",
+          resource: "ui_translation",
+          result: "ok",
+          detail: { method: "translation.save", source: locale },
+        });
+        return c.redirect(back({ ok: t("翻譯已儲存") }));
+      } catch (error) {
+        const message = (error as Error).message;
+        await writeAudit(deps.store, {
+          actorType: "user",
+          actorId: user.id,
+          action: "settings.update",
+          resource: "ui_translation",
+          result: "error",
+          detail: { method: "translation.save", errorCode: "ui_translation.save_failed" },
+        });
+        return c.redirect(back({ error: message }));
+      }
+    }
+
+    if (action === "reset") {
+      try {
+        removeManualUiTranslation(locale, key);
+        await writeAudit(deps.store, {
+          actorType: "user",
+          actorId: user.id,
+          action: "settings.update",
+          resource: "ui_translation",
+          result: "ok",
+          detail: { method: "translation.reset", source: locale },
+        });
+        return c.redirect(back({ ok: t("已重設為出廠或自動譯文") }));
+      } catch (error) {
+        const message = (error as Error).message;
+        await writeAudit(deps.store, {
+          actorType: "user",
+          actorId: user.id,
+          action: "settings.update",
+          resource: "ui_translation",
+          result: "error",
+          detail: { method: "translation.reset", errorCode: "ui_translation.reset_failed" },
+        });
+        return c.redirect(back({ error: message }));
+      }
+    }
+
+    return c.redirect(back({ error: t("不認得的翻譯動作") }));
   });
 
   router.post("/admin/settings/cleanup", async (c) => {
@@ -3469,7 +4327,7 @@ export function adminRoutes(deps: Deps) {
       });
       return c.redirect(
         `/admin/settings?ok=${encodeURIComponent(
-          `已清理 ${result.deleted.length} 個未使用版本，釋放 ${(result.freedBytes / 1024).toFixed(1)} KB`,
+          `${t("已清理")} ${result.deleted.length} ${t("個未使用版本，釋放")} ${(result.freedBytes / 1024).toFixed(1)} KB`,
         )}`,
       );
     } catch (error) {
@@ -3482,7 +4340,7 @@ export function adminRoutes(deps: Deps) {
         result: "error",
         detail: { errorCode: error instanceof AppError ? error.code : "system.internal" },
       });
-      return c.redirect(`/admin/settings?error=${encodeURIComponent(`清理失敗：${message}`)}`);
+      return c.redirect(`/admin/settings?error=${encodeURIComponent(`${t("清理失敗：")}${message}`)}`);
     }
   });
 

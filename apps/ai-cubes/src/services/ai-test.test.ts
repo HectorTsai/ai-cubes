@@ -18,8 +18,10 @@ import {
   AI_TEST_SLOW_TOKENS_PER_SECOND,
   AI_TEST_STEP_LABELS,
   AI_TEST_STEPS,
+  aiTestProgressOf,
   aiTestSupported,
   aiTestStepsFor,
+  isTransportError,
   runAiTestStep,
 } from "./ai-test";
 
@@ -339,6 +341,130 @@ describe("ai-test", () => {
     expect(result.message).toContain("沒有提供推理能力偵測");
   });
 
+  test("能力步驟：逐項進度看得出來（9 個小請求各一筆，跑完打勾、沒送寫沒送）", async () => {
+    writeCube(
+      cubesDir,
+      `export default {
+        async create() { return {}; },
+        async capabilities(ctx) {
+          const http = ctx.fetch;
+          if (typeof http !== "function") return { ok: true, profile: { reasoning: false, summary: [] } };
+          const call = (body) => http("http://fake-endpoint/v1/chat/completions", {
+            method: "POST",
+            body: JSON.stringify(body),
+          });
+          // 慢模型走有界重試：基準兩次都送、關思考兩種都試、分級那五筆整段不送。
+          await call({ model: "m", max_tokens: 128 });
+          await call({ model: "m", max_tokens: 128 });
+          await call({ model: "m", reasoning_effort: "none" });
+          await call({ model: "m", chat_template_kwargs: { enable_thinking: false } });
+          return {
+            ok: true,
+            profile: {
+              reasoning: false,
+              summary: ["測不到思考"],
+              evidence: {
+                off: { chat_template_kwargs: { ok: true, skipped: true } },
+                levels: { minimal: { skipped: true } },
+              },
+            },
+          };
+        },
+      };`,
+    );
+    // 能力偵測自己打 http：用一個假的 fetch 把所有請求回 200（平台那層只觀察、不改）。
+    const originalFetch = globalThis.fetch;
+    const asked: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      asked.push(String(init?.body ?? ""));
+      return { ok: true, status: 200 } as unknown as Response;
+    }) as unknown as typeof fetch;
+    try {
+      const result = await runAiTestStep(deps, installation(), {
+        config: {},
+        secrets: {},
+        step: "capabilities",
+        progressId: "mt-test-run",
+      });
+      expect(result.ok).toBe(true);
+      // 真的送出去的 4 個請求，平台都看到了。
+      expect(asked.length).toBe(4);
+      const lines = result.breakdown ?? [];
+      // 清單是「計畫的 9 筆」對上「真的送的」：順序照畫面，不照請求到達順序。
+      expect(lines.map((line) => line.id)).toEqual([
+        "base",
+        "base-again",
+        "off-effort",
+        "off-kwargs",
+        "level:minimal",
+        "level:low",
+        "level:medium",
+        "level:high",
+        "level:xhigh",
+      ]);
+      expect(lines.find((line) => line.id === "base")).toMatchObject({ state: "done", ms: expect.any(Number) });
+      expect(lines.find((line) => line.id === "base-again")).toMatchObject({ state: "done" });
+      expect(lines.find((line) => line.id === "off-effort")).toMatchObject({ state: "done" });
+      // 128 token 上限的那兩筆要說清楚為什麼（不是正常路徑的基準）。
+      expect(lines.find((line) => line.id === "base")?.note).toContain("128 token 上限");
+      // 沒送到的：有 evidence 的就照它說（跳過分級取樣／不必再試），其餘寫「沒有送」。
+      expect(lines.find((line) => line.id === "level:minimal")).toMatchObject({
+        state: "skipped",
+        note: "模型太慢，跳過分級取樣",
+      });
+      expect(lines.find((line) => line.id === "level:high")?.note).toBe("這一輪沒有送這個請求");
+
+      // 等待中輪詢得到的就是這幾筆（跑完標 done，前端不必再問）。
+      const live = aiTestProgressOf("mt-test-run");
+      expect(live?.done).toBe(true);
+      expect(live?.events.map((event) => event.id)).toEqual([
+        "base",
+        "base-again",
+        "off-effort",
+        "off-kwargs",
+      ]);
+      expect(live?.events.every((event) => event.state === "done")).toBe(true);
+      expect(aiTestProgressOf("mt-test-run")?.events[0]).toMatchObject({ label: "基準" });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("沒有 progressId 就不觀察：cube 拿不到 ctx.fetch，回傳也沒有逐項清單", async () => {
+    writeCube(
+      cubesDir,
+      `export default {
+        async create() { return {}; },
+        async capabilities(ctx) {
+          // 沒有 progressId 時平台不給 fetch：cube 不該因此壞掉（它會退回自己的 fetch）。
+          if (typeof ctx.fetch === "function") {
+            await ctx.fetch("http://fake-endpoint/v1/chat/completions", { method: "POST", body: "{}" });
+          }
+          return { ok: true, profile: { reasoning: false, summary: [] } };
+        },
+      };`,
+    );
+    const originalFetch = globalThis.fetch;
+    let asked = 0;
+    globalThis.fetch = (async () => {
+      asked += 1;
+      return { ok: true, status: 200 } as unknown as Response;
+    }) as unknown as typeof fetch;
+    try {
+      const result = await runAiTestStep(deps, installation(), {
+        config: {},
+        secrets: {},
+        step: "capabilities",
+      });
+      expect(result.ok).toBe(true);
+      expect(result.breakdown).toBeUndefined();
+      // 沒人要看，就不包 fetch（行為跟以前完全一樣）。
+      expect(asked).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("品質步驟：基礎 6 題與深入 5 題分開跑；程式題真的執行、看圖能力記成 ok", async () => {
     writeCube(
       cubesDir,
@@ -400,6 +526,63 @@ describe("ai-test", () => {
     expect(deep.quality?.vision?.state).toBe("ok");
   });
 
+  test("agent 多步題：查客戶 → 用回傳的 id 查訂單 → 寄摘要（三輪）算過", async () => {
+    // 實際的 agent 迴圈一輪只推進一步，所以測試照迴圈的方式一輪一輪回填工具結果。
+    // 第二步的 customer_id 只能用第一步回傳的 3007：這個 mock 就是照這個形狀寫的。
+    writeCube(
+      cubesDir,
+      `export default {
+        async create() {
+          return {
+            async chat(req) {
+              const messages = req.messages || [];
+              const toolCount = messages.filter(function (m) { return m && m.role === "tool"; }).length;
+              const reply = (toolCalls) => ({ text: "", toolCalls: toolCalls, usage: { promptTokens: 1, completionTokens: 1 }, finishReason: "tool_calls" });
+              if (toolCount === 0) return reply([{ name: "find_customer", args: { name: "王小明" } }]);
+              if (toolCount === 1) return reply([{ name: "list_orders", args: { customer_id: 3007 } }]);
+              return reply([{ name: "send_summary", args: { to: "ops@example.com", subject: "訂單摘要", body: "共 3 筆" } }]);
+            },
+            async *stream() {
+              yield { type: "done", usage: { promptTokens: 1, completionTokens: 0 }, finishReason: "stop" };
+            },
+          };
+        },
+      };`,
+    );
+    const result = await runAiTestStep(deps, installation({ timeoutMs: 60_000 }), {
+      config: { defaultReasoning: "medium" },
+      secrets: {},
+      step: "agent",
+    });
+    const chain = result.quality?.items.find((item) => item.id === "agent-tool-chain");
+    expect(chain?.ok).toBe(true);
+  });
+
+  test("agent 多步題：做完第一步就停（沒用回傳的 id 繼續）不算過", async () => {
+    writeCube(
+      cubesDir,
+      `export default {
+        async create() {
+          return {
+            async chat() {
+              return { text: "找到客戶了", toolCalls: [{ name: "find_customer", args: { name: "王小明" } }], usage: { promptTokens: 1, completionTokens: 1 }, finishReason: "tool_calls" };
+            },
+            async *stream() {
+              yield { type: "done", usage: { promptTokens: 1, completionTokens: 0 }, finishReason: "stop" };
+            },
+          };
+        },
+      };`,
+    );
+    const result = await runAiTestStep(deps, installation({ timeoutMs: 60_000 }), {
+      config: { defaultReasoning: "medium" },
+      secrets: {},
+      step: "agent",
+    });
+    const chain = result.quality?.items.find((item) => item.id === "agent-tool-chain");
+    expect(chain?.ok).toBe(false);
+  });
+
   test("深入測試：程式碼跑不動＝那一題不算對，並留下哪個案例錯", async () => {
     writeCube(
       cubesDir,
@@ -454,6 +637,157 @@ describe("ai-test", () => {
     expect(svg?.answer).toContain("上下顛倒");
     // 原因要短：不能把整段 SVG 原文當答案印出來。
     expect(svg?.answer ?? "").not.toContain("<polyline");
+  });
+
+  test("品質題逾時：記成 failure=timeout，不是「答錯」", async () => {
+    // 實際踩到的：Sage-A1.5-Loom 在一句「只輸出小寫英文」上想了 2,300+ 個 token，
+    // 25 秒到了還沒吐答案。畫面上寫成「答錯」會讓人以為它不會，換模型就換錯。
+    writeCube(
+      cubesDir,
+      `export default {
+        async create() {
+          return {
+            async chat(req) {
+              const text = String((req.messages || [{}])[0].content || "");
+              if (text.includes("17×23+29×7")) {
+                const error = new Error("超過 25 秒還沒有回應");
+                error.name = "TimeoutError";
+                throw error;
+              }
+              return { text: "不知道", toolCalls: [], usage: { promptTokens: 1, completionTokens: 1 }, finishReason: "stop" };
+            },
+          };
+        },
+      };`,
+    );
+    const result = await runAiTestStep(deps, installation({ timeoutMs: 60_000 }), {
+      config: { defaultReasoning: "medium" },
+      secrets: {},
+      step: "quality",
+    });
+    const math = result.quality?.items.find((item) => item.id === "math");
+    expect(math?.ok).toBe(false);
+    expect(math?.failure).toBe("timeout");
+    // 其它題是「有答案、判錯」，兩種不能混在一起。
+    const logic = result.quality?.items.find((item) => item.id === "logic");
+    expect(logic?.failure).toBeUndefined();
+  });
+
+  test("連線被端點關掉：自動重試一次，答對就不記成失敗", async () => {
+    // 實際踩到的：agent 第一題（工具參數）回
+    // `ECONNRESET: The socket connection was closed unexpectedly…`，畫面變成
+    // 「答對 3/4（工具參數：ECONNRESET…）」。重測就過 —— 暖機留下的 keep-alive
+    // 連線被上游關掉，重連就好。重試一次不該讓這一題算錯。
+    writeCube(
+      cubesDir,
+      `export default {
+        async create() {
+          var attempts = 0;
+          return {
+            async chat(req) {
+              var raw = JSON.stringify(req.messages || []);
+              if (raw.indexOf("建立一個提醒") === -1) {
+                return { text: "不知道", toolCalls: [], usage: { promptTokens: 1, completionTokens: 1 }, finishReason: "stop" };
+              }
+              attempts += 1;
+              if (attempts === 1) throw new Error("ECONNRESET: The socket connection was closed unexpectedly.");
+              return {
+                text: "",
+                toolCalls: [{ name: "create_reminder", args: { title: "開會", at: "2026-12-07T15:00:00+08:00" } }],
+                usage: { promptTokens: 1, completionTokens: 1 },
+                finishReason: "tool_calls",
+              };
+            },
+          };
+        },
+      };`,
+    );
+    const result = await runAiTestStep(deps, installation({ timeoutMs: 60_000 }), {
+      config: { defaultReasoning: "medium" },
+      secrets: {},
+      step: "agent",
+    });
+    const toolArgs = result.quality?.items.find((item) => item.id === "agent-tool-args");
+    expect(toolArgs?.ok).toBe(true);
+    expect(toolArgs?.failure).toBeUndefined();
+    // 重試沒有把「真的答錯」也算進去：其餘三題是普通答錯，不是 network。
+    expect(result.quality?.items.filter((item) => item.failure === "network")).toEqual([]);
+  });
+
+  test("連線中斷重試也失敗：記成 failure=network，說「不是模型答錯」", async () => {
+    writeCube(
+      cubesDir,
+      `export default {
+        async create() {
+          return {
+            async chat(req) {
+              var raw = JSON.stringify(req.messages || []);
+              if (raw.indexOf("建立一個提醒") !== -1) {
+                throw new Error("ECONNRESET: The socket connection was closed unexpectedly.");
+              }
+              return { text: "不知道", toolCalls: [], usage: { promptTokens: 1, completionTokens: 1 }, finishReason: "stop" };
+            },
+          };
+        },
+      };`,
+    );
+    const result = await runAiTestStep(deps, installation({ timeoutMs: 60_000 }), {
+      config: { defaultReasoning: "medium" },
+      secrets: {},
+      step: "agent",
+    });
+    const toolArgs = result.quality?.items.find((item) => item.id === "agent-tool-args");
+    expect(toolArgs?.ok).toBe(false);
+    expect(toolArgs?.failure).toBe("network");
+    // 畫面上不能再出現原始那串 `ECONNRESET: The socket connection…`，也不能讓人讀成
+    // 「模型答錯」。
+    expect(toolArgs?.error).toContain("連線中斷");
+    expect(toolArgs?.error).toContain("不是模型答錯");
+    expect(toolArgs?.error).not.toContain("socket connection was closed");
+    // 這一題仍然算進分母（端點真的連不上就是不能用），但答錯的那幾題不該被標成 network。
+    expect(result.quality?.total).toBe(4);
+    expect(result.quality?.items.find((item) => item.id === "agent-tool-chain")?.failure).toBeUndefined();
+  });
+
+  test("認得連線錯誤：ECONNRESET／fetch failed／cause.code，逾時與答錯不算", () => {
+    expect(isTransportError(new Error("ECONNRESET: The socket connection was closed unexpectedly."))).toBe(true);
+    expect(isTransportError(new TypeError("fetch failed"))).toBe(true);
+    const wrapped = new Error("請求失敗");
+    (wrapped as { cause?: unknown }).cause = { code: "ECONNREFUSED" };
+    expect(isTransportError(wrapped)).toBe(true);
+    expect(isTransportError(new Error("一般錯誤：模型回了不該回的字"))).toBe(false);
+    expect(isTransportError(new Error("超過 25 秒還沒有回應：這個模型太慢（或端點卡住）"))).toBe(false);
+    expect(isTransportError(null)).toBe(false);
+  });
+
+  test("速度步驟：端點在連線階段就關掉時，整步自動重跑一次", async () => {
+    // 模擬端點連線池裡那條 keep-alive 被上游關掉：第一次 stream 立刻 ECONNRESET，
+    // 第二次（重跑）才正常。以前這一步是整輪的終點 —— 死在生成速度，後面的 agent
+    // 題目一題都不會跑。
+    writeCube(
+      cubesDir,
+      `var tries = 0;
+      export default {
+        async create() {
+          return {
+            async *stream() {
+              if (tries++ === 0) throw new Error("ECONNRESET: The socket connection was closed unexpectedly.");
+              yield { type: "delta", text: "1,2,3" };
+              yield { type: "done", usage: { promptTokens: 10, completionTokens: 12 }, finishReason: "stop" };
+            },
+          };
+        },
+      };`,
+    );
+    const result = await runAiTestStep(deps, installation(), {
+      config: {},
+      secrets: {},
+      step: "throughput",
+    });
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain("每秒");
+    // 重跑是一次完整的步驟：量到的速度仍然屬於這一步，不是一個空結果。
+    expect(result.tokensPerSecond).toBeGreaterThan(0);
   });
 
   test("看圖題：端點拒收圖片就記成 unsupported（不是「答錯」）", async () => {

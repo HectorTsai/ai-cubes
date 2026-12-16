@@ -7,11 +7,13 @@
 
 import { describe, expect, test } from "bun:test";
 import {
-  AI_QUALITY_BASE_GOOD_SCORE,
-  AI_QUALITY_BASE_POOR_SCORE,
-  AI_QUALITY_GOOD_SCORE,
-  AI_QUALITY_POOR_SCORE,
-} from "../services/ai-quality";
+  AGENT_BASE_GOOD_SCORE,
+  AGENT_BASE_POOR_SCORE,
+  AGENT_FULL_GOOD_SCORE,
+  AGENT_FULL_POOR_SCORE,
+  AI_AGENT_BASE_QUESTIONS,
+  AI_AGENT_QUESTIONS,
+} from "../services/ai-agent-quality";
 import {
   AI_TEST_SLOW_FIRST_TOKEN_MS,
   AI_TEST_SLOW_THINKING_FIRST_TOKEN_MS,
@@ -36,15 +38,20 @@ describe("AI 模型測試對話框", () => {
     expect(html).toContain("生成速度");
   });
 
-  test("端點、四個門檻與會被 JS 抓的元素都在", () => {
+  test("端點、agent 門檻、存檔端點與會被 JS 抓的元素都在", () => {
     const html = aiTestDialog("ai");
     expect(html).toContain(`id="${AI_TEST_DIALOG_ID}"`);
     expect(html).toContain('data-endpoint="/bindings/ai/ai-test"');
     // 判定用的門檻由 server 帶進來，前端不自己寫死一份。
     expect(html).toContain(`data-slow-ttft-ms="${AI_TEST_SLOW_FIRST_TOKEN_MS}"`);
     expect(html).toContain(`data-warn-ttft-ms="${AI_TEST_WARN_FIRST_TOKEN_MS}"`);
-    expect(html).toContain(`data-slow-tps="${AI_TEST_SLOW_TOKENS_PER_SECOND}"`);
-    expect(html).toContain(`data-warn-tps="${AI_TEST_WARN_TOKENS_PER_SECOND}"`);
+    // agent 分數的門檻（基礎題／完整題庫各一套）也由 server 帶。
+    expect(html).toContain(`data-base-good-score="${AGENT_BASE_GOOD_SCORE}"`);
+    expect(html).toContain(`data-base-poor-score="${AGENT_BASE_POOR_SCORE}"`);
+    expect(html).toContain(`data-full-good-score="${AGENT_FULL_GOOD_SCORE}"`);
+    expect(html).toContain(`data-full-poor-score="${AGENT_FULL_POOR_SCORE}"`);
+    // 跑完要寫進「模型測試」紀錄：路徑由 server 帶，前端不自己拼。
+    expect(html).toContain('data-save-endpoint="/bindings/ai/agent-test/save"');
     // 思考型模型的紅色上限也由 server 帶（思考久＝正常，不能拿 5 秒判它太慢）。
     expect(html).toContain(`data-slow-thinking-ms="${AI_TEST_SLOW_THINKING_FIRST_TOKEN_MS}"`);
     // 沒有這三個就看不到「還在跑」：轉圈、目前步驟、已花時間。
@@ -72,42 +79,42 @@ describe("AI 模型測試對話框", () => {
     // 兩個數字都要參與判定：只看首字或只看速度都會漏掉「首字快、生成龜速」。
     expect(AI_TEST_BOOT).toContain("firstTokenMs");
     expect(AI_TEST_BOOT).toContain("tokensPerSecond");
-    // 太慢要直接說「不建議用」，不是只丟數字給人自己判斷。
-    expect(AI_TEST_BOOT).toContain("不建議用這個模型");
+    // 太慢要直接說「不建議用」，不是只丟數字給人自己判斷；標題是分數。
+    expect(AI_TEST_BOOT).toContain("太慢，不建議用");
+    expect(AI_TEST_BOOT).toContain("pointsText");
     // 但「首字慢、其實在思考」不能判成太慢：要有專門的說法，而且數字也只算思考。
     expect(AI_TEST_BOOT).toContain("思考型模型");
     expect(AI_TEST_BOOT).toContain("thinkingTokens");
     expect(AI_TEST_BOOT).toContain("slowThinkingMs");
   });
 
-  test("品質分兩段：基礎 6 題、深入 5 題，中間要停下來問", () => {
+  test("agent 題分兩段：基礎 4 題、深入 4 題，中間要停下來問", () => {
     const html = aiTestDialog("ai");
     // 兩列都要在：深入那一段是「可以不做」的，但列不能消失（不然使用者不知道還有什麼沒測）。
-    expect(html).toContain('data-step="quality"');
-    expect(html).toContain('data-step="quality-deep"');
+    expect(html).toContain('data-step="agent"');
+    expect(html).toContain('data-step="agent-deep"');
     // 詢問區塊與兩顆按鈕
     expect(html).toContain("data-test-deep");
     expect(html).toContain('data-deep="yes"');
     expect(html).toContain('data-deep="no"');
-    // 兩套門檻都由 server 帶：6 題的分數不能拿去比 11 題的門檻。
-    expect(html).toContain(`data-base-good-score="${AI_QUALITY_BASE_GOOD_SCORE}"`);
-    expect(html).toContain(`data-base-poor-score="${AI_QUALITY_BASE_POOR_SCORE}"`);
-    expect(html).toContain(`data-full-good-score="${AI_QUALITY_GOOD_SCORE}"`);
-    expect(html).toContain(`data-full-poor-score="${AI_QUALITY_POOR_SCORE}"`);
     // 門檻不可以是裸的識別字：那會在瀏覽器變成 ReferenceError（畫面上的判定整段失效）。
-    expect(AI_TEST_BOOT).not.toContain("AI_QUALITY_POOR_SCORE");
-    expect(AI_TEST_BOOT).not.toContain("AI_QUALITY_GOOD_SCORE");
+    expect(AI_TEST_BOOT).not.toContain("AGENT_FULL_POOR_SCORE");
+    expect(AI_TEST_BOOT).not.toContain("AGENT_FULL_GOOD_SCORE");
   });
 
-  test("兩段品質：會合併成分數、跳過時說清楚只算基礎", () => {
+  test("兩段 agent：會合併成分數、跳過時說清楚只算基礎", () => {
     expect(AI_TEST_BOOT).toContain("combinedQuality");
     expect(AI_TEST_BOOT).toContain("askDeep");
-    expect(AI_TEST_BOOT).toContain("沒有跑（分數只算基礎 6 題）");
+    expect(AI_TEST_BOOT).toContain(`沒有跑（分數只算基礎 ${AI_AGENT_BASE_QUESTIONS.length} 題）`);
     // 按「夠了」之後詢問區塊已收起來，成績單不能再叫人去按「繼續深入測試」。
-    expect(AI_TEST_BOOT).toContain("這次只測了基礎 6 題（深入 5 題沒跑）");
+    expect(AI_TEST_BOOT).toContain(
+      `這次只測了基礎 ${AI_AGENT_BASE_QUESTIONS.length} 題（深入 ${
+        AI_AGENT_QUESTIONS.length - AI_AGENT_BASE_QUESTIONS.length
+      } 題沒跑）`,
+    );
     expect(AI_TEST_BOOT).not.toContain("按「繼續深入測試」會再測程式");
     // 按「繼續」要立刻有回饋，不然半秒的靜止會被當成按鈕壞了。
-    expect(AI_TEST_BOOT).toContain("正在跑深入 5 題");
+    expect(AI_TEST_BOOT).toContain(`正在跑深入 ${AI_AGENT_QUESTIONS.length - AI_AGENT_BASE_QUESTIONS.length} 題`);
     // 看圖要併進存檔用的能力 profile（不然下次打開就查不到）。
     expect(AI_TEST_BOOT).toContain("mergeVision");
     expect(AI_TEST_BOOT).toContain("看得懂圖片");
@@ -121,10 +128,23 @@ describe("AI 模型測試對話框", () => {
     expect(AI_TEST_BOOT).toContain("visionUnmeasured");
     expect(AI_TEST_BOOT).toContain("看圖這一項沒有量到");
     // 「答錯：看圖」不可以再出現：端點缺 mmproj 不是模型答錯。
-    expect(AI_TEST_BOOT).toContain("!(visionUnmeasured && item.id === 'vision')");
+    // （分組改成答錯／逾時／沒跑之後，同一個守門條件還在，只是從 filter 變成 early return。）
+    expect(AI_TEST_BOOT).toContain("visionUnmeasured && item.id === 'vision'");
   });
 
-  test("兩顆詢問按鈕真的有綁點擊：只畫出按鈕會卡在「基礎 6 題測完了」", () => {
+  test("沒拿到分的三種情況分開講：答錯／逾時／沒跑", () => {
+    // 實際踩到的：Sage-A1.5-Loom 在一句「只輸出小寫英文」上想了 2,300+ 個 token，
+    // 25 秒到了還沒吐出答案，畫面卻寫「答錯：指令遵循」——那是「還在想」不是「不會」。
+    expect(AI_TEST_BOOT).toContain("item.failure === 'timeout'");
+    expect(AI_TEST_BOOT).toContain("item.failure === 'skipped'");
+    expect(AI_TEST_BOOT).toContain('__t("逾時：")');
+    expect(AI_TEST_BOOT).toContain("「逾時」不算答錯");
+    expect(AI_TEST_BOOT).toContain("「沒跑」是整個步驟的總時間用完");
+    // 逾時／沒跑仍算在分母：不講清楚，分數會被讀成「模型不會」。
+    expect(AI_TEST_BOOT).toContain("仍算在分母");
+  });
+
+  test("兩顆詢問按鈕真的有綁點擊：只畫出按鈕會卡在「基礎題測完了」", () => {
     // answerDeep 至少要在三處出現：函式定義、關窗時取消、按鈕點擊。
     // 少一處就會出兩種事故：按了沒反應（沒有監聽），或關窗後 promise 永遠 pending。
     const calls = AI_TEST_BOOT.split("answerDeep(").length - 1;
@@ -148,8 +168,8 @@ describe("AI 模型測試對話框", () => {
 
   test("改了設定要說「為什麼」不能存：兩種原因講不同的話", () => {
     // 儲存鈕變灰有兩種原因，說錯話等於沒說：第一次要「先按測試」，改過設定要「重新測試」。
-    expect(AI_TEST_BOOT).toContain("請先按「測試 AI 模型」完成推理能力偵測");
-    expect(AI_TEST_BOOT).toContain("設定改了，要重新按「測試 AI 模型」才能儲存");
+    expect(AI_TEST_BOOT).toContain("請先按「測試 Agent 能力」完成推理能力偵測");
+    expect(AI_TEST_BOOT).toContain("設定改了，要重新按「測試 Agent 能力」才能儲存");
     expect(AI_TEST_BOOT).toContain("dirtySinceTest");
   });
 

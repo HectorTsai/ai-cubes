@@ -196,3 +196,34 @@ describe("非必填的數字欄位留空＝沒有這個值（不是 0）", () =>
     expect(parse(doc, { dimensions: "  " }, { dimensions: 1024 }).config).toEqual({});
   });
 });
+
+/**
+ * `maxItems`（v2.11.16）：陣列欄位最多幾項，畫面上用它決定「什麼時候停下來」。
+ *
+ * 平台不自己加限制，也不替 cube 猜：這個數字寫在 schema 裡，只有作者知道為什麼。
+ * 沒宣告就是 `null`＝**不限**（v2.11.17 起設定頁寫「數量不限」，程式碼插槽的
+ * `fallbackModels` 就是這一種）。寫錯（負數、小數、字串）時當作沒有上限 ——
+ * 讓 cube 的 `saveSetting()` 去講，平台不要用一個看不懂的數字擋人。
+ */
+describe("maxItems：讀得到、寫錯就當沒有", () => {
+  test("合法的 maxItems 進 ConfigField（畫面的「最多 4 個」來自這裡）", () => {
+    const doc = docOf({
+      models: { type: "array", "x-widget": "json-editor@1", maxItems: 4, items: { type: "string" } },
+    });
+    expect(doc.fields[0]?.maxItems).toBe(4);
+  });
+
+  test("沒有宣告＝null（不是 0：0 會被畫面讀成「一個都不能排」）", () => {
+    const doc = docOf({ models: { type: "array", "x-widget": "json-editor@1" } });
+    expect(doc.fields[0]?.maxItems).toBeNull();
+  });
+
+  test("負數／小數／字串都當作沒有上限", () => {
+    const doc = docOf({
+      a: { type: "array", "x-widget": "json-editor@1", maxItems: -1 },
+      b: { type: "array", "x-widget": "json-editor@1", maxItems: 2.5 },
+      c: { type: "array", "x-widget": "json-editor@1", maxItems: "4" },
+    });
+    expect(doc.fields.map((field) => field.maxItems)).toEqual([null, null, null]);
+  });
+});

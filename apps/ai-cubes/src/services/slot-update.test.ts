@@ -37,7 +37,8 @@ const AI_SLOT: SlotDefinition = {
   hint: "",
   cubeType: "ai-cube",
   core: true,
-  place: "head",
+  place: "platform",
+  part: "head",
   capabilities: [{ capability: "ai.provider", version: "^1.0" }],
   extraLinks: [],
 };
@@ -48,7 +49,7 @@ const DB_SLOT: SlotDefinition = {
   hint: "",
   cubeType: "db-cube",
   core: true,
-  place: "dev",
+  place: "public",
   capabilities: [{ capability: "db.provider", version: "^1.0" }],
   extraLinks: [],
 };

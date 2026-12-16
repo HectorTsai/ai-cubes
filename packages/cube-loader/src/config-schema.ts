@@ -91,6 +91,13 @@ export interface ConfigField {
   default: unknown;
   min: number | null;
   max: number | null;
+  /**
+   * 陣列欄位最多幾項（schema 的 `maxItems`）；其他欄位是 `null`。
+   *
+   * 平台不會自己加限制：這個數字寫在 cube 的 schema 裡，畫面拿它來停止「再加一個」，
+   * 而不是讓使用者排了五個才在存檔時被 cube 打回來。
+   */
+  maxItems: number | null;
   options: ConfigFieldOption[];
   /**
    * 值的候選清單由 cube 的哪個「選項來源」動態產生（`x-options-source`）。
@@ -162,6 +169,17 @@ function numberOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+/**
+ * `maxItems`：只收正整數。
+ *
+ * 0 與負數不是「不准填」而是寫錯（JSON Schema 也要求非負整數）；寫錯就當沒有上限，
+ * 讓 cube 自己的 `saveSetting()` 去講，平台不要替它猜一個數字。
+ */
+function maxItemsOf(value: unknown): number | null {
+  const count = numberOrNull(value);
+  return count !== null && Number.isSafeInteger(count) && count >= 0 ? count : null;
+}
+
 /** 純量才當預設值；物件／陣列沒有合理的預設顯示方式。 */
 function scalarOrUndefined(value: unknown): unknown {
   if (value === null) return null;
@@ -224,6 +242,7 @@ function parseField(key: string, spec: unknown, required: boolean): ConfigField 
     default: widgetDecl ? jsonOrUndefined(spec.default) : scalarOrUndefined(spec.default),
     min: numberOrNull(spec.minimum),
     max: numberOrNull(spec.maximum),
+    maxItems: maxItemsOf(spec.maxItems),
     options,
     optionsFrom,
     widget: widgetRef ? widgetRef.ref : widgetDecl || null,

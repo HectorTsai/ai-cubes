@@ -45,7 +45,9 @@ import type { Deps } from "../config";
 import { ensureSystemInstallation } from "./bootstrap";
 import { resolveCubeRuntime } from "./cube-runtime";
 import { DOWNSTREAM_SLOT, loadDownstreamState } from "./downstream";
+import { LOCALE_SLOT, refreshLocaleFromSlot } from "./locale";
 import { reloadScheduleSource, SCHEDULE_SLOT } from "./schedule-source";
+import { buildSlotHandles } from "./slot-handles";
 import { loadUplineState, UPLINE_SLOT } from "./upline";
 
 export const AUDIT_SLOT = "audit";
@@ -75,20 +77,6 @@ function readManifest(dir: string): CubeManifest {
  * 理論上不會缺；缺了就是平台還沒實作該插槽的注入 —— 讓載入失敗、稽核停用，
  * 比讓 cube 拿到 `undefined` 之後才炸來得清楚。
  */
-function slotHandles(deps: Deps, manifest: CubeManifest): Record<string, unknown> {
-  const handles: Record<string, unknown> = {};
-  for (const slot of manifest.requiresSlots ?? []) {
-    if (slot === "db") {
-      handles.db = deps.store;
-      continue;
-    }
-    throw new Error(
-      `${manifest.id} 宣告需要 ${slot} 插槽，但平台還沒實作這個插槽的執行期注入`,
-    );
-  }
-  return handles;
-}
-
 /** 找出 audit-cube 的實際目錄；找不到就回 null（不拋錯，見檔頭）。 */
 function resolveCubeDir(
   deps: Deps,
@@ -123,6 +111,9 @@ export async function reloadPlatformSlot(deps: Deps, slot: string): Promise<void
   if (slot === UPLINE_SLOT) await loadUplineState(deps);
   // 下線插槽：選單的 `下線` 同理（綁／解綁之後不刷新，左邊就沒有入口）。
   if (slot === DOWNSTREAM_SLOT) await loadDownstreamState(deps);
+  // 語言插槽：`<html lang>` 與翻譯的語言協商讀的是模組快取。綁定、
+  // 解綁、換版之後要把快照拉回跟那顆 Cube 一致 —— 否則畫面要等到重啟才換語言。
+  if (slot === LOCALE_SLOT) await refreshLocaleFromSlot(deps);
 }
 
 /** 隨程式附帶的預設 audit-cube 版本（找不到檔案時回 `null`）。 */
@@ -161,7 +152,8 @@ export interface AuditBindingResult {
 /**
  * 讓 `audit` 插槽的**既有綁定**保持有效：載入它、必要時跟隨內建 cube 換版。
  *
- * **不代綁。** 這是開發插槽（`place: "dev"`），預設就是空的：剛 setup 完的
+ * **不代綁。** 這是**選配**插槽（`core: false`、`place: "platform"`，不對外），
+ * 預設就是空的：剛 setup 完的
  * 平台不該自己佔一個插槽位子，讓卡片看起來像「已就緒」。要稽核就由管理員到
  * `/admin/bindings/audit` 選一顆 —— 那條路徑由 admin 路由寫好綁定再
  * `reloadPlatformSlot()`，不需要這裡憑空建立。
@@ -184,7 +176,7 @@ export async function ensureAuditBinding(deps: Deps): Promise<AuditBindingResult
   if (existing && existing.binding_mode !== "bound") return null;
 
   // 連綁定列都沒有＝管理員還沒選 Cube（第一次啟動、剛 setup 完都是這個狀態）。
-  // 不代綁：開發插槽預設留空，畫面才會誠實顯示「未綁定」。
+  // 不代綁：選配插槽預設留空，畫面才會誠實顯示「未綁定」。
   if (!existing) return null;
 
   const version = await findAuditVersion(deps);
@@ -418,7 +410,7 @@ export async function openAuditSink(deps: Deps): Promise<OpenedAuditSink | null>
       config: runtime.config,
       secrets: runtime.secrets,
       // `requiresSlots` 的執行期 handle（目前只有 db → 平台 store）。
-      slots: slotHandles(deps, version.manifest),
+      slots: buildSlotHandles(deps, version.manifest),
       log: (...args: unknown[]) => console.log(`[audit:${version.cubeId}]`, ...args),
     })) as AuditCubeInstance;
 

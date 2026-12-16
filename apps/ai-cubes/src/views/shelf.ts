@@ -12,7 +12,7 @@
  */
 
 import type { PageModel, SessionUser } from "@aicubes/shared";
-import { esc, flashBlock, layout, pageHeader, table } from "./layout";
+import { confirmAttr, esc, flashBlock, layout, pageHeader, table } from "./layout";
 import { listFacts } from "./page-facts";
 import {
   SHELF_ORIGIN_LABEL,
@@ -20,6 +20,7 @@ import {
   type ShelfEntry,
   type ShelfKind,
 } from "../services/shelf";
+import { t } from "../i18n";
 
 /** 畫面與統計的固定順序：Cube 在前（最常綁），再插槽、Skill、Assistant。 */
 const KIND_ORDER: ShelfKind[] = ["cube", "slot", "skill", "assistant"];
@@ -33,7 +34,7 @@ const KIND_LABEL: Record<ShelfKind, string> = {
 
 /** 商品的型別標籤（`db-cube` → `Database`）；未知型別原樣顯示。 */
 function typeLabel(entry: ShelfEntry): string {
-  if (entry.kind !== "cube") return KIND_LABEL[entry.kind];
+  if (entry.kind !== "cube") return t(KIND_LABEL[entry.kind]);
   const key = entry.type.replace(/-cube$/, "");
   const names: Record<string, string> = {
     ai: "AI",
@@ -87,16 +88,16 @@ export function shelfPage(input: {
 
   const chips = KIND_ORDER.map(
     (kind) =>
-      `<span class="badge badge-outline badge-sm">${esc(KIND_LABEL[kind])} ${counts.get(kind) ?? 0}</span>`,
+      `<span class="badge badge-outline badge-sm">${esc(t(KIND_LABEL[kind]))} ${counts.get(kind) ?? 0}</span>`,
   ).join("");
 
   const rows = sorted.map((entry) => {
     const state = states[entry.id] ?? { installed: null };
     const sellable = isRedistributable(entry.entitlement);
     const installCell = state.installed
-      ? `<span class="badge badge-success badge-sm">已安裝</span>`
+      ? `<span class="badge badge-success badge-sm">${esc(t("已安裝"))}</span>`
       : `<form method="post" action="/shelf/${encodeURIComponent(entry.id)}/install" class="inline">
-           <button class="btn btn-outline btn-primary btn-xs" type="submit">安裝</button>
+           <button class="btn btn-outline btn-primary btn-xs" type="submit">${esc(t("安裝"))}</button>
          </form>`;
     return `<tr>
       <td>
@@ -105,29 +106,29 @@ export function shelfPage(input: {
           <div class="min-w-0">
             <div class="truncate font-medium">${esc(entry.name)}</div>
             <div class="truncate font-mono text-[11px] text-base-content/50">${esc(entry.id)}</div>
-            <div class="text-[11px] text-base-content/40">${esc((entry.origin && SHELF_ORIGIN_LABEL[entry.origin]) ?? "來源未記錄")}</div>
+            <div class="text-[11px] text-base-content/40">${esc((entry.origin && SHELF_ORIGIN_LABEL[entry.origin]) ?? t("來源未記錄"))}</div>
           </div>
         </div>
       </td>
       <td class="whitespace-nowrap text-xs">${esc(typeLabel(entry))}</td>
       <td class="whitespace-nowrap font-mono text-xs">v${esc(entry.version)}${
         entry.versions.length > 1
-          ? `<span class="ml-1 text-base-content/40">（共 ${entry.versions.length} 版）</span>`
+          ? `<span class="ml-1 text-base-content/40">${esc(t("（共"))} ${entry.versions.length} ${esc(t("版）"))}</span>`
           : ""
       }</td>
       <td class="whitespace-nowrap">
         ${
           sellable
-            ? `<span class="badge badge-ghost badge-sm">可出貨</span>`
-            : `<span class="badge badge-warning badge-sm" title="含授權的商品只留在自己的貨架，下線看不到">僅自用</span>`
+            ? `<span class="badge badge-ghost badge-sm">${esc(t("可出貨"))}</span>`
+            : `<span class="badge badge-warning badge-sm" title="${esc(t("含授權的商品只留在自己的貨架，下線看不到"))}">${esc(t("僅自用"))}</span>`
         }
       </td>
       <td class="whitespace-nowrap">${installCell}</td>
       <td class="whitespace-nowrap text-xs text-base-content/60">${esc(sizeKb(entry.sizeBytes))}</td>
       <td class="whitespace-nowrap">
         <form method="post" action="/shelf/${encodeURIComponent(entry.id)}/remove" class="inline"
-          onsubmit="return confirm('把 ${esc(entry.id)} 從貨架下架？檔案會刪掉（已經安裝的版本不受影響）。')">
-          <button class="btn btn-ghost btn-xs text-error" type="submit">下架</button>
+          ${confirmAttr(t("把 {name} 從貨架下架？檔案會刪掉（已經安裝的版本不受影響）。", { name: entry.id }))}>
+          <button class="btn btn-ghost btn-xs text-error" type="submit">${esc(t("下架"))}</button>
         </form>
       </td>
     </tr>`;
@@ -135,66 +136,65 @@ export function shelfPage(input: {
 
   const pageModel: PageModel = {
     path: "/shelf",
-    title: "我的貨架",
+    title: t("我的貨架"),
     summary:
-      "我有的貨：Cube／插槽定義／Skill／Assistant 四類各一個 zip。匯入的 zip 會進這裡、再裝進資源庫；機器人綁定時只列這裡的商品。含授權的商品留在貨架但標「僅自用」，下線看不到。",
+      t("我有的貨：Cube／插槽定義／Skill／Assistant 四類各一個 zip。匯入的 zip 會進這裡、再裝進資源庫；機器人綁定時只列這裡的商品。含授權的商品留在貨架但標「僅自用」，下線看不到。"),
     facts: [
-      `貨架目前共 ${sorted.length} 件：${KIND_ORDER.map((kind) => `${KIND_LABEL[kind]} ${counts.get(kind) ?? 0}`).join("、")}。其中可出貨 ${shared} 件、僅自用 ${sorted.length - shared} 件。`,
+      `${t("貨架目前共")} ${sorted.length} ${t("件：")}${KIND_ORDER.map((kind) => `${t(KIND_LABEL[kind])} ${counts.get(kind) ?? 0}`).join(t("、"))}${t("。其中可出貨")} ${shared} ${t("件、僅自用")} ${sorted.length - shared} ${t("件。")}`,
       ...listFacts(
-        "貨架上的商品（類型 · id@版本，括號是狀態）",
+        t("貨架上的商品（類型 · id@版本，括號是狀態）"),
         sorted.map(
           (entry) =>
-            `${KIND_LABEL[entry.kind]} ${entry.id}@v${entry.version}（${
-              (states[entry.id] ?? { installed: null }).installed ? "已安裝" : "未安裝"
-            }${isRedistributable(entry.entitlement) ? "、可出貨" : "、僅自用"}）`,
+            `${t(KIND_LABEL[entry.kind])} ${entry.id}@v${entry.version}${t("（")}${
+              (states[entry.id] ?? { installed: null }).installed ? t("已安裝") : t("未安裝")
+            }${isRedistributable(entry.entitlement) ? t("、可出貨") : t("、僅自用")}${t("）")}`,
         ),
       ),
-      "匯入：上傳 zip。Cube 的 zip 根目錄要有 cube.json（entry 與 configSchema 由系統驗證）；插槽／Skill／Assistant 的 zip 要有 entry.json（kind 分別是 slot／skill／assistant）。驗證通過就發布到資源庫並上架。",
-      "安裝：貨架上的版本如果還不在資源庫（例如在別台裝過、或新版 zip 剛上傳），按「安裝」就把它裝進來。",
-      "下架：把商品移出貨架並刪掉 zip；已經安裝的版本不受影響，但綁定頁就選不到它了（綁定只列貨架上的商品）。",
-      "授權：含授權的商品（買來的付費商品）可以放在貨架，但標「僅自用」、下線看不到；只有明確允許轉售的才會出現在市集清單。",
+      t("匯入：上傳 zip。Cube 的 zip 根目錄要有 cube.json（entry 與 configSchema 由系統驗證）；插槽／Skill／Assistant 的 zip 要有 entry.json（kind 分別是 slot／skill／assistant）。驗證通過就發布到資源庫並上架。"),
+      t("安裝：貨架上的版本如果還不在資源庫（例如在別台裝過、或新版 zip 剛上傳），按「安裝」就把它裝進來。"),
+      t("下架：把商品移出貨架並刪掉 zip；已經安裝的版本不受影響，但綁定頁就選不到它了（綁定只列貨架上的商品）。"),
+      t("授權：含授權的商品（買來的付費商品）可以放在貨架，但標「僅自用」、下線看不到；只有明確允許轉售的才會出現在市集清單。"),
     ],
   };
 
   return layout({
-    title: "我的貨架",
+    title: t("我的貨架"),
     user,
     active: "/shelf",
     pageModel,
     content: `
       ${pageHeader(
-        "我的貨架",
-        "我有的貨：四類商品一律 zip。匯入的 zip 先上架、再裝進資源庫；機器人綁定只列這裡的商品。",
+        t("我的貨架"),
+        t("我有的貨：四類商品一律 zip。匯入的 zip 先上架、再裝進資源庫；機器人綁定只列這裡的商品。"),
       )}
       ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined })}
       <form method="post" action="/shelf/import" enctype="multipart/form-data" class="card border border-base-300 bg-base-100">
         <div class="card-body gap-3">
-          <h2 class="font-semibold">匯入 zip</h2>
+          <h2 class="font-semibold">${esc(t("匯入 zip"))}</h2>
           <p class="text-xs text-base-content/60">
-            官網或第三方下載的 zip 從這裡進來：Cube 是 <span class="font-mono">cube.json</span> ＋ entry；
-            插槽／Skill／Assistant 是 <span class="font-mono">entry.json</span>。驗證通過就安裝並上架。
+            ${esc(t("官網或第三方下載的 zip 從這裡進來：Cube 是"))} <span class="font-mono">cube.json</span> ${esc(t("＋ entry；\n            插槽／Skill／Assistant 是"))} <span class="font-mono">entry.json</span>${esc(t("。驗證通過就安裝並上架。"))}
           </p>
           <div class="flex flex-wrap items-center gap-3">
             <div class="min-w-0 flex-1">
               <input class="file-input file-input-bordered file-input-sm" type="file" name="package" accept=".zip" required />
             </div>
-            <button class="btn btn-primary btn-sm shrink-0" type="submit">匯入</button>
+            <button class="btn btn-primary btn-sm shrink-0" type="submit">${esc(t("匯入"))}</button>
           </div>
-          <p class="text-xs text-base-content/50">含授權的商品也可以匯入：會標成「僅自用」，不會出現在下線的市集。</p>
+          <p class="text-xs text-base-content/50">${esc(t("含授權的商品也可以匯入：會標成「僅自用」，不會出現在下線的市集。"))}</p>
         </div>
       </form>
 
       <div class="mt-5 flex flex-wrap items-center gap-2">
-        <span class="badge badge-ghost badge-sm">共 ${esc(sorted.length)} 件</span>
+        <span class="badge badge-ghost badge-sm">${esc(t("共"))} ${esc(sorted.length)} ${esc(t("件"))}</span>
         ${chips}
-        <span class="badge badge-warning badge-sm">僅自用 ${esc(sorted.length - shared)}</span>
+        <span class="badge badge-warning badge-sm">${esc(t("僅自用"))} ${esc(sorted.length - shared)}</span>
       </div>
 
       <div class="mt-3">
         ${table(
-          ["商品", "類型", "版本", "授權", "狀態", "大小", ""],
+          [t("商品"), t("類型"), t("版本"), t("授權"), t("狀態"), t("大小"), ""],
           rows,
-          "貨架是空的：上傳一個 zip，或讓官方基本貨種進來（重啟就會種）。",
+          t("貨架是空的：上傳一個 zip，或讓官方基本貨種進來（重啟就會種）。"),
         )}
       </div>
     `,

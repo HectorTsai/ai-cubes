@@ -13,6 +13,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import cube from "../../../../cubes/official/schedule-basic/src/index.ts";
+import { normalizeDueJobs } from "./schedule-source";
 
 /** 組一個「今天或指定日」的本地時間 epoch。 */
 function at(dayOffset: number, hour: number, minute: number): number {
@@ -98,5 +99,21 @@ describe("schedule-cube due()", () => {
     expect(info.jobs).toHaveLength(1);
     expect(info.jobs[0].at).toBe("00:20");
     expect(typeof info.jobs[0].nextRunAt).toBe("number");
+  });
+});
+
+describe("normalizeDueJobs：平台從外部 schedule-cube 收下的形狀", () => {
+  test("priority 原樣保留；缺值或不認識的值一律 medium（舊版 cube 不用改）", () => {
+    const jobs = normalizeDueJobs([
+      { id: "a", target: "worker.scan", scheduledFor: 1, priority: "high" },
+      { id: "b", target: "worker.scan", scheduledFor: 2 },
+      { id: "c", target: "worker.scan", scheduledFor: 3, priority: "urgent" },
+      { id: "", target: "worker.scan", scheduledFor: 4 },
+    ]);
+    expect(jobs).toEqual([
+      { id: "a", target: "worker.scan", scheduledFor: 1, priority: "high" },
+      { id: "b", target: "worker.scan", scheduledFor: 2, priority: "medium" },
+      { id: "c", target: "worker.scan", scheduledFor: 3, priority: "medium" },
+    ]);
   });
 });

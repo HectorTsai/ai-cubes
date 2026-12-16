@@ -36,7 +36,13 @@ import { executeRun } from "../gateway/execute";
 import { ensureSystemInstallation, ensureOfficialSlots, isPlatformReady } from "../services/bootstrap";
 import { seedShelf } from "../services/shelf";
 import { listSlots } from "@aicubes/kernel";
-import { bindSlot, seedOwner, testDeps, TEST_OWNER_ID } from "../services/test-support";
+import {
+  bindSlot,
+  deviceTokenFor,
+  seedOwner,
+  testDeps,
+  TEST_OWNER_ID,
+} from "../services/test-support";
 
 /** 專案根目錄；`cubes/official` 於此。檔案位於 apps/ai-cubes/src/gateway。 */
 const PROJECT_ROOT = join(import.meta.dir, "../../../..");
@@ -269,8 +275,8 @@ describe("executeRun 平台就緒閘門", () => {
       masterKeyFile: paths.masterKeyFile,
     } as AppConfig;
     const deps: Deps = testDeps(store, config);
-    // 閘門測的是「就緒前擋下」：先鋪一個擁有者與金鑰，才走得到閘門
-    // （不存在的 key 會在 `resolveActor()` 就回 401）。
+    // 閘門測的是「就緒前擋下」：先鋪一個擁有者與配對好的裝置，才走得到閘門
+    // （不存在的憑證會在 `resolveActor()` 就回 401）。
     expect(await seedOwner(store)).toBe(TEST_OWNER_ID);
     const key = await createApiKey(
       store,
@@ -278,10 +284,12 @@ describe("executeRun 平台就緒閘門", () => {
       { name: "gate", scopes: ["runs:create"] },
       config.apiKeyPepper,
     );
+    await ensureJwtKey(store, masterKey, paths.jwtPublicPem);
+    const token = await deviceTokenFor(store, deps, key.row);
 
     try {
       await executeRun(deps, {
-        apiKey: key.plain,
+        apiKey: token,
         request: { input: { messages: [{ role: "user", content: "hi" }] }, stream: false },
       });
       throw new Error("should have thrown");
@@ -311,6 +319,7 @@ describe("executeRun 執行路徑 e2e", () => {
       slug: record.slug,
       name: record.name,
       description: record.description,
+      place: record.place,
       systemPrompt: record.systemPrompt,
       scopeDescription: record.scopeDescription,
       outOfScopeReply: record.outOfScopeReply,
@@ -414,14 +423,14 @@ describe("executeRun 執行路徑 e2e", () => {
     // 稽核已經不寫 audit_logs，而是走 audit 插槽；這裡掛上真的 JSONL cube。
     configureAuditSink(await openCubeSink(join(root, "audit")));
 
-    apiKey = (
-      await createApiKey(
-        store,
-        user.email,
-        { name: "e2e", scopes: ["runs:create"] },
-        deps.config.apiKeyPepper,
-      )
-    ).plain;
+    // v8.63：`/v1/runs` 只認裝置憑證（api key 只是配對用的識別碼）。
+    const created = await createApiKey(
+      store,
+      user.email,
+      { name: "e2e", scopes: ["runs:create"] },
+      deps.config.apiKeyPepper,
+    );
+    apiKey = await deviceTokenFor(store, deps, created.row);
   }, 30000);
 
   afterAll(async () => {

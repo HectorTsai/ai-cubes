@@ -25,13 +25,15 @@ interface AiSlotEvent {
   usage?: { promptTokens?: unknown; completionTokens?: unknown };
 }
 
-/** `ctx.ai`＝AI 插槽的 API 表（宿主接上）。 */
+/**
+ * `ctx.ai`＝AI 插槽的 API 表（宿主接上）。
+ *
+ * 代理**不帶** model／temperature／maxTokens：模型、溫度、長度上限都是 AI 插槽的設定，
+ * 代理只交出這次要送的訊息與工具；思考強度則由宿主在請求上補（來自助手）。
+ */
 interface AiSlot {
   stream(input: {
     messages: AgentMessage[];
-    model?: unknown;
-    temperature?: unknown;
-    maxTokens?: unknown;
     tools: unknown[];
   }): AsyncIterable<AiSlotEvent>;
 }
@@ -105,9 +107,6 @@ export default {
           // `POST /api/ai-slot/stream`。見 packages/shared/src/slot-api.ts。
           for await (const event of agent.ai.stream({
             messages,
-            model: ctx.config.model,
-            temperature: ctx.config.temperature,
-            maxTokens: ctx.config.maxTokens,
             tools: withTools ? tools : [],
           })) {
             if (event.type === "delta") {

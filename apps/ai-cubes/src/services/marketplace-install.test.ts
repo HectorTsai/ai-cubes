@@ -206,6 +206,7 @@ describe("下載 Skill：版本與就地更新", () => {
       slug: installed.slug,
       name: installed.name,
       description: installed.description,
+      place: installed.place,
       content: "管理員自己改的內容",
       enabled: true,
     });
@@ -244,6 +245,7 @@ describe("下載 Skill：版本與就地更新", () => {
       slug: installed.slug,
       name: installed.name,
       description: installed.description,
+      place: installed.place,
       content: "分叉內容",
       enabled: true,
     });
@@ -287,6 +289,7 @@ describe("下載 Skill：版本與就地更新", () => {
         slug: "tone-formal",
         name: "我的正式語氣",
         description: "",
+        place: "platform",
         content: "自己寫的",
         enabled: true,
       },

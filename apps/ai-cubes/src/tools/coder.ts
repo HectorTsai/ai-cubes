@@ -46,6 +46,27 @@ const SELF_SERVE_MESSAGE = [
   "請你自己完成這個任務：直接產出結果（例如自己寫出完整的 SVG），不要停下來等工具。",
 ].join("");
 
+/**
+ * 換過模型時附在結果最後的註記。
+ *
+ * 為什麼要講：插槽設定了一條「快 → 中等 → 高思考」的模型鏈，失敗會自動換下一個
+ * （v1.1.0）。**使用者看到圖的時候完全不知道前面失敗過兩次**，而那正是「這個端點
+ * 到底穩不穩」的唯一線索 —— 不講，等於把問題留在黑盒子裡。
+ *
+ * 為什麼放在 content 而不是別的欄位：`ToolResult` 只有 `ok`／`content` 兩個欄位
+ * （`@aicubes/shared`），沒有地方放結構化的備註。所以放在**程式碼之後、用〔〕
+ * 包住的一行**，並在工具描述裡明講「那不是程式碼」。放在前面會讓模型誤以為它是
+ * 程式碼的第一行；放在後面就算被貼上也只是一行註解，不會破壞前面那段程式碼。
+ */
+function attemptNote(attempts: { model: string; ok: boolean; reason?: string }[]): string {
+  const failed = attempts
+    .filter((attempt) => !attempt.ok)
+    .map((attempt) => `${attempt.model}（${attempt.reason ?? "失敗"}）`);
+  const winner = attempts[attempts.length - 1];
+  if (!winner || failed.length === 0) return "";
+  return `〔程式碼插槽換過模型：${failed.join(" → ")} → ${winner.model} 成功。這一行是執行註記，不是程式碼。〕`;
+}
+
 export const coderTool: ToolDefinition = {
   requiresSlot: "coder",
   timeoutMs: CODER_TIMEOUT_MS,
@@ -56,6 +77,7 @@ export const coderTool: ToolDefinition = {
       "請「程式碼插槽」裡的專門模型寫一段程式碼：SVG 圖表、資料視覺化、較長的程式片段。" +
       "需求裡要把資料、座標、輸出格式講清楚（它看不到這段對話，只看到你寫的 prompt）。" +
       "回來的內容就是程式碼本身，可以直接使用或附給使用者。" +
+      "插槽設了備援模型時它會自己換模型重試；換過的話結果最後多一行〔…〕註記，那不是程式碼，貼上時不要包含它。" +
       "簡單的問答或一兩行程式不必叫它，自己回答就好。",
     parameters: {
       type: "object",
@@ -113,7 +135,10 @@ export const coderTool: ToolDefinition = {
         prompt,
         ...(task ? { task } : {}),
         ...(constraints.length > 0 ? { constraints } : {}),
-      })) as { text?: unknown } | null | undefined;
+      })) as {
+        text?: unknown;
+        attempts?: { model?: unknown; ok?: unknown; reason?: unknown }[];
+      } | null | undefined;
 
       const text = typeof result?.text === "string" ? result.text.trim() : "";
       if (!text) {
@@ -122,7 +147,24 @@ export const coderTool: ToolDefinition = {
           content: `${handle.cubeId}@${handle.version} 回了空的內容：可能是端點出錯、被內容政策擋掉，或回覆長度上限太小被截斷。`,
         };
       }
-      return { ok: true, content: text };
+
+      /**
+       * 換過模型就把過程附在後面（見 `attemptNote`）。
+       *
+       * cube 沒有回 `attempts` 時（舊版 coder-cube）就當作「一次就過」，
+       * 不要因此把結果變成錯誤 —— 這個欄位是**額外的資訊**，不是契約。
+       */
+      const attempts = Array.isArray(result?.attempts)
+        ? result.attempts
+            .filter((item) => item && typeof item.model === "string")
+            .map((item) => ({
+              model: String(item.model),
+              ok: item.ok === true,
+              reason: typeof item.reason === "string" ? item.reason : "",
+            }))
+        : [];
+      const note = attempts.length > 1 ? attemptNote(attempts) : "";
+      return { ok: true, content: note ? `${text}\n\n${note}` : text };
     } finally {
       // 關掉 cube 不該蓋掉真正的結果：關失敗只記一行，工具照樣回它產出的東西。
       try {

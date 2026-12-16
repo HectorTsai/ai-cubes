@@ -48,7 +48,13 @@ import { seedShelf } from "../services/shelf";
 import { installShelfEntries } from "../services/shelf-import";
 import { loadUplineState, resetUplineStateForTests } from "../services/upline";
 import { saveUplineAccess } from "../services/upline-access";
-import { bindSlot, seedOwner, testDeps, testInstallation } from "../services/test-support";
+import {
+  bindSlot,
+  deviceTokenFor,
+  seedOwner,
+  testDeps,
+  testInstallation,
+} from "../services/test-support";
 
 const PROJECT_ROOT = join(import.meta.dir, "../../../..");
 const CUBES = join(PROJECT_ROOT, "cubes", "official");
@@ -196,9 +202,15 @@ describe("下線這一端：本機沒有 ai／agent 就把整場交給上線", (
 
     await seedOwner(store);
     const user = (await findUserByEmail(store, "admin@test.local"))!;
-    apiKey = (
-      await createApiKey(store, user.email, { name: "downline", scopes: ["runs:create"] }, deps.config.apiKeyPepper)
-    ).plain;
+    await ensureJwtKey(store, masterKey, paths.jwtPublicPem);
+    const created = await createApiKey(
+      store,
+      user.email,
+      { name: "downline", scopes: ["runs:create"] },
+      deps.config.apiKeyPepper,
+    );
+    // v8.63：`executeRun()` 的 `apiKey` 現在收裝置憑證（api key 只是配對用的識別碼）。
+    apiKey = await deviceTokenFor(store, deps, created.row);
 
     sink = memorySink();
     configureAuditSink(sink);

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "slot",
+  "id": "official.slot.locale",
+  "version": "1.1.0",
+  "payload": {
+    "key": "locale",
+    "name": "語言插槽",
+    "nameEn": "locale-slot",
+    "hint": "介面有哪些語言、預設是哪一個（選配）。裝了才有語言 API：讀預設語言與支援清單、設定預設、增加／移除語言；沒綁定時這些呼叫一律失敗，介面語言固定 zh-Hant。它管的是介面清單，不是翻譯引擎能翻幾種——後者是翻譯插槽的事。",
+    "cubeType": "locale-cube",
+    "core": false,
+    "place": "public",
+    "capabilities": [
+      {
+        "capability": "locale.provider",
+        "version": "^1.0"
+      }
+    ],
+    "optionalCapabilities": [],
+    "sortOrder": 66
+  }
+}

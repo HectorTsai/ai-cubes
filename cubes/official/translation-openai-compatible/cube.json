@@ -1,0 +1,42 @@
+{
+  "schemaVersion": "1.0",
+  "id": "official.translation.openai-compatible",
+  "name": "OpenAI 相容翻譯",
+  "nameEn": "openai-compatible-translation-cube",
+  "version": "1.0.0",
+  "type": "translation-cube",
+  "apiVersion": "^1.0.0",
+  "runtime": "worker",
+  "entry": "src/index.ts",
+  "configSchema": "config.schema.json",
+  "provides": [
+    {
+      "capability": "translation.text",
+      "version": "1.0"
+    },
+    {
+      "capability": "translation.languages",
+      "version": "1.0"
+    }
+  ],
+  "requires": [],
+  "permissions": [
+    "net:https",
+    "log:write"
+  ],
+  "limits": {
+    "timeoutMs": 120000,
+    "maxConcurrency": 4,
+    "memoryMb": 256
+  },
+  "owner": "Ai-Cubes",
+  "license": "internal",
+  "description": "把文字翻成另一個語言：任何 OpenAI /chat/completions 相容端點（OpenAI、Ollama、vLLM、llama.cpp 等）。介面在伺服器端翻好才送給前端、需要多國語言的 Cube 也能用，前端拿不到這顆的鑰匙。",
+  "defaultConfig": {
+    "baseUrl": "https://api.openai.com/v1",
+    "model": "gpt-4.1-mini",
+    "temperature": 0,
+    "maxTokens": 2048
+  },
+  "icon": "icon.png"
+}

@@ -8,6 +8,7 @@
 import type { AuditResult } from "@aicubes/kernel";
 import type { AuditFilterForm } from "../services/audit-query";
 import { esc } from "./layout";
+import { t } from "../i18n";
 
 const resultOptions: { value: AuditResult; label: string }[] = [
   { value: "allow", label: "允許（allow）" },
@@ -28,7 +29,7 @@ export function auditFilterBar(input: AuditFilterBarInput): string {
   const options = resultOptions
     .map(
       (option) =>
-        `<option value="${esc(option.value)}"${form.result === option.value ? " selected" : ""}>${esc(option.label)}</option>`,
+        `<option value="${esc(option.value)}"${form.result === option.value ? " selected" : ""}>${esc(t(option.label))}</option>`,
     )
     .join("");
   const datalist =
@@ -41,34 +42,33 @@ export function auditFilterBar(input: AuditFilterBarInput): string {
     <div class="card-body gap-3">
       <div class="flex flex-wrap items-end gap-3">
         <label class="form-control w-56">
-          <span class="label-text">動作</span>
+          <span class="label-text">${esc(t("動作"))}</span>
           <input class="input input-bordered input-sm font-mono" name="action" list="audit-action-options"
             value="${esc(form.action ?? "")}" placeholder="run.execute" autocomplete="off" />
         </label>
         <label class="form-control w-44">
-          <span class="label-text">結果</span>
+          <span class="label-text">${esc(t("結果"))}</span>
           <select class="select select-bordered select-sm" name="result">
-            <option value="">全部</option>${options}
+            <option value="">${esc(t("全部"))}</option>${options}
           </select>
         </label>
         <label class="form-control w-40">
-          <span class="label-text">從（含當天）</span>
+          <span class="label-text">${esc(t("從（含當天）"))}</span>
           <input class="input input-bordered input-sm" type="date" name="from" value="${esc(form.from ?? "")}" />
         </label>
         <label class="form-control w-40">
-          <span class="label-text">到（含當天）</span>
+          <span class="label-text">${esc(t("到（含當天）"))}</span>
           <input class="input input-bordered input-sm" type="date" name="to" value="${esc(form.to ?? "")}" />
         </label>
         <div class="flex items-center gap-2">
-          <button class="btn btn-primary btn-sm" type="submit">套用</button>
-          <a class="btn btn-ghost btn-sm" href="${esc(basePath)}">清除</a>
+          <button class="btn btn-primary btn-sm" type="submit">${esc(t("套用"))}</button>
+          <a class="btn btn-ghost btn-sm" href="${esc(basePath)}">${esc(t("清除"))}</a>
         </div>
       </div>
       ${datalist}
       <p class="text-xs text-base-content/50">
-        動作是<strong>前綴</strong>比對：填 <code class="font-mono">run</code> 會同時找到
-        <code class="font-mono">run.request</code> 與 <code class="font-mono">run.execute</code>。
-        每頁筆數在「系統設定」調整。
+        ${esc(t("動作是"))}<strong>${esc(t("前綴"))}</strong>${esc(t("比對：填"))} <code class="font-mono">run</code> ${esc(t("會同時找到"))}
+        <code class="font-mono">run.request</code> ${esc(t("與"))} <code class="font-mono">run.execute</code>${esc(t("。\n        每頁筆數在「系統設定」調整。"))}
       </p>
     </div>
   </form>`;

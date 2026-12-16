@@ -36,7 +36,8 @@ const AI_SLOT: SlotDefinition = {
   hint: "語言模型的呼叫端點與金鑰。",
   cubeType: "ai-cube",
   core: true,
-  place: "head",
+  place: "platform",
+  part: "head",
   capabilities: [{ capability: "ai.provider", version: "^1.0" }],
   extraLinks: [],
 };
@@ -48,7 +49,7 @@ const DB_SLOT: SlotDefinition = {
   hint: "資料的存取端點。",
   cubeType: "db-cube",
   core: true,
-  place: "dev",
+  place: "public",
   capabilities: [{ capability: "db.platform", version: "^1.0" }],
   extraLinks: [],
 };

@@ -22,6 +22,7 @@ import type { ConfigField, ConfigSchemaDoc, UiNode, UiPart, UiTemplate } from "@
 import { esc } from "./layout";
 import { BUILTIN_UI_TEMPLATE } from "./ui-template-builtin";
 import { renderWidgetField } from "./widgets";
+import { t } from "../i18n";
 
 // 造型一律用 `services/uno.ts` 定義的 class：UnoCSS 是執行時掃描產生的，沒有定義的
 // class 不會報錯，只會**安靜地什麼都不做**（`field`、`text-danger` 這些名字都曾在
@@ -130,11 +131,11 @@ function renderDynamicField(input: {
   const shown = String(value ?? "");
   const placeholder = field.writeOnly
     ? stored
-      ? "已設定（留空不變更）"
-      : "尚未設定"
+      ? t("已設定（留空不變更）")
+      : t("尚未設定")
     : field.default !== undefined && field.default !== null
       ? String(field.default)
-      : "尚未設定";
+      : t("尚未設定");
   const required = requiredAttr(field, stored);
   const describedBy = field.description ? `aria-describedby="${id}-hint"` : "";
   const args = alpineArgs({
@@ -155,12 +156,13 @@ function renderDynamicField(input: {
           @change="syncFromSelect()"></select>
       </div>
       <button class="btn btn-outline btn-sm shrink-0" type="button" @click="load()" :disabled="loading">
-        <span x-text="loading ? '抓取中…' : '抓取選項'"></span>
+        <span x-text="loading ? __t("抓取中…") : __t("抓取選項")"></span>
       </button>
     </div>
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
       <p class="text-xs" x-show="status" :class="failed ? 'text-error' : 'text-base-content/50'" x-text="status"></p>
-      <button type="button" class="link text-primary text-xs" x-show="list" @click="manual()">改為手動輸入</button>
+      <button type="button" class="link text-primary text-xs" x-show="list" @click="manual()"
+        data-options-manual>${esc(t("改為手動輸入"))}</button>
     </div>
     ${field.description ? `<p class="text-xs text-base-content/50" id="${id}-hint">${esc(field.description)}</p>` : ""}
   </div>`;
@@ -185,13 +187,13 @@ function renderField(
     // 有候選清單的欄位（例如嵌入模型）：解鎖後才會出現「抓取選項」，先講出來，
     // 否則管理員會以為這顆 Cube 根本沒有那顆按鈕。
     const pickerNote = field.optionsFrom
-      ? "解鎖後這一格會出現「抓取選項」，可以直接從端點列出的清單挑。"
+      ? t("解鎖後這一格會出現「抓取選項」，可以直接從端點列出的清單挑。")
       : "";
     return `<div class="flex flex-col gap-1.5 sm:col-span-2">
       ${labelRow(id, field.label, field.required)}
       <input class="input input-bordered bg-base-200 font-mono text-xs" id="${id}" type="text" name="${esc(field.key)}"
         value="${esc(shown)}" readonly aria-describedby="${id}-locked" />
-      <p class="text-xs text-warning" id="${id}-locked">🔒 ${esc(when)} 鎖定為「${esc(shown)}」。這個值一改，用舊值產生的資料就對不上了 —— 要換請先按上面的「解除鎖定」。${esc(pickerNote)}</p>
+      <p class="text-xs text-warning" id="${id}-locked">🔒 ${esc(when)} ${esc(t("鎖定為「"))}${esc(shown)}${esc(t("」。這個值一改，用舊值產生的資料就對不上了 —— 要換請先按上面的「解除鎖定」。"))}${esc(pickerNote)}</p>
     </div>`;
   }
   // 「這一格有沒有值」要在進入型別分支**之前**算好：`select`／`boolean`／
@@ -238,7 +240,7 @@ function renderField(
     // 不能跟著其他欄位寫「留空不變更」——那會讓管理員以為不勾就維持原值。
     const storedNote =
       field.writeOnly && stored
-        ? `<p class="pl-6 text-xs text-warning" id="${id}-stored">已設定過（值不回填，所以勾選框一律從未勾開始）。存檔時以你現在勾的狀態為準，不勾＝關閉。</p>`
+        ? `<p class="pl-6 text-xs text-warning" id="${id}-stored">${esc(t("已設定過（值不回填，所以勾選框一律從未勾開始）。存檔時以你現在勾的狀態為準，不勾＝關閉。"))}</p>`
         : "";
     return wrapField(template, {
       // 勾選框自己就是標籤的一部分（`<label>` 包住），所以 `label` 這一格留空 ——
@@ -257,7 +259,7 @@ function renderField(
     // 沒有「目前值」可以標 `selected`（`writeOnly` 的值不回填），所以「這一格是空
     // 的」不代表沒設定過 —— 空選項的標籤要說清楚，不然管理員會以為沒設過，選了
     // 別的選項還以為只是補上。
-    const emptyLabel = field.writeOnly && stored ? "— 已設定（留空不變更）—" : "— 未設定 —";
+    const emptyLabel = field.writeOnly && stored ? t("— 已設定（留空不變更）—") : t("— 未設定 —");
     const options = [`<option value="">${esc(emptyLabel)}</option>`]
       .concat(
         field.options.map(
@@ -270,7 +272,7 @@ function renderField(
   } else if (field.kind === "textarea") {
     // `<textarea>` 的內容就是值，本來沒有「預設文字」可言；但已存過的 `writeOnly`
     // 欄位是空的，沒有這行 placeholder 就完全看不出存過了（其他型別都有得講）。
-    const placeholder = field.writeOnly && stored ? `placeholder="已設定（留空不變更）"` : "";
+    const placeholder = field.writeOnly && stored ? `${t("placeholder=\"已設定（留空不變更）\"")}` : "";
     control = `<textarea class="${template.controls.textarea}" id="${id}" name="${esc(field.key)}" rows="4" ${placeholder} ${required} ${describedBy}>${esc(String(value ?? ""))}</textarea>`;
   } else {
     const type =
@@ -283,8 +285,8 @@ function renderField(
     const shown = String(value ?? "");
     const placeholder = field.writeOnly
       ? stored
-        ? "已設定（留空不變更）"
-        : "尚未設定"
+        ? t("已設定（留空不變更）")
+        : t("尚未設定")
       : field.default !== undefined && field.default !== null
         ? String(field.default)
         : "";
@@ -339,7 +341,7 @@ export function configFormFields(input: {
   const present = new Set(presentSecrets);
 
   if (doc.fields.length === 0) {
-    return `<p class="text-sm text-base-content/50">這個 Cube 沒有可設定的項目。</p>`;
+    return `<p class="text-sm text-base-content/50">${esc(t("這個 Cube 沒有可設定的項目。"))}</p>`;
   }
 
   const fieldBlocks = groupFields(doc.fields).map((group) => {
@@ -408,18 +410,17 @@ export function immutableLocksCard(input: {
         <div class="min-w-0">
           <p class="text-sm">${esc(field.label)}</p>
           <p class="font-mono text-xs break-all text-base-content/60">${esc(String(lock.value ?? ""))}</p>
-          <p class="text-xs text-base-content/50">${esc(when)} 鎖定${lock.lockedBy ? `（${esc(lock.lockedBy)}）` : ""}</p>
+          <p class="text-xs text-base-content/50">${esc(when)} ${esc(t("鎖定"))}${lock.lockedBy ? `${t("（")}${esc(lock.lockedBy)}${t("）")}` : ""}</p>
         </div>
-        <button class="btn btn-ghost btn-sm shrink-0" type="submit" name="key" value="${esc(field.key)}">解除鎖定</button>
+        <button class="btn btn-ghost btn-sm shrink-0" type="submit" name="key" value="${esc(field.key)}">${esc(t("解除鎖定"))}</button>
       </li>`;
     })
     .filter(Boolean);
   if (rows.length === 0) return "";
   return `<form method="post" action="/bindings/${esc(slot)}/config/unlock" class="card max-w-2xl p-5">
-    <h2 class="text-sm font-semibold">已鎖定的設定</h2>
+    <h2 class="text-sm font-semibold">${esc(t("已鎖定的設定"))}</h2>
     <p class="mt-1.5 text-xs leading-relaxed text-base-content/60">
-      這些值存過一次就鎖住：改掉它不會有任何錯誤，但用舊值產生的資料會全部對不上。
-      確定要換再解鎖 —— 解鎖之後要自己重建那些資料。
+      ${esc(t("這些值存過一次就鎖住：改掉它不會有任何錯誤，但用舊值產生的資料會全部對不上。\n      確定要換再解鎖 —— 解鎖之後要自己重建那些資料。"))}
     </p>
     <ul class="mt-3 flex flex-col">${rows.join("")}</ul>
   </form>`;
@@ -470,12 +471,15 @@ export const OPTION_PICKER_BOOT = `
                 throw new Error((body && body.error && body.error.message) || ('HTTP ' + res.status));
               }
               var options = (body && body.options) || [];
-              if (!options.length) throw new Error('伺服器沒有回報任何選項');
+              if (!options.length) throw new Error(__t("伺服器沒有回報任何選項"));
               this.apply(options);
-              this.status = '抓到 ' + options.length + ' 個選項；選一個，或按下面的「改為手動輸入」自己打。';
+              // 伺服器會在模型清單上標測試結論與 🏆 冠軍（v2.01.13）：
+              // 有冠軍就把它寫出來，沒有才回到原本那句「選一個」。
+              var note = (body && body.note) ? String(body.note) : '';
+              this.status = __t("抓到 ") + options.length + __t(" 個選項；") + (note || __t("選一個，或按下面的「改為手動輸入」自己打。"));
             } catch (error) {
               this.failed = true;
-              this.status = (error && error.message) || '抓取失敗';
+              this.status = (error && error.message) || __t("抓取失敗");
             } finally {
               this.loading = false;
             }
@@ -489,7 +493,7 @@ export const OPTION_PICKER_BOOT = `
             // 目前值不在清單裡（例如手動打過、或權限剛被收回）時留在最上面：
             // 直接換掉會讓使用者一按抓取就默默丟掉原本的值。
             if (current && values.indexOf(current) === -1) {
-              items.unshift({ value: current, label: current + '（目前值，不在清單中）' });
+              items.unshift({ value: current, label: current + __t("（目前值，不在清單中）") });
             }
             select.innerHTML = '';
             for (var index = 0; index < items.length; index++) {

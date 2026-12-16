@@ -20,9 +20,9 @@ const spec = (name: string, layers?: ToolSpec["layers"]): ToolSpec => ({
   ...(layers ? { layers } : {}),
 });
 
-/** 只用到 `toolNames`；其餘欄位在這個判斷裡沒有意義。 */
+/** 只用到 `toolNames` 與 `place`；其餘欄位在這個判斷裡沒有意義。 */
 const assistantWith = (toolNames: string[]): AssistantRecord =>
-  ({ toolNames }) as unknown as AssistantRecord;
+  ({ toolNames, place: "platform" }) as unknown as AssistantRecord;
 
 describe("插槽的可用層（輸出空間作判準）", () => {
   test("開放輸出的三顆只有 agent 能用", () => {

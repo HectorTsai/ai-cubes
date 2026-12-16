@@ -8,6 +8,7 @@ import {
   ensureDirs,
   getActiveJwtKey,
   getMasterKey,
+  getRobotApiKey,
   markSetupCompleted,
   openStore,
   resolvePaths,
@@ -103,7 +104,7 @@ describe("平台登入：auth 就緒前用本機擁有者憑證", () => {
     const res = await app.request("/login", { headers: { accept: "text/html" } });
     expect(res.status).toBe(200);
     const html = await res.text();
-    expect(html).toContain("尚未綁定");
+    expect(html).toContain("沒有公開註冊");
     expect(html).not.toContain("免費註冊");
     // 公開註冊整條路都沒有了（`/register` 不再是路由）。
     expect((await app.request("/register", { headers: { accept: "text/html" } })).status).toBe(404);
@@ -188,10 +189,23 @@ describe("setup 精靈：完成時直接簽發 session", () => {
     const step1 = await post("/setup/step/1", { siteName: "測試站台" });
     expect(step1.headers.get("location")).toBe("/setup?step=2");
 
+    // 兩次密碼不一致：回第 2 步顯示原因，而且不能先寫入擁有者 —— 之後若按
+    // 「完成」自動登入，下一次登入就會用打錯的那組密碼，這正是要防的事。
+    const mismatch = await post("/setup/step/2", {
+      displayName: "系統管理員",
+      email: "root@example.com",
+      password: "setup-password-8",
+      passwordConfirm: "setup-password-9",
+    });
+    expect(mismatch.status).toBe(400);
+    expect(await mismatch.text()).toContain("兩次輸入的密碼不相同");
+    expect(await store.get("SELECT id FROM users WHERE role = 'owner'")).toBeNull();
+
     const step2 = await post("/setup/step/2", {
       displayName: "系統管理員",
       email: "root@example.com",
       password: "setup-password-8",
+      passwordConfirm: "setup-password-8",
     });
     expect(step2.headers.get("location")).toBe("/setup?step=3");
 
@@ -199,9 +213,13 @@ describe("setup 精靈：完成時直接簽發 session", () => {
     const step3 = await post("/setup/step/3", { skip: "1" });
     expect(step3.headers.get("location")).toBe("/setup?step=4");
 
+    // v8.62：Setup **不再產生 API Key**（金鑰是識別碼，真正憑證是 App 的裝置
+    // 私鑰）。完成只負責標記與自動登入，然後導去總覽；金鑰要擁有者自己到
+    // `/admin/keys` 按「產生」再配對。
     const done = await post("/setup/complete", {});
     expect(done.status).toBe(302);
     expect(done.headers.get("location")).toBe("/overview");
+    expect(await getRobotApiKey(store)).toBeNull();
 
     const cookie = done.headers.get("set-cookie") ?? "";
     expect(cookie).toContain("cf_session=");

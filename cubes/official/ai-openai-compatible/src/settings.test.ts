@@ -385,6 +385,24 @@ function capabilityProfile(overrides: Record<string, unknown> = {}): Record<stri
   };
 }
 
+/** 抓一次 `create()` 之後的 chat 請求 body（端點回什麼不重要）。 */
+async function requestBodyFor(
+  config: Record<string, unknown>,
+  reasoning?: "none" | "low" | "medium" | "high",
+): Promise<Record<string, unknown>> {
+  let body: Record<string, unknown> = {};
+  const fetchImpl = (async (_url: string, init: RequestInit) => {
+    body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    return completion();
+  }) as unknown as typeof fetch;
+  const instance = await cube.create(createCtx(config, { apiKey: "ollama" }, fetchImpl));
+  await instance.chat({
+    messages: [{ role: "user", content: "hi" }],
+    ...(reasoning ? { reasoning } : {}),
+  });
+  return body;
+}
+
 describe("插槽請求的推理強度（v1.96）", () => {
   async function bodyFor(
     config: Record<string, unknown>,
@@ -483,6 +501,51 @@ describe("插槽請求的推理強度（v1.96）", () => {
     expect(body.chat_template_kwargs).toEqual({ custom: "keep", enable_thinking: false });
     expect(body.top_k).toBe(20);
   });
+
+  test("Ollama 型 profile（只認 reasoning_effort）：none 送 reasoning_effort，不送 chat_template_kwargs", async () => {
+    const config = {
+      baseUrl: "https://api.example.com/v1",
+      model: "m",
+      extraBody: {},
+      _capabilities: capabilityProfile({ disableVia: ["reasoning_effort"] }),
+    };
+    const body = await bodyFor(config, "none");
+    expect(body.reasoning_effort).toBe("none");
+    expect(body.chat_template_kwargs).toBeUndefined();
+  });
+
+  test("兩種關法都有效：兩個參數一起送（不認得的端點會忽略）", async () => {
+    const config = {
+      baseUrl: "https://api.example.com/v1",
+      model: "m",
+      extraBody: {},
+      _capabilities: capabilityProfile({
+        disableVia: ["reasoning_effort", "chat_template_kwargs"],
+      }),
+    };
+    const body = await bodyFor(config, "none");
+    expect(body.reasoning_effort).toBe("none");
+    expect(body.chat_template_kwargs).toEqual({ enable_thinking: false });
+  });
+
+  test("有對照表就照它送：關 none、低 low、中 high、高 xhigh（Qwen4 的形狀）", async () => {
+    const config = {
+      baseUrl: "https://api.example.com/v1",
+      model: "m",
+      extraBody: {},
+      _capabilities: capabilityProfile({
+        mapping: { none: "none", low: "low", medium: "high", high: "xhigh" },
+        // 舊欄位故意留著：對照表優先，不應該回頭用 efforts 的四級換算。
+        efforts: ["low", "medium", "high"],
+      }),
+    };
+    expect((await bodyFor(config, "none")).reasoning_effort).toBe("none");
+    expect((await bodyFor(config, "low")).reasoning_effort).toBe("low");
+    expect((await bodyFor(config, "medium")).reasoning_effort).toBe("high");
+    expect((await bodyFor(config, "high")).reasoning_effort).toBe("xhigh");
+    // 對照表上的值是「只有 reasoning_effort」：不要偷偷多送 chat_template_kwargs。
+    expect((await bodyFor(config, "high")).chat_template_kwargs).toBeUndefined();
+  });
 });
 
 describe("capabilities()：用行為偵測推理能力", () => {
@@ -531,6 +594,110 @@ describe("capabilities()：用行為偵測推理能力", () => {
     expect(result.profile?.efforts).toEqual([]);
   });
 
+  /** Ollama 型端點：`chat_template_kwargs` 被忽略，只有 `reasoning_effort:"none"` 關得掉。 */
+  function ollamaStyleFetch() {
+    return (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const effort = String(body.reasoning_effort ?? "");
+      if (effort === "none") {
+        return completion({ choices: [{ message: { content: "594" }, finish_reason: "stop" }] });
+      }
+      const words = effort === "low" ? 80 : effort === "medium" ? 240 : effort === "high" ? 500 : 400;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            { message: { content: "594", reasoning_content: "想 ".repeat(words) }, finish_reason: "stop" },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: words + 3 },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+  }
+
+  test("Ollama 型端點：記下 disableVia=reasoning_effort，執行時也只送它", async () => {
+    const base = { baseUrl: "http://127.0.0.1:11434/v1", model: "qwen3.5:2b", extraBody: {} };
+    const result = (await cube.capabilities!(
+      createCtx(base, { apiKey: "ollama" }, ollamaStyleFetch()),
+    )) as { ok: boolean; profile?: Record<string, unknown> };
+    expect(result.ok).toBe(true);
+    expect(result.profile?.disable).toBe(true);
+    expect(result.profile?.disableVia).toEqual(["reasoning_effort"]);
+
+    const body = await requestBodyFor({ ...base, _capabilities: result.profile }, "none");
+    expect(body.reasoning_effort).toBe("none");
+    expect(body.chat_template_kwargs).toBeUndefined();
+  });
+
+  test("兩種關法都有效：disableVia 兩個都記", async () => {
+    const both = (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const kwargs = (body.chat_template_kwargs ?? {}) as Record<string, unknown>;
+      const effort = String(body.reasoning_effort ?? "");
+      if (kwargs.enable_thinking === false || effort === "none") {
+        return completion({ choices: [{ message: { content: "594" }, finish_reason: "stop" }] });
+      }
+      const words = effort === "low" ? 80 : effort === "medium" ? 240 : effort === "high" ? 500 : 400;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            { message: { content: "594", reasoning_content: "想 ".repeat(words) }, finish_reason: "stop" },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: words + 3 },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+    const result = (await cube.capabilities!(
+      createCtx(
+        { baseUrl: "https://api.example.com/v1", model: "m", extraBody: {} },
+        { apiKey: "sk-test" },
+        both,
+      ),
+    )) as { ok: boolean; profile?: Record<string, unknown> };
+    expect(result.ok).toBe(true);
+    expect(result.profile?.disableVia).toEqual(["reasoning_effort", "chat_template_kwargs"]);
+  });
+
+  test("分級對照表：中→high、高→xhigh（Qwen4 實測的形狀；medium 被忽略不該當成 medium）", async () => {
+    const qwen4Like = (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const kwargs = (body.chat_template_kwargs ?? {}) as Record<string, unknown>;
+      const effort = String(body.reasoning_effort ?? "");
+      if (kwargs.enable_thinking === false || effort === "none") {
+        return completion({ choices: [{ message: { content: "53865251" }, finish_reason: "stop" }] });
+      }
+      // 實測：預設（不帶參數）127、low 57、minimal／medium／high 都是 127（被忽略）、
+      // xhigh 162。medium 與預設同分 → 對照表不該寫一個沒有作用的 medium。
+      const words = effort === "low" ? 57 : effort === "xhigh" ? 162 : 127;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            { message: { content: "53865251", reasoning_content: "想 ".repeat(words) }, finish_reason: "stop" },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: words + 3 },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+    const result = (await cube.capabilities!(
+      createCtx(
+        { baseUrl: "https://api.example.com/v1", model: "qwen4", extraBody: {} },
+        { apiKey: "sk-test" },
+        qwen4Like,
+      ),
+    )) as { ok: boolean; profile?: Record<string, unknown> };
+    expect(result.ok).toBe(true);
+    expect(result.profile?.mapping).toEqual({
+      none: "none",
+      low: "low",
+      medium: "high",
+      high: "xhigh",
+    });
+    const summary = (result.profile?.summary ?? []) as string[];
+    expect(summary.join("／")).toContain("對照表：關 none／低 low／中 high／高 xhigh");
+  });
+
   test("有分級的模型：efforts 會列出真的有差的三級", async () => {
     const result = (await cube.capabilities!(
       createCtx(
@@ -541,6 +708,99 @@ describe("capabilities()：用行為偵測推理能力", () => {
     )) as { ok: boolean; profile?: Record<string, unknown> };
     expect(result.ok).toBe(true);
     expect(result.profile?.efforts).toEqual(["low", "medium", "high"]);
+  });
+
+  test("正常會思考的模型：建議預設 medium", async () => {
+    const result = (await cube.capabilities!(
+      createCtx(
+        { baseUrl: "https://api.example.com/v1", model: "m", extraBody: {} },
+        { apiKey: "sk-test" },
+        probeFetch({ ignoreEffort: true }),
+      ),
+    )) as { ok: boolean; profile?: Record<string, unknown> };
+    expect(result.profile?.reasoning).toBe(true);
+    expect(result.profile?.recommendedDefault).toBe("medium");
+  });
+
+  test("想太久（探測逾時）：建議預設 none，不是 medium", async () => {
+    // 實際踩到的：Sage-A1.5-Loom 開著思考時，首字那一步 1024 個 token 全在想、
+    // 一個答案字都沒吐。這時建議 medium 等於建議它繼續慢 —— 建議值要改成 none。
+    const slow = (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      if (body.reasoning_effort === "high") {
+        const error = new Error("The operation was aborted due to timeout");
+        error.name = "TimeoutError";
+        throw error;
+      }
+      if ((body.chat_template_kwargs as Record<string, unknown> | undefined)?.enable_thinking === false) {
+        return completion({ choices: [{ message: { content: "594" }, finish_reason: "stop" }] });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: "594", reasoning_content: "想 ".repeat(400) }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 1, completion_tokens: 403 },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+    const result = (await cube.capabilities!(
+      createCtx({ baseUrl: "https://api.example.com/v1", model: "m", extraBody: {} }, { apiKey: "sk-test" }, slow),
+    )) as { ok: boolean; profile?: Record<string, unknown> };
+    expect(result.ok).toBe(true);
+    expect(result.profile?.recommendedDefault).toBe("none");
+    const summary = (result.profile?.summary ?? []) as string[];
+    expect(summary.join("／")).toContain("想太久");
+    expect(summary.join("／")).toContain("建議預設 none");
+  });
+
+  test("基準探測逾時（想太久）：降成 128 token 有界重試，profile 還是建立得起來", async () => {
+    // 實際踩到的（2026-12-06，n305 的 qwen3.5:2b）：不帶參數會一路想到 1024 個
+    // token，20 秒內回不來 → 整個偵測失敗，連「關思考」都存不進去。改成逾時就
+    // 降成 128 token 重試：吃滿 128、沒有答案，就等於「預設就在想」。
+    const calls: Record<string, unknown>[] = [];
+    const slowDefault = (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      calls.push(body);
+      if (String(body.reasoning_effort ?? "") === "none") {
+        return completion({ choices: [{ message: { content: "561" }, finish_reason: "stop" }] });
+      }
+      if (Number(body.max_tokens) > 128) {
+        const error = new Error("The operation was aborted due to timeout");
+        error.name = "TimeoutError";
+        throw error;
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: "" }, finish_reason: "length" }],
+          usage: { prompt_tokens: 31, completion_tokens: 128 },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+    const result = (await cube.capabilities!(
+      createCtx(
+        { baseUrl: "http://127.0.0.1:11434/v1", model: "qwen3.5:2b", extraBody: {} },
+        { apiKey: "ollama" },
+        slowDefault,
+      ),
+    )) as { ok: boolean; profile?: Record<string, unknown> };
+    expect(result.ok).toBe(true);
+    expect(result.profile?.reasoning).toBe(true);
+    expect(result.profile?.defaultThinking).toBe(true);
+    expect(result.profile?.disable).toBe(true);
+    expect(result.profile?.disableVia).toEqual(["reasoning_effort"]);
+    // 太慢就不取樣分級；也只能建議 none。
+    expect(result.profile?.efforts).toEqual([]);
+    expect(result.profile?.recommendedDefault).toBe("none");
+    const summary = (result.profile?.summary ?? []) as string[];
+    expect(summary.join("／")).toContain("太慢");
+    expect(summary.join("／")).toContain("建議預設 none");
+    expect((result.profile?.evidence as Record<string, unknown>)?.boundedRetry).toBe(true);
+    // 分級取樣整個跳過，`chat_template_kwargs` 也不必試（reasoning_effort 已關得掉）。
+    expect(
+      calls.some((body) => ["low", "medium", "high"].includes(String(body.reasoning_effort ?? ""))),
+    ).toBe(false);
+    expect(calls.some((body) => "chat_template_kwargs" in body)).toBe(false);
   });
 
   test("非推理模型：reasoning=false，建議預設 none", async () => {

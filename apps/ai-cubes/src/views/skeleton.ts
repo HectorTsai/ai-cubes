@@ -18,12 +18,13 @@
  * 的事，屬於機器人頁（`/bindings`）的範圍，骨架頁只回答定義本身。
  */
 
-import type { PageModel, SessionUser, SlotPlace } from "@aicubes/shared";
+import type { PageModel, SessionUser, SlotPart, SlotPlace } from "@aicubes/shared";
 import type { SlotStatus } from "../services/bootstrap";
 import type { DefinitionUpdateState } from "../services/marketplace";
 import { slotIconName } from "../services/marketplace-icons";
-import { esc, flashBlock, layout, pageHeader } from "./layout";
-import { robotSVG, slotDialogs } from "./robot";
+import { confirmAttr, esc, flashBlock, layout, pageHeader } from "./layout";
+import { robotSVG, slotChip, slotDialogs } from "./robot";
+import { t } from "../i18n";
 
 /** 骨架頁要的一個插槽：定義本身，不帶任何綁定狀態。 */
 export interface SkeletonSlot {
@@ -34,6 +35,8 @@ export interface SkeletonSlot {
   hint: string;
   cubeType: string;
   place: SlotPlace;
+  /** 畫在頭還是身體（`head`／`body`）；省略＝`body`。 */
+  part?: SlotPart;
   core: boolean;
   /** 定義版本（`slots.version`）。 */
   version: string;
@@ -73,7 +76,7 @@ export function bindingViewTabs(current: BindingViewTab): string {
           isActive
             ? "border-primary font-medium"
             : "border-transparent text-base-content/60 hover:border-base-300 hover:text-base-content"
-        }">${esc(view.label)}</a>`;
+        }">${esc(t(view.label))}</a>`;
     }).join("")}
   </div>`;
 }
@@ -113,59 +116,45 @@ export function adminSkeletonPage(input: {
    */
   const pageModel: PageModel = {
     path: "/skeleton",
-    title: "總覽 · 骨架",
+    title: t("總覽 · 骨架"),
     summary:
-      "同一台機器人，只畫插槽定義：平台上有哪些插槽、定義各是哪一版（沒有綁定狀態）。",
+      t("同一台機器人，只畫插槽定義：平台上有哪些插槽、定義各是哪一版（沒有綁定狀態）。"),
     facts: [
-      `目前插槽定義：核心 ${counts.core} 個、擴充（選配）${counts.optional} 個。`,
-      "整台機器人是藍色的：骨架檢視沒有「就緒／待設定／異常」這些狀態色，藍色只代表「這是骨架」。",
-      "點機器人的部位或下方的晶片＝把那個插槽的定義更新到市集上的最新版本；定義已經是最新時會跳一個「已經是最新」的視窗，不是壞掉。",
-      "開發插槽的晶片可以刪除；最右邊的加號晶片通往市集，用來安裝新的插槽。",
-      "新定義會讓現有 Cube 的契約不合時，會先問要不要強制更新，不會默默換掉。",
-      "跟「機器人」頁籤（/overview）的差別：那邊看綁定狀態與能不能用，這邊只看定義與版本。",
+      `${t("目前插槽定義：核心")} ${counts.core} ${t("個、擴充（選配）")}${counts.optional} ${t("個。")}`,
+      t("整台機器人是藍色的：骨架檢視沒有「就緒／待設定／異常」這些狀態色，藍色只代表「這是骨架」。"),
+      t("點機器人的部位或任何一顆晶片＝把那個插槽的定義更新到市集上的最新版本；定義已經是最新時會跳一個「已經是最新」的視窗，不是壞掉。"),
+      t("定義要去貨架安裝：平台插槽那一組的對話框底部有「安裝新插槽」，公開插槽那一排最右邊是加號晶片，兩者都通往我的貨架。選配插槽（平台或公開都一樣）的晶片上有刪除鈕，核心插槽沒有（平台契約的一部分）。平台插槽（place: platform）只給平台與其他 cube 用，不對外；公開插槽（place: public）才是前端打得到的。"),
+      t("新定義會讓現有 Cube 的契約不合時，會先問要不要強制更新，不會默默換掉。"),
+      t("跟「機器人」頁籤（/overview）的差別：那邊看綁定狀態與能不能用，這邊只看定義與版本。"),
     ],
   };
 
   return layout({
-    title: "總覽 · 骨架",
+    title: t("總覽 · 骨架"),
     user,
     active: "/overview",
     pageModel,
     content: `
       ${pageHeader(
-        "總覽 · 骨架",
-        "骨架是插槽定義本身的檢視：哪些插槽存在、定義是哪一版。點頭或身體開那一組的插槽清單、點一列＝把那個插槽的定義更新到市集上的最新版本；開發插槽可以在晶片上刪除，最後一顆加號晶片通往市集安裝新插槽。",
+        t("總覽 · 骨架"),
+        t("骨架是插槽定義本身的檢視：哪些插槽存在、定義是哪一版。點頭或身體開那一組的插槽晶片、點一顆晶片＝把那個插槽的定義更新到市集上的最新版本；選配插槽的晶片上可以直接刪除定義（核心插槽不行），新增一律從我的貨架安裝。"),
       )}
       ${bindingViewTabs("skeleton")}
       ${flashBlock({ ok: ok ?? undefined, error: error ?? undefined })}
       ${force ? forceCard(force) : ""}
       ${notice ? noticeDialog(notice) : ""}
-      ${updateForm()}
       <div class="mb-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs">
-        <span class="badge badge-info">骨架檢視</span>
-        <span class="text-base-content/60">核心插槽 ${esc(String(counts.core))} 個 · 選配插槽 ${esc(String(counts.optional))} 個</span>
+        <span class="badge badge-info">${esc(t("骨架檢視"))}</span>
+        <span class="text-base-content/60">${esc(t("核心插槽"))} ${esc(String(counts.core))} ${esc(t("個 · 選配插槽"))} ${esc(String(counts.optional))} ${esc(t("個"))}</span>
       </div>
-      <div class="mx-auto w-full max-w-2xl">${robotSVG(slots.map(toStatus), robotOptions(slots))}</div>
-      ${slotDialogs(slots.map(toStatus), robotOptions(slots))}
+      <div class="mx-auto w-full max-w-2xl">${robotSVG(slots.map(toStatus), robotOptions())}</div>
+      ${slotDialogs(slots.map(toStatus), dialogOptions(slots))}
       <div class="mt-3">${skeletonRack(slots)}</div>
       <p class="mb-6 mt-3 text-center text-[11px] text-base-content/50">
-        整台是藍色的：骨架檢視沒有「就緒／待設定／異常」，顏色不代表狀態。
+        ${esc(t("整台是藍色的：骨架檢視沒有「就緒／待設定／異常」，顏色不代表狀態。"))}
       </p>
     `,
   });
-}
-
-/**
- * 更新用的表單：整個頁面只有一份，部位與晶片都靠它送出。
- *
- * 為什麼不是每個部位各一個 `<form>`：SVG 裡不能放 `<form>`，部位只能掛 `onclick`
- * 去填這一顆 hidden 欄位再送出。晶片那邊雖然可以各用自己的表單，但兩邊共用同一支
- * 路由、同一份欄位，多一份表單只是多一個會走鐘的地方。
- */
-function updateForm(): string {
-  return `<form id="skeleton-update" method="post" action="/skeleton/slots/update" class="hidden">
-    <input type="hidden" name="slot" value="" />
-  </form>`;
 }
 
 /**
@@ -182,19 +171,14 @@ function updateForm(): string {
 function noticeDialog(message: string): string {
   return `<dialog id="skeleton-notice" class="ui-dialog">
     <div class="ui-dialog-card">
-      <h2 class="text-base font-semibold">已經是最新</h2>
+      <h2 class="text-base font-semibold">${esc(t("已經是最新"))}</h2>
       <p class="mt-2 text-sm leading-6 text-base-content/70">${esc(message)}</p>
       <form method="dialog" class="mt-4 flex justify-end">
-        <button class="btn btn-primary btn-sm" type="submit">知道了</button>
+        <button class="btn btn-primary btn-sm" type="submit">${esc(t("知道了"))}</button>
       </form>
     </div>
   </dialog>
   <script>document.getElementById("skeleton-notice")?.showModal();</script>`;
-}
-
-/** 部位 `<a>` 的點擊：填 slot 再送出上面那張表單。沒有 JavaScript 時就只是重新載入。 */
-function clickUpdate(slot: string): string {
-  return `onclick="var f=document.forms['skeleton-update'];if(!f)return true;f.elements.slot.value='${esc(slot)}';f.requestSubmit();return false;"`;
 }
 
 /**
@@ -210,45 +194,21 @@ const CHIP_STATE: Record<DefinitionUpdateState, string> = {
   unknown: "點一下更新定義",
 };
 
-/**
- * 部位滑鼠提示的尾句（`RobotViewOptions.actionTextOf`）。
- *
- * 點下去的動作沒變（都是送更新），但**有沒有新版是逐個插槽不同的**：已經最新的那一塊
- * 若還寫「點一下更新定義」，等於宣告「這裡有待更新的東西」。
- */
-const ACTION_TEXT: Record<DefinitionUpdateState, string> = {
-  latest: "點一下重新比對版本",
-  available: "點一下更新定義",
-  downgrade: "點一下會說明為什麼不降級",
-  unknown: "點一下會說明比不出版本的原因",
-};
-
 /** 給滑鼠提示（`title`）用的長句：說明現在這一版與市集那一版的關係。 */
 function updateNote(slot: SkeletonSlot): string {
   switch (slot.update) {
     case "latest":
-      return "定義已經是最新版";
+      return t("定義已經是最新版");
     case "available":
-      return `市集有更新的定義 v${slot.marketVersion ?? "?"}（目前 v${slot.version}），點一下更新`;
+      return `${t("市集有更新的定義 v")}${slot.marketVersion ?? "?"}${t("（目前 v")}${slot.version}${t("），點一下更新")}`;
     case "downgrade":
-      return `市集上的版本 v${slot.marketVersion ?? "?"} 比現在的 v${slot.version} 舊，不會降級`;
+      return `${t("市集上的版本 v")}${slot.marketVersion ?? "?"} ${t("比現在的 v")}${slot.version} ${t("舊，不會降級")}`;
     case "unknown":
-      return "比不出市集版本（尚未綁定市集或找不到來源條目），點一下會說明原因";
+      return t("比不出市集版本（尚未綁定市集或找不到來源條目），點一下會說明原因");
   }
 }
 
-/** 部位提示裡接在版本後面的一句話（`statusTextOf`）。 */
-const STATE_SUFFIX: Record<DefinitionUpdateState, string> = {
-  latest: "（已最新）",
-  available: "（有新定義）",
-  downgrade: "（市集版本較舊）",
-  unknown: "",
-};
-
-function robotOptions(slots: SkeletonSlot[]) {
-  // 部位（身上的插槽）也要跟著講狀態：滑鼠移上去看到的是「定義 v1.2.0（已最新）」，
-  // 而不是一句看起來像「這裡有待更新的東西」的「點一下更新定義」。
-  const stateOf = new Map(slots.map((slot) => [slot.slot, slot.update]));
+function robotOptions() {
   return {
     svgClass: "robot-skeleton",
     // 骨架沒有狀態色（整台藍），所以不寫 `data-state`／`data-eye`：留著的話「未綁定」
@@ -256,17 +216,33 @@ function robotOptions(slots: SkeletonSlot[]) {
     withState: false,
     // 左右手照畫，但不包連結：這一頁只處理插槽定義，手沒有狀態也沒有入口；
     // 可是切掉就變成斷手，所以留著當身體的一部分（純裝飾，不能點）。
-    hrefOf: () => "#",
-    anchorAttrs: (status: SlotStatus) => clickUpdate(status.slot),
-    // 滑鼠提示的尾句也照狀態：已經是最新時不寫「點一下更新定義」（那句話等於宣告
-    // 「這裡有待更新的東西」），寫成「再比對一次」—— 描述的仍是同一顆按鈕做的事。
-    actionTextOf: (status: SlotStatus) =>
-      ACTION_TEXT[stateOf.get(status.slot) ?? "unknown"],
-    statusTextOf: (status: SlotStatus) =>
-      `定義 v${status.version ?? "?"}${STATE_SUFFIX[stateOf.get(status.slot) ?? "unknown"]}`,
-    title: "Ai-Cubes 插槽骨架",
-    desc: "這是插槽定義的骨架檢視：每一塊是一個插槽定義，全部藍色代表顏色不代表狀態。點部位會把那個插槽的定義更新到市集上的最新版本；版本已經是最新時會跳出視窗告訴你。",
+    manage: true,
+    title: t("Ai-Cubes 插槽骨架"),
+    desc: t("這是插槽定義的骨架檢視：每一塊是一個插槽定義，全部藍色代表顏色不代表狀態。點頭或身體會開那一組的插槽晶片，點晶片會把那個插槽的定義更新到市集上的最新版本；版本已經是最新時會跳出視窗告訴你。"),
   } as const;
+}
+
+/**
+ * 對話框的選項：機器人那兩個入口開出來的**也是一排晶片**（v2.11.3），而且跟下方
+ * 公開插槽那一排是同一顆 `skeletonChip()`。
+ *
+ * 為什麼不沿用預設的 `slotChip()`：骨架頁的晶片是「更新定義」的 `<form>`（點一下送
+ * `POST /skeleton/slots/update`），選配插槽還帶刪除鈕、核心插槽多一行「不可刪除」。
+ * 但**版面**（分段、小標、計數、對話框寬度）仍然交給 `slotDialogs()`，所以兩頁的
+ * 對話框長得一樣，只有晶片裡面做的事不同。
+ */
+function dialogOptions(slots: SkeletonSlot[]) {
+  const bySlot = new Map(slots.map((slot) => [slot.slot, slot]));
+  return {
+    ...robotOptions(),
+    chipOf: (status: SlotStatus) => {
+      const definition = bySlot.get(status.slot);
+      // 找不到定義時退回一般的插槽頁晶片：寧可少一顆能更新的，也不要畫出空晶片。
+      return definition ? skeletonChip(definition) : slotChip(status);
+    },
+    dialogHint:
+      t("點一顆晶片＝把那個插槽的定義更新到市集上的最新版本；選配插槽的晶片上有刪除鈕。"),
+  };
 }
 
 /** 把定義轉成 `robotSVG()` 認得的形狀（只有名字與位置會被用到）。 */
@@ -278,6 +254,7 @@ function toStatus(slot: SkeletonSlot): SlotStatus {
     hint: slot.hint,
     cubeType: slot.cubeType,
     place: slot.place,
+    part: slot.part,
     core: slot.core,
     extraLinks: [],
     bound: false,
@@ -307,26 +284,26 @@ function forceCard(prompt: SkeletonForcePrompt): string {
       ? { from: prompt.installedVersion, to: prompt.downgrade }
       : null;
   const title = downgrade
-    ? `「${esc(prompt.name)}」的定義要從 v${esc(downgrade.from)} 降級到 v${esc(downgrade.to)}`
-    : `「${esc(prompt.name)}」的新定義與目前綁定的 Cube 不相容`;
+    ? `${t("「")}${esc(prompt.name)}${t("」的定義要從 v")}${esc(downgrade.from)} ${t("降級到 v")}${esc(downgrade.to)}`
+    : `${t("「")}${esc(prompt.name)}${t("」的新定義與目前綁定的 Cube 不相容")}`;
   const lines: string[] = [];
   if (downgrade) {
     lines.push(
-      `降級之後，綁定的 Cube 會改驗舊契約。確定要回到舊版再按。`,
+      `${t("降級之後，綁定的 Cube 會改驗舊契約。確定要回到舊版再按。")}`,
     );
   }
   if (incompatible) {
     lines.push(
-      `現在綁的是 <span class="font-mono">${esc(prompt.cubeRef ?? "")}</span>：${esc(
-        prompt.reasons.join("；"),
-      )}。更新會<strong>解除這個插槽的綁定</strong>（Cube 本身留在資源庫，之後可以再綁回去）。`,
+      `${esc(t("現在綁的是"))} <span class="font-mono">${esc(prompt.cubeRef ?? "")}</span>${esc(t("："))}${esc(
+        prompt.reasons.join(t("；")),
+      )}${esc(t("。更新會"))}<strong>${esc(t("解除這個插槽的綁定"))}</strong>${esc(t("（Cube 本身留在資源庫，之後可以再綁回去）。"))}`,
     );
   }
   const label = incompatible
     ? downgrade
-      ? "確認降級並解除綁定"
-      : "強制更新並解除綁定"
-    : "確認降級並更新";
+      ? t("確認降級並解除綁定")
+      : t("強制更新並解除綁定")
+    : t("確認降級並更新");
   return `<div class="alert alert-warning mb-4 items-start">
     <div>
       <div class="font-semibold">${title}</div>
@@ -335,7 +312,7 @@ function forceCard(prompt: SkeletonForcePrompt): string {
         <input type="hidden" name="slot" value="${esc(prompt.slot)}" />
         <input type="hidden" name="force" value="1" />
         <button class="btn btn-error btn-sm" type="submit">${label}</button>
-        <a class="btn btn-ghost btn-sm" href="/skeleton">取消</a>
+        <a class="btn btn-ghost btn-sm" href="/skeleton">${esc(t("取消"))}</a>
       </form>
     </div>
   </div>`;
@@ -346,9 +323,9 @@ function forceCard(prompt: SkeletonForcePrompt): string {
  * 整排最後一顆是加號（去市集安裝新插槽）。
  */
 function skeletonRack(slots: SkeletonSlot[]): string {
-  const rack = slots.filter((slot) => slot.place === "dev");
+  const rack = slots.filter((slot) => slot.place === "public");
   const label = `<div class="mb-2.5 flex items-center justify-center gap-2">
-    <span class="text-[10px] font-semibold tracking-[0.18em] text-base-content/45">開發插槽</span>
+    <span class="text-[10px] font-semibold tracking-[0.18em] text-base-content/45">${esc(t("公開插槽（對外）"))}</span>
     <span class="rounded-sm border border-base-300 bg-base-200 px-1.5 py-px font-mono text-[10px] leading-tight text-base-content/60">${esc(String(rack.length))}</span>
   </div>`;
   return `${label}<div class="flex flex-wrap items-start justify-center gap-3">${rack
@@ -359,15 +336,15 @@ function skeletonRack(slots: SkeletonSlot[]): string {
 function skeletonChip(slot: SkeletonSlot): string {
   // 名字可能很長（「人工智慧插槽」），`title` 留完整的一份；晶片上仍會被省略號截掉。
   // 提示句跟晶片上的狀態句同一件事：有沒有新版、點下去會怎樣。
-  const title = `${slot.name}（${slot.nameEn}）：${updateNote(slot)}`;
+  const title = `${slot.name}${t("（")}${slot.nameEn}${t("）：")}${updateNote(slot)}`;
   // 刪除鈕只出現在選配插槽上：核心插槽的定義是平台契約的一部分（`removeSlot()`
   // 也會拒絕），畫出來只是給人按了被擋。
   const remove = slot.core
     ? ""
     : `<form method="post" action="/skeleton/slots/${esc(slot.slot)}/delete" class="rack-chip-actions"
-        onsubmit="return confirm('刪除這個插槽定義會直接解除它的 Cube 綁定，確定要刪除？')">
+        ${confirmAttr(t("刪除這個插槽定義會直接解除它的 Cube 綁定，確定要刪除？"))}>
         <input type="hidden" name="force" value="1" />
-        <button class="rack-chip-del" type="submit" title="刪除插槽定義（會先解綁）">刪除</button>
+        <button class="rack-chip-del" type="submit" title="${esc(t("刪除插槽定義（會先解綁）"))}">${esc(t("刪除"))}</button>
       </form>`;
   // 版本頁腳一定要是面板的**最後一個**子元素：它帶 `margin-top:auto`，只有直接掛在
   // 面板（flex column）底下才會被推到底。之前放在更新按鈕裡面，`margin-top:auto` 只把
@@ -380,11 +357,11 @@ function skeletonChip(slot: SkeletonSlot): string {
           <img class="rack-chip-icon" src="/assets/icons/${esc(slotIconName(slot.slot))}.png" alt="" width="44" height="44" />
           <span class="rack-chip-name">${esc(slot.name)}</span>
           <span class="rack-chip-key">${esc(slot.nameEn)}</span>
-          <span class="rack-chip-state">${esc(CHIP_STATE[slot.update])}</span>
+          <span class="rack-chip-state">${esc(t(CHIP_STATE[slot.update]))}</span>
           ${
             // 核心插槽沒有刪除鈕（`removeSlot()` 也會拒絕），這一行說明原因。
             // 它跟上面的狀態句是兩件事：狀態會被更新改變，核心身分不會。
-            slot.core ? `<span class="rack-chip-core">核心插槽 · 不可刪除</span>` : ""
+            slot.core ? `<span class="rack-chip-core">${esc(t("核心插槽 · 不可刪除"))}</span>` : ""
           }
         </button>
       </form>
@@ -400,10 +377,10 @@ function skeletonChip(slot: SkeletonSlot): string {
  */
 function addChip(): string {
   return `<a class="rack-chip rack-chip-skeleton rack-chip-add" href="/shelf"
-      title="到我的貨架安裝新的插槽定義（安裝後骨架與綁定頁都會多出這個插槽）">
+      title="${esc(t("到我的貨架安裝新的插槽定義（安裝後骨架與綁定頁都會多出這個插槽）"))}">
     <div class="rack-chip-face">
       <span class="rack-chip-plus" aria-hidden="true">+</span>
-      <span class="rack-chip-name">新增插槽</span>
+      <span class="rack-chip-name">${esc(t("新增插槽"))}</span>
       <span class="rack-chip-key">shelf</span>
     </div>
   </a>`;

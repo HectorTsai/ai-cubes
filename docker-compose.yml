@@ -5,12 +5,16 @@ services:
     # 更新時先改版本號再 build，舊版映像會留著，出事可以指回舊 tag。
     image: ai-cubes:${AICUBES_VERSION:-0.1.0}
     container_name: ai-cubes
+    # 預設 root；用主機資料夾時建議在 .env 設成該資料夾的擁有者，避免寫出 root 檔案。
+    user: "${AICUBES_UID:-0}:${AICUBES_GID:-0}"
     ports:
       - "7000:7000"
     environment:
       AICUBES_PUBLIC_URL: ${AICUBES_PUBLIC_URL:-http://localhost:7000}
     volumes:
-      - ai-cubes-data:/app/data
+      # 持久化資料：.env 的 AICUBES_DATA_DIR 可用主機資料夾（絕對路徑）或
+      # named volume 名稱；沒設定時沿用 named volume ai-cubes-data。
+      - ${AICUBES_DATA_DIR:-ai-cubes-data}:/app/data
     restart: unless-stopped
 
 volumes:

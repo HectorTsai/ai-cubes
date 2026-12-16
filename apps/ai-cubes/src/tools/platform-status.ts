@@ -22,6 +22,12 @@ function formatNumber(value: number): string {
 }
 
 export const platformStatusTool: ToolDefinition = {
+  /**
+   * 讀的是**平台的系統庫**（插槽綁定、版本、用量），所以只能在宿主跑。
+   *
+   * v8.64 起不宣告「只給哪一邊的助手」：`place` 只管插槽對不對外，助手想用它就
+   * 在設定頁勾起來 —— 勾不勾是擁有者的決定，不是插槽的屬性。
+   */
   spec: {
     name: "platform_status",
     description:

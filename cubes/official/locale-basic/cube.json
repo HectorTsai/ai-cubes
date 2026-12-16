@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.0",
+  "id": "official.locale.basic",
+  "name": "本機語言設定",
+  "nameEn": "local-locale-cube",
+  "version": "1.1.0",
+  "type": "locale-cube",
+  "apiVersion": "^1.0.0",
+  "runtime": "inline",
+  "entry": "src/index.ts",
+  "provides": [
+    {
+      "capability": "locale.provider",
+      "version": "1.0"
+    }
+  ],
+  "requires": [],
+  "permissions": [],
+  "limits": {
+    "timeoutMs": 5000,
+    "maxConcurrency": 1,
+    "memoryMb": 16
+  },
+  "owner": "Ai-Cubes",
+  "license": "internal",
+  "description": "語言插槽的預設綁定。把介面的預設語言與支援清單存在自己的檔案（data/locale/config.json），平台只透過插槽 API 讀寫；沒綁定時語言 API 呼叫會失敗，介面固定 zh-Hant。它管的是介面清單，不是翻譯引擎能翻的兩百多種語言。",
+  "defaultConfig": {},
+  "icon": "icon.png"
+}

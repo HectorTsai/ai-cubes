@@ -131,9 +131,35 @@ export interface CubeContext {
   log: (...args: unknown[]) => void;
 }
 
+/**
+ * 排程佇列呼叫 `run(action, payload)` 時附上的執行契約（v8.72）。
+ *
+ * 佇列執行的工作一定會帶 `signal`／`timeoutMs`／`deadlineAt`；不經過佇列的
+ * 直接呼叫（測試、未來的立即執行）可以省略。`signal` 會在期限到時 abort，
+ * cube 應把它傳給 fetch／可取消的 I/O，並在收到中止後盡快停止、丟錯或回失敗；
+ * 平台不再等待逾時工作，晚到的結果會被忽略（見平台規劃書 §4.16）。
+ */
+export interface ScheduleRunPayload {
+  /** 排程設定的工作 id。 */
+  jobId: string;
+  /** 這次到期的名義時間（epoch ms）。 */
+  scheduledFor: number;
+  /** 平台在期限到時 abort；排程佇列執行時一定有。 */
+  signal?: AbortSignal;
+  /** 這次工作的逾時上限（毫秒）。 */
+  timeoutMs?: number;
+  /** 期限（epoch ms）；等於開始時間＋`timeoutMs`。 */
+  deadlineAt?: number;
+}
+
 /** `create()` 回傳的物件：插槽 API 的方法就掛在它上面。 */
 export interface CubeInstance {
-  /** 排程叫用（`/bindings/<slot>` 的「立即執行」與計時器共用）。 */
+  /**
+   * 排程叫用（佇列 worker 與未來的立即執行共用）。
+   *
+   * 排程佇列執行時，payload 的形狀是 `ScheduleRunPayload`；其餘呼叫端可能傳
+   * 自己的動作參數（例如程式碼插槽的 generate）。
+   */
   run?(action: string, payload?: unknown): Promise<unknown>;
   close?(): Promise<void>;
   [name: string]: unknown;

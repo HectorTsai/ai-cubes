@@ -30,6 +30,28 @@ export function normalizeReasoningLevel(value: unknown): ReasoningLevel {
   return "medium";
 }
 
+/** 四級由弱到強的次序；只拿來比大小（`none` < `low` < `medium` < `high`）。 */
+const REASONING_RANK: Record<ReasoningLevel, number> = {
+  none: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+};
+
+/**
+ * 把「期望值」收斂到上限（v8.69）。
+ *
+ * 助手設的是希望模型想多少（期望值）；AI 插槽的 `defaultReasoning` 是管理者給這台
+ * AI 的上限。執行時取兩者較低的一級 —— 助手可能從市集下載、設計時不知道實際模型，
+ * 所以不在儲存時改寫或擋下助手的值，模型換了也不用回頭改助手。
+ */
+export function capReasoningLevel(
+  desired: ReasoningLevel,
+  ceiling: ReasoningLevel,
+): ReasoningLevel {
+  return REASONING_RANK[desired] <= REASONING_RANK[ceiling] ? desired : ceiling;
+}
+
 /**
  * 內建 Cube 類型（目前官方插槽用到的那幾個）；僅作為 autocomplete 使用，**不是白名單**
  * —— 真正的合法性由 `CubeType` 的樣板字面值（`<slot>-cube`）決定。新增插槽時順手補一筆，
@@ -73,22 +95,79 @@ export function isCoreCubeType(type: string): type is CoreCubeType {
 export type Slot = string;
 
 /**
- * 插槽在畫面上的**歸屬群組**（不是身體部位）。純 UI；不影響綁定與就緒判定。
+ * 插槽**對不對外**。只有兩個值，而且它回答的就只有這一個問題（不是「畫在哪」，
+ * 也不是「誰在用它」——那兩件事分別是 `SlotPart` 與 `core`）：
  *
- * 分組的依據是「誰在用它」，不是「是不是核心插槽」：
+ * - `platform`：**不對外**。只有平台自己的執行流程、以及宣告 `requiresSlots` 的
+ *   Cube 打得到。資料庫（`db`）、檔案（`store`）這種「原料」一律在這裡：要給前端
+ *   用，就把入口包成一顆 Cube，平台不替它開後門（v8.64／v8.65）。
+ * - `public`：**對外**。App／前端打 `POST /v1/slots/:slot/:method`
+ *   （`services/slot-api.ts`），依憑證 scopes 放行。這一組是平台全部的擴充面。
  *
- * - `head`：agent 的兩顆（`agent` 調度、`ai` 推理）。機器人的頭點下去就是這兩顆。
- * - `platform`：平台執行流程自己會呼叫的插槽 —— `policy`／`schedule`／`embedding`／
- *   `systemone`（核心），以及選配的 `audit`／`upline`／`downstream`／`marketplace`。
- * - `dev`：給 cube／工具／擁有者 App 用的插槽 —— `auth`／`db`／`store`／`coder`。
- *
- * 這三組是**必填**的（`slotDefinitionSchema` 的 `place` 沒有預設值）：沒有歸屬的
- * 插槽在機器人上畫不出來，等於在綁定頁消失，所以安裝時就要求宣告。之後加插槽只
- * 需要決定它屬於哪一組。
+ * 必填（`slotDefinitionSchema` 的 `place` 沒有預設值）：對不對外是契約，不能靠
+ * 「沒填就當成不對外」——那會讓一顆漏寫的插槽看起來裝好了、前端卻永遠打不到。
  */
-export const SLOT_PLACES = ["head", "platform", "dev"] as const;
+export const SLOT_PLACES = ["platform", "public"] as const;
 
 export type SlotPlace = (typeof SLOT_PLACES)[number];
+
+/**
+ * 插槽畫在機器人的哪個部位。**純畫面**，只影響「出現在哪一份清單」：
+ *
+ * - `head`：Agent 的兩顆（`agent` 調度、`ai` 推理）。機器人的頭點下去就是這兩顆。
+ * - `body`：身體。平台插槽的預設值，省略 `part` 就是它。
+ *
+ * 只有 `place: "platform"` 的插槽有意義 —— `public` 的插槽一律排在機器人下方那一排
+ * （`extensionRack()`），填了也不會被畫到頭或身上。跟 `place` 是**兩個問題**：
+ * `place` 決定打不打得進來，`part` 只決定畫在哪；一顆插槽可以「不對外、畫在頭上」
+ * （`ai`／`agent` 就是這樣）。
+ */
+export const SLOT_PARTS = ["head", "body"] as const;
+
+export type SlotPart = (typeof SLOT_PARTS)[number];
+
+/**
+ * 舊的 `place` 值換成現在的值（v8.65 之前的資料庫列與貨架 zip 還在用）。
+ *
+ * - `dev` → 對外，改叫 `public`（`dev` 這個名字會被讀成「開發環境」，其實它是公開 API）。
+ * - `head` → `platform` ＋ `part: "head"`（頭的兩顆本來就不對外，它們只是畫在頭上）。
+ *
+ * 回傳 `null`＝不認識這個值，交給 schema 去報錯（不要默默猜一個）。
+ */
+export function legacySlotPlace(value: unknown): { place: SlotPlace; part?: SlotPart } | null {
+  switch (value) {
+    case "dev":
+      return { place: "public" };
+    case "head":
+      return { place: "platform", part: "head" };
+    case "platform":
+      return { place: "platform" };
+    case "public":
+      return { place: "public" };
+    default:
+      return null;
+  }
+}
+
+/**
+ * 助手與 Skill 的歸屬：**平台自己的**，還是**開發環境（擁有者的 App）的**。
+ *
+ * 這是設計時的隔離，不是執行時的建議：平台助手只拿得到平台插槽的工具與平台 Skill，
+ * 開發助手只拿得到開發插槽的工具與開發 Skill。理由只有一條 —— **資料邊界**：
+ *
+ * - 平台那一側讀的是平台自己的系統庫（插槽綁定、版本、用量）與平台插槽的 API。
+ * - 開發那一側讀的是擁有者 App 的資料（`db`／`store`／`auth`）與 dev 插槽的 API。
+ *
+ * 兩邊互通的話，「App 讀得到平台的插槽與用量」就只取決於有沒有勾到那顆工具，而不是
+ * 取決於它屬於誰。`head` 不在這裡：那是 agent 的大腦（`ai`／`agent`），不是助手的
+ * 工具池，助手兩邊都碰不到。
+ *
+ * 共用的是**能力**插槽（`systemone`／`embedding`）：它們不讀任何一方的資料，所以
+ * 兩邊都能勾（見 `packages/kernel/src/cubes.ts` 的 `SHARED_SLOTS`）。
+ */
+export const RESOURCE_PLACES = ["platform", "dev"] as const;
+
+export type ResourcePlace = (typeof RESOURCE_PLACES)[number];
 
 /** `bound` = 綁了這一顆；`none` = 明確留白。沒有「交還上層」了（單節點沒有繼承）。 */
 export type BindingMode = "bound" | "none";
@@ -147,8 +226,14 @@ export interface SlotDefinition {
    * 選配插槽（`audit`、`sandbox`…）不影響就緒，沒綁就是該能力不存在。
    */
   core: boolean;
-  /** 歸屬群組（`head`／`platform`／`dev`）；必填，見 `SLOT_PLACES`。 */
+  /** 對不對外（`platform`／`public`）；必填，見 `SLOT_PLACES`。 */
   place: SlotPlace;
+  /**
+   * 畫在哪個部位（`head`／`body`）；見 `SLOT_PARTS`，省略＝`body`。
+   *
+   * 只對 `place: "platform"` 有意義：`public` 的插槽一律在機器人下方那一排。
+   */
+  part?: SlotPart;
   /** 綁定時**必須**由這顆 Cube 的 `provides` 滿足的 API。 */
   capabilities: CubeCapability[];
   /**

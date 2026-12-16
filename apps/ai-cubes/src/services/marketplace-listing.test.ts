@@ -24,6 +24,7 @@ import type { AppConfig, Deps } from "../config";
 import { enrichMarketplaceListing, type LoadedMarketplace } from "./marketplace";
 import { seedShelf } from "./shelf";
 import { testDeps } from "./test-support";
+import agentSlot from "../../../../cubes/resources/official/slot.agent.json";
 
 const PROJECT_ROOT = join(import.meta.dir, "../../../..");
 
@@ -103,18 +104,20 @@ function fakeUpline(available: MarketplaceCubeEntry[], failDetail = false) {
 
 describe("清單 → 卡片", () => {
   test("已經是最新的一筆：一個 detail 都不發，名稱與類型用本機貨架的", async () => {
-    // 貨架上 agent 插槽定義的版本（`cubes/resources/official/slot.agent.json`）。
-    const { loaded, asked } = fakeUpline([entry("official.slot.agent", "1.2.0")]);
+    // 貨架上 agent 插槽定義的版本（`cubes/resources/official/slot.agent.json`）：
+    // 直接讀資源檔，升版時不必回來改這裡的數字。
+    const shelfVersion = agentSlot.version;
+    const { loaded, asked } = fakeUpline([entry("official.slot.agent", shelfVersion)]);
     const listing = await enrichMarketplaceListing(deps, loaded, [
-      { id: "official.slot.agent", version: "1.2.0" },
+      { id: "official.slot.agent", version: shelfVersion },
     ]);
     expect(asked).toEqual([]);
     expect(listing.failedDetails).toBe(0);
     expect(listing.rows[0]?.state).toBe("same");
-    expect(listing.rows[0]?.localVersion).toBe("1.2.0");
+    expect(listing.rows[0]?.localVersion).toBe(shelfVersion);
     // 名稱來自貨架（不是上線亂編的），版本用市集那一版。
     expect(listing.rows[0]?.entry.name).not.toBe("official.slot.agent 的新名字");
-    expect(listing.rows[0]?.entry.version).toBe("1.2.0");
+    expect(listing.rows[0]?.entry.version).toBe(shelfVersion);
   });
 
   test("有新版：問那一筆的明細，狀態是 update（舊版號留著給畫面比較）", async () => {
@@ -124,7 +127,7 @@ describe("清單 → 卡片", () => {
     ]);
     expect(asked).toEqual(["official.slot.agent"]);
     expect(listing.rows[0]?.state).toBe("update");
-    expect(listing.rows[0]?.localVersion).toBe("1.2.0");
+    expect(listing.rows[0]?.localVersion).toBe(agentSlot.version);
     expect(listing.rows[0]?.entry.name).toBe("official.slot.agent 的新名字");
   });
 

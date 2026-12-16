@@ -13,20 +13,27 @@
  *
  * ## 契約
  *
- * 除了 db@1.0 的 `ping` / `describe` / `query` / `select`，這個 Cube 額外提供
- * **平台資料庫**需要的三個方法：
+ * **插槽 API 是文件（JSON）**：`get`／`put`／`delete`／`find`／`collections`
+ * （見 `packages/shared/src/slot-api.ts` 的 `DB_SLOT_API`）。App 用 API Key 打
+ * `/v1/slots/db/<method>`，一份文件存成一列，`collection` ＋ `doc_id` 就是它的
+ * 身分。
  *
- * - `exec({ sql })` —— 一次多條語句（平台 migration 的 DDL 是成串的）
- * - `begin()` / `commit()` / `rollback()` —— 交易
+ * **這個檔案就是一整台機器人的資料**：一台機器人＝一個 App、一把金鑰，所以文件
+ * 不需要（也不該）再用「哪一把 key」分區 —— 換一把金鑰不該讓資料變成另一份。
  *
- * 有能力提供這三個方法，才算得上 `db.platform`（見 cube.json 的 provides）。
- * 只有 `db.provider` 的 db-cube（例如 `official.db.mariadb`）可以給開發者
- * 業務資料用，但**不能**當平台資料庫 —— 綁定時會明確拒絕，理由寫在設定頁。
+ * 除了文件 API，這個 Cube 還提供**平台內部**用的 SQL 方法：`ping`／`describe`／
+ * `query`／`select`，以及平台資料庫需要的 `exec`（多語句 DDL）、`begin`／`commit`／
+ * `rollback`（交易）。這些**不在**插槽 API 表裡，所以公開入口叫不到 —— 那是
+ * 平台與 agent 工具的路，不是 App 的路。
+ *
+ * 有能力提供 `exec` 與交易，才算得上 `db.platform`（見 cube.json 的 provides）；
+ * 沒有這兩個方法的 db-cube 不能當平台資料庫，綁定時會明確拒絕。
  *
  * @module
  */
 import { Database } from "bun:sqlite";
 import type { SQLQueryBindings } from "bun:sqlite";
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { CubeContext, CubeModule } from "@aicubes/cube-sdk";
@@ -37,6 +44,21 @@ const IDENT = /^[A-Za-z0-9_]{1,64}$/;
 const MAX_QUERY_ROWS = 500;
 /** `select` 一次最多回幾列。 */
 const MAX_SELECT_LIMIT = 200;
+
+/** 文件 API 的名稱：collection 與 id 都只准這些字元。 */
+const DOC_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+/** `find` 一次最多回幾份文件。 */
+const MAX_FIND_LIMIT = 200;
+/**
+ * 文件表。
+ *
+ * **一份文件一列**：`(collection, doc_id)` 是主鍵，`body` 是 JSON。這張表跟
+ * 平台自己的表在同一個檔案裡，但平台不讀它 —— 它只是 db 插槽的資料。
+ *
+ * 沒有「哪個 App」的欄位：一台機器人一個檔案，不同機器人就是不同檔案（或
+ * MariaDB 的不同 `tablePrefix`），隔離在資料庫那一層，不在資料列。
+ */
+const DOC_TABLE = "cube_documents";
 
 class CubeError extends Error {}
 
@@ -72,6 +94,28 @@ function normalizeParams(params: unknown): SQLQueryBindings[] {
   });
 }
 
+/** 文件 API 的 collection／id：英數字、底線、減號，1–64 字。 */
+function docName(value: unknown, label: string): string {
+  const name = String(value ?? "");
+  if (!DOC_NAME.test(name)) {
+    throw new CubeError(`${label} 只能是英數字、底線或減號（1–64 字）：${name}`);
+  }
+  return name;
+}
+
+/** 一份文件一定是一個 JSON 物件；陣列與 `null` 不是「一份文件」。 */
+function readDoc(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new CubeError("doc 必須是一個 JSON 物件");
+  }
+  return value as Record<string, unknown>;
+}
+
+/** `where` 的等值比對：JSON 值逐字比，物件／陣列的順序也一致才算相等。 */
+function sameJson(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
 export default {
   async create(ctx: CubeContext) {
     const config = ctx.config ?? {};
@@ -90,6 +134,67 @@ export default {
       db.exec("PRAGMA foreign_keys = ON;");
       db.exec("PRAGMA busy_timeout = 5000;");
       return db;
+    }
+
+    /** 文件表建好了沒；同一個實例只建一次。 */
+    let documentsReady = false;
+
+    /**
+     * 建文件表（第一次用到才建），順便把舊版留下的 `api_key` 欄位收掉。
+     *
+     * 建在**同一個檔案**裡：db 插槽的資料跟平台自己的表不共用欄位、平台也不讀它，
+     * 但管理員只需要備份一個檔案。
+     */
+    function documents(): Database {
+      const handle = open();
+      if (!documentsReady) {
+        migrateDocuments(handle);
+        handle.exec(`CREATE TABLE IF NOT EXISTS ${DOC_TABLE} (
+          collection TEXT NOT NULL,
+          doc_id TEXT NOT NULL,
+          body TEXT NOT NULL,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (collection, doc_id)
+        )`);
+        documentsReady = true;
+      }
+      return handle;
+    }
+
+    /**
+     * 舊版（db-sqlite 1.6 以前）的 `cube_documents` 是「一份文件一列 ＋ `api_key`
+     * 欄位」，同一個資料庫可以放很多 App 的文件。一台機器人＝一把金鑰之後，那個
+     * 欄位沒有意義了：把表重建成 `(collection, doc_id)`，舊資料併進同一個命名
+     * 空間（同一個 `collection`／`doc_id` 取 `updated_at` 最新的那一份）。
+     *
+     * SQLite 的 DDL 在交易裡是原子的：重建到一半失敗會整批回滾，不會留下半張表。
+     * 沒有舊表、或表已經是新的形狀，這裡什麼都不做。
+     */
+    function migrateDocuments(handle: Database): void {
+      const columns = handle
+        .query(`PRAGMA table_info(${DOC_TABLE})`)
+        .all() as { name: string }[];
+      if (!columns.some((column) => column.name === "api_key")) return;
+      handle.exec("BEGIN IMMEDIATE");
+      try {
+        handle.exec(`ALTER TABLE ${DOC_TABLE} RENAME TO ${DOC_TABLE}_old`);
+        handle.exec(`CREATE TABLE ${DOC_TABLE} (
+          collection TEXT NOT NULL,
+          doc_id TEXT NOT NULL,
+          body TEXT NOT NULL,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (collection, doc_id)
+        )`);
+        // `ORDER BY updated_at ASC` ＋ `INSERT OR REPLACE`：後寫的（較新的）留下來。
+        handle.exec(`INSERT OR REPLACE INTO ${DOC_TABLE} (collection, doc_id, body, updated_at)
+          SELECT collection, doc_id, body, updated_at FROM ${DOC_TABLE}_old
+          ORDER BY updated_at ASC`);
+        handle.exec(`DROP TABLE ${DOC_TABLE}_old`);
+        handle.exec("COMMIT");
+      } catch (error) {
+        handle.exec("ROLLBACK");
+        throw error;
+      }
     }
 
     /**
@@ -267,6 +372,109 @@ export default {
 
         const result = runStatement(sql, [...params, limit], limit);
         return { rows: result.rows, rowCount: result.rowCount, truncated: result.truncated };
+      },
+
+      /**
+       * 文件 API —— 公開入口 `/v1/slots/db/*` 用的那一組。
+       *
+       * 這五個方法才是 App 看得到的 db 插槽。上面的 `query`／`select`／`exec` 是
+       * 平台內部（agent 工具、稽核、migration）用的，**不在插槽 API 表裡**，所以
+       * 公開入口叫不到 —— 那不是「多一條路」，是兩組不同的東西。
+       *
+       * **資料屬於這台機器人，不屬於某一把金鑰**：同一個 `collection`／`id` 不管
+       * 用哪一把金鑰打，都是同一份文件。這裡沒有 DDL、沒有欄位、沒有遷移 ——
+       * 文件是 JSON，引擎只負責存。
+       */
+      get(input: { collection?: unknown; id?: unknown } = {}) {
+        const collection = docName(input.collection, "collection");
+        const id = docName(input.id, "id");
+        const row = documents()
+          .query(
+            `SELECT body FROM ${DOC_TABLE} WHERE collection = ? AND doc_id = ?`,
+          )
+          .get(collection, id) as { body?: string } | null;
+        if (!row?.body) return { id, doc: null };
+        return { id, doc: JSON.parse(row.body) as Record<string, unknown> };
+      },
+
+      put(input: { collection?: unknown; id?: unknown; doc?: unknown } = {}) {
+        const collection = docName(input.collection, "collection");
+        const doc = readDoc(input.doc);
+        const id =
+          input.id === undefined || input.id === null || input.id === ""
+            ? randomUUID()
+            : docName(input.id, "id");
+        const body = JSON.stringify(doc);
+        const handle = documents();
+        const exists =
+          handle
+            .query(
+              `SELECT 1 AS ok FROM ${DOC_TABLE} WHERE collection = ? AND doc_id = ?`,
+            )
+            .get(collection, id) !== null;
+        handle
+          .query(
+            `INSERT INTO ${DOC_TABLE} (collection, doc_id, body, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(collection, doc_id)
+             DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at`,
+          )
+          .run(collection, id, body, Date.now());
+        return { id, created: !exists };
+      },
+
+      delete(input: { collection?: unknown; id?: unknown } = {}) {
+        const collection = docName(input.collection, "collection");
+        const id = docName(input.id, "id");
+        const info = documents()
+          .query(`DELETE FROM ${DOC_TABLE} WHERE collection = ? AND doc_id = ?`)
+          .run(collection, id);
+        return { id, deleted: Number(info?.changes ?? 0) > 0 };
+      },
+
+      find(
+        input: {
+          collection?: unknown;
+          where?: unknown;
+          limit?: unknown;
+          offset?: unknown;
+        } = {},
+      ) {
+        const collection = docName(input.collection, "collection");
+        const where =
+          input.where === undefined || input.where === null ? {} : readDoc(input.where);
+        const limit = Math.min(Math.max(Number(input.limit ?? 50) || 50, 1), MAX_FIND_LIMIT);
+        const offset = Math.max(Number(input.offset ?? 0) || 0, 0);
+        const rows = documents()
+          .query(
+            `SELECT doc_id, body FROM ${DOC_TABLE}
+             WHERE collection = ?
+             ORDER BY updated_at DESC, doc_id ASC`,
+          )
+          .all(collection) as { doc_id: string; body: string }[];
+        const matched = rows
+          .map((row) => ({
+            id: row.doc_id,
+            doc: JSON.parse(row.body) as Record<string, unknown>,
+          }))
+          .filter((entry) =>
+            Object.entries(where).every(([key, value]) => sameJson(entry.doc[key], value)),
+          );
+        const docs = matched.slice(offset, offset + limit);
+        return {
+          docs,
+          count: matched.length,
+          truncated: offset + docs.length < matched.length,
+        };
+      },
+
+      collections() {
+        const rows = documents()
+          .query(
+            `SELECT DISTINCT collection FROM ${DOC_TABLE} ORDER BY collection ASC`,
+          )
+          .all() as { collection: string }[];
+        return { collections: rows.map((row) => row.collection) };
       },
     };
   },

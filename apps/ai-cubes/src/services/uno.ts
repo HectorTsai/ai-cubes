@@ -37,6 +37,9 @@ const THEME_CSS = `
   --c-error-soft:#fee2e2;--c-error-strong:#b91c1c;
   --c-neutral-soft:#f1f5f9;--c-neutral-strong:#475569;
   --c-primary-soft:#dbeafe;--c-primary-strong:#1d4ed8;
+  /* 冠軍＝紫。**藍色不能用**：平台 §5.1 的藍是「有新版可更新」，兩件事同時出現時
+     會分不出哪個藍在講什麼；紫色在站上沒有其他語義（v2.01.15）。 */
+  --c-champion:#7c3aed;--c-champion-soft:#ede9fe;--c-champion-strong:#6d28d9;
   --c-success-bg:#ecfdf5;--c-warning-bg:#fffbeb;--c-info-bg:#f0f9ff;--c-error-bg:#fef2f2;
   --c-table-th:#6b7280;
   --c-table-head-border:#e5e7eb;
@@ -75,6 +78,7 @@ const THEME_CSS = `
   --c-error-soft:rgba(248,113,113,.16);--c-error-strong:#fca5a5;
   --c-neutral-soft:rgba(148,163,184,.16);--c-neutral-strong:#cbd5e1;
   --c-primary-soft:rgba(59,130,246,.18);--c-primary-strong:#93c5fd;
+  --c-champion:#a78bfa;--c-champion-soft:rgba(167,139,250,.18);--c-champion-strong:#c4b5fd;
   --c-success-bg:rgba(52,211,153,.12);--c-warning-bg:rgba(251,191,36,.12);--c-info-bg:rgba(56,189,248,.12);--c-error-bg:rgba(248,113,113,.12);
   --c-table-th:#9aa8ba;
   --c-table-head-border:#26303d;
@@ -160,7 +164,7 @@ const ROBOT_CSS = `
 `;
 
 /**
- * 開發插槽的直立 chip（`views/robot.ts` 的 `extensionRack`）。
+ * 公開插槽的直立 chip（`views/robot.ts` 的 `extensionRack`）。
  *
  * 形狀：上下長、左右短，**右上與左下切斜角**（`clip-path`）。外框是狀態色、
  * 面板是同一狀態色的淡底 —— **底色本身就是狀態**，所以 chip 裡沒有狀態圓點：
@@ -201,7 +205,7 @@ const RACK_CSS = `
 .rack-chip-key{margin-top:1px;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9px;line-height:1.2;letter-spacing:.04em;text-transform:uppercase;color:color-mix(in srgb,var(--c-base-content) 42%,transparent)}
 .rack-chip-state{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:6px;max-width:100%;font-size:11px;line-height:1.3;text-align:center;color:var(--rack-strong)}
 /* 「綁定 JSONL 稽核日誌」：狀態字下方的一行小字。只寫「已就緒」看不出綁了誰，
-   開發插槽尤其容易被讀成沒綁定；名字太長就省略，滑過去有完整 title。 */
+   公開插槽尤其容易被讀成沒綁定；名字太長就省略，滑過去有完整 title。 */
 .rack-chip-bound{margin-top:2px;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:9px;line-height:1.25;text-align:center;color:color-mix(in srgb,var(--c-base-content) 55%,transparent)}
 .rack-chip-links{display:flex;flex:none;flex-direction:column;gap:1px;margin-top:6px;width:100%;padding-top:4px;border-top:1px solid color-mix(in srgb,var(--rack) 20%,transparent)}
 .rack-chip-link{max-width:100%;overflow:hidden;padding:3px 0;white-space:nowrap;text-overflow:ellipsis;font-size:10px;line-height:1.3;text-align:center;text-decoration-line:underline;text-decoration-style:dotted;text-decoration-thickness:1px;text-underline-offset:2px;color:color-mix(in srgb,var(--c-base-content) 72%,transparent);transition:color .15s ease}
@@ -336,6 +340,10 @@ const DIALOG_CSS = `
 .ui-dialog-card{max-height:80vh;overflow:auto;border-radius:12px;background:var(--c-base-100);padding:22px;box-shadow:0 24px 60px -24px rgb(15 23 42 / .5)}
 /* 插槽的模型測試（決策四步、AI 三步）要放步驟＋結果，比一般「知道了」視窗寬一點。 */
 .ui-dialog-wide{width:min(38rem,calc(100vw - 2rem))}
+/* 插槽清單（v2.11.3 起對話框裡是晶片）：132px 的晶片一列要放四顆，
+   4×132＋3×10＝558px；扣掉 22px×2 的內距與 ~15px 的捲軸，44rem（704px）才夠。
+   38rem 會變成三顆一列，12 顆平台插槽要四列。 */
+.ui-dialog-rack{width:min(44rem,calc(100vw - 2rem))}
 /* 測試中的轉圈：CSS 畫，不用圖檔或 GIF（少一個請求，顏色跟著主題走）。
    prefers-reduced-motion 只是放慢、不轉太快，不是停掉 —— 它同時代表「還在跑」。 */
 @keyframes slot-test-spin{to{transform:rotate(360deg)}}
@@ -345,6 +353,65 @@ const DIALOG_CSS = `
 /* 跑完的步驟把結果那一行染成綠／紅：一眼看得出哪一步失敗，不必重讀文字。 */
 .slot-test-step[data-state="ok"] [data-note]{color:var(--c-success-strong)}
 .slot-test-step[data-state="error"] [data-note]{color:var(--c-error-strong)}
+`;
+
+/**
+ * 滑鼠移過去的說明氣泡（`views/model-test.ts` 的 `mt-tip`／`mt-tip-box`）。
+ *
+ * 為什麼自己畫、不用 `<span title="…">`：原生提示是瀏覽器畫的 —— 要停一秒才出來、
+ * 只能一行（長句會被截掉）、字級與顏色不受主題控制，深色模式下常常看不清楚。
+ * 而模型畫像上一排圖示（Σ、燈泡、大括號、扳手…）光看形狀分不出哪一項能力，
+ * 使用者移過去就是要**立刻**知道「這顆圖示是什麼、怎麼量的」，所以自己畫一個
+ * 兩三行的氣泡（標題／說明／小字），滑鼠一移上去就出現。
+ *
+ * 幾個刻意的決定：
+ * - **純 CSS**：`:hover` 顯示，沒有 JavaScript，也沒有 Alpine 狀態要同步 ——
+ *   卡片是伺服器畫的，JS 重畫只會多一份要維護的東西。
+ * - **不佔版面**：`position:absolute`，氣泡浮在卡片上、不把下面的圖示推走。
+ * - **顏色只走 `--c-*`**：底是 `base-content`、字是 `base-100`，淺色是深底白字、
+ *   深色是亮底深字，兩種主題都夠對比，不必寫 `dark:`。
+ * - **貼邊的那幾顆往內收**：氣泡比圖示寬（最大 15rem），置中對齊時第一顆會凸出
+ *   左邊、最後一顆會凸出右邊（多一條橫向捲軸）。所以 `:first-child` 靠左對齊、
+ *   `:last-child` 靠右對齊，其餘置中 —— 一條規則解掉，不必在每一格算位置。
+ * - **`pointer-events:none`**：氣泡浮起來以後不可以蓋住滑鼠，否則滑過旁邊的圖示時
+ *   會變成「氣泡擋住、提示消失」的閃爍。
+ * - **`z-index:60`，要壓過兩側抽屜**：左選單與右對話是 `fixed z-50`（見 `SHELL_CSS`），
+ *   而畫像卡片在窄螢幕上會貼到選單邊緣 —— 氣泡只寫 `z-40` 時，靠左那幾顆圖示的
+ *   氣泡會**被選單蓋掉一半**（實測：第一張卡的「邏輯」提示被左選單切掉左邊）。提示
+ *   是暫時的浮層，壓在抽屜上面才讀得到；`pointer-events:none` 讓它不會去擋選單。
+ * - 觸控裝置沒有 hover：字仍然在 `aria-label` 裡（同一段話），讀螢幕聽得到。
+ */
+const HINT_CSS = `
+.mt-tip{position:relative}
+.mt-tip-box{position:absolute;z-index:60;bottom:calc(100% + .4rem);left:50%;translate:-50% 0;display:none;width:max-content;max-width:min(15rem,72vw);padding:.4rem .55rem;border-radius:8px;background:var(--c-base-content);color:var(--c-base-100);box-shadow:0 14px 28px -18px rgb(0 0 0 / .6);font-size:11px;line-height:1.5;text-align:left;white-space:normal;pointer-events:none}
+.mt-tip:hover>.mt-tip-box{display:block}
+.mt-tip:first-child>.mt-tip-box{left:0;translate:0 0}
+.mt-tip:last-child>.mt-tip-box{left:auto;right:0;translate:0 0}
+.mt-tip-title{display:block;font-weight:600}
+.mt-tip-body{display:block;opacity:.82}
+.mt-tip-foot{display:block;margin-top:.15rem;opacity:.62}
+`;
+
+/**
+ * 可以點的模型畫像卡片（`views/model-test.ts` 的 `mt-pick`）。
+ *
+ * 點一張卡＝把「這一組端點＋模型名」填回上面的表單，不必手抄端點與模型名。它是
+ * **一張卡整個可點**，所以三件事要一起給：
+ * - `cursor:pointer` 與 hover 的邊框：不然它看起來跟旁邊的卡一樣，沒有人會去點。
+ * - `:focus-visible` 的圈：卡片是 `role="button" tabindex="0"`，只用鍵盤的人要看得
+ *   出現在焦點在哪一顆（沒有這條，Tab 過去完全沒有視覺回饋）。
+ * - `.mt-picked`（填進去的那一張）：填完之後捲回上面，回來時要能一眼看出「剛才是
+ *   按了哪一顆」—— 同一個端點常有好幾顆，填錯一顆只看欄位是分不出來的。
+ *
+ * 選 `.mt-pick.mt-picked` 這種雙 class 寫法：`border-color` 也是 utility
+ * （`border-base-300`）在管，單一 class 的規則會**被 utilities 蓋掉**（preflights 在
+ * utilities 前面），雙 class 的優先度才壓得過去。
+ */
+const PICK_CSS = `
+.mt-pick{cursor:pointer;transition:border-color .12s,box-shadow .12s}
+.mt-pick:hover{border-color:var(--c-primary)}
+.mt-pick:focus-visible{outline:2px solid var(--c-primary);outline-offset:2px}
+.mt-pick.mt-picked{border-color:var(--c-primary);box-shadow:0 0 0 1px var(--c-primary)}
 `;
 
 /**
@@ -409,6 +476,37 @@ const SHELL_CSS = `
 .chat-typing span{margin-left:.35rem}
 @keyframes chat-typing-bounce{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-.15rem)}}
 @media (prefers-reduced-motion:reduce){.chat-typing i{animation:none;opacity:.5}}
+/* 助手回覆的 Markdown（v2.11.7）：模型吐的是 **粗體**、清單、表格、程式碼圍籬，
+   以前整段用 x-text 原樣印，使用者看到的是滿畫面的星號與 |---|。標籤由前端的
+   chatMarkdown()（views/chat-markdown.ts）組出來，樣式只能寫在這裡 —— x-html
+   產生的 class 不在原始 HTML 裡，UnoCSS 掃不到（跟 .chat-bubble 同一個理由）。
+   字級刻意比內文小一級：右側面板只有 20rem，標題比頁面標題還大就本末倒置了。 */
+.chat-md{overflow-wrap:anywhere}
+.chat-md>*:first-child{margin-top:0}
+.chat-md>*:last-child{margin-bottom:0}
+.chat-md p{margin:.4rem 0}
+.chat-md h3,.chat-md h4,.chat-md h5,.chat-md h6{margin:.7rem 0 .3rem;font-weight:600;line-height:1.35}
+.chat-md h3{font-size:.95rem}
+.chat-md h4{font-size:.9rem}
+.chat-md h5,.chat-md h6{font-size:.85rem}
+.chat-md ul,.chat-md ol{margin:.35rem 0;padding-left:1.15rem}
+.chat-md ul{list-style:disc}
+.chat-md ol{list-style:decimal}
+.chat-md li{margin:.1rem 0}
+.chat-md li::marker{color:color-mix(in srgb,var(--c-base-content) 45%,transparent)}
+.chat-md code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.82em;padding:.05rem .25rem;border-radius:.25rem;background:color-mix(in srgb,var(--c-base-content) 10%,transparent)}
+.chat-md pre{margin:.5rem 0;padding:.55rem .65rem;border-radius:.5rem;overflow-x:auto;background:color-mix(in srgb,var(--c-base-content) 8%,transparent);font-size:.72rem;line-height:1.5}
+.chat-md pre code{padding:0;background:none;font-size:inherit}
+.chat-md blockquote{margin:.45rem 0;padding-left:.6rem;border-left:2px solid color-mix(in srgb,var(--c-base-content) 25%,transparent);color:color-mix(in srgb,var(--c-base-content) 70%,transparent)}
+.chat-md hr{margin:.7rem 0;border:0;border-top:1px solid color-mix(in srgb,var(--c-base-content) 15%,transparent)}
+.chat-md a{color:var(--c-primary-strong);text-decoration:underline;text-underline-offset:2px}
+.chat-md del{opacity:.65}
+/* 表格：全站 table th/td 是 .75rem/1rem 的大內距（TABLE_CSS），在 20rem 的面板裡
+   一列就吃掉半個畫面。這裡改小，白名單式的 nowrap 也拿掉（模型給的欄位名很長）。 */
+.chat-md table{width:100%;margin:.5rem 0;font-size:.72rem}
+.chat-md table th,.chat-md table td{padding:.25rem .4rem;border-bottom:1px solid color-mix(in srgb,var(--c-base-content) 12%,transparent);vertical-align:top;white-space:normal}
+.chat-md table th{font-size:.7rem;font-weight:600;color:color-mix(in srgb,var(--c-base-content) 75%,transparent)}
+.chat-md-tablewrap{max-width:100%;overflow-x:auto}
 .shell-sidebar{translate:-100% 0;transition:translate .2s}
 .shell-sidebar.is-open{translate:0 0}
 @media (min-width:64rem){.shell-sidebar{translate:0 0}}
@@ -430,6 +528,9 @@ const config: UserConfig = {
       "primary-solid-hover": "var(--c-primary-solid-hover)",
       "primary-soft": "var(--c-primary-soft)",
       "primary-strong": "var(--c-primary-strong)",
+      champion: "var(--c-champion)",
+      "champion-soft": "var(--c-champion-soft)",
+      "champion-strong": "var(--c-champion-strong)",
       success: "var(--c-success)",
       warning: "var(--c-warning)",
       error: "var(--c-error)",
@@ -479,6 +580,8 @@ const config: UserConfig = {
     ["badge-error", "bg-error-soft text-error-strong"],
     ["badge-neutral", "bg-neutral-soft text-neutral-strong"],
     ["badge-primary", "bg-primary-soft text-primary-strong"],
+    // 冠軍用的紫：跟「適合（綠）／普通（黃）／不適用（紅）」分得開，也不是藍色（那是有新版）。
+    ["badge-champion", "bg-champion-soft text-champion-strong"],
     ["badge-outline", "border border-base-300 text-base-content/70"],
     ["badge-ghost", "bg-base-200 text-base-content/70"],
     // ---- table ----
@@ -553,6 +656,8 @@ const config: UserConfig = {
     { getCSS: () => RACK_CSS },
     { getCSS: () => SKELETON_CSS },
     { getCSS: () => DIALOG_CSS },
+    { getCSS: () => HINT_CSS },
+    { getCSS: () => PICK_CSS },
     { getCSS: () => SHELL_CSS },
   ],
 };

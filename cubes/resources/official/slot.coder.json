@@ -2,15 +2,15 @@
   "schemaVersion": "1.0",
   "kind": "slot",
   "id": "official.slot.coder",
-  "version": "1.1.0",
+  "version": "1.3.0",
   "payload": {
     "key": "coder",
     "name": "程式碼插槽",
     "nameEn": "coder-slot",
-    "hint": "專門寫程式與畫圖的模型：複雜 SVG、長程式碼、要精準的資料視覺化。選配插槽，沒綁定平台照樣跑——助手會改由人工智慧插槽直出，遇到難的圖形就容易畫錯。綁一顆程式碼模型，需要時助手會自己叫它。",
+    "hint": "專門寫程式與畫圖的模型（選配，內部插槽）。助手遇到難的圖形或長程式碼時，會透過 ask_coder 工具叫它；前端打不到這一顆。沒綁定平台照樣跑——助手會改由人工智慧插槽直出，遇到難的圖形就容易畫錯。",
     "cubeType": "coder-cube",
     "core": false,
-    "place": "dev",
+    "place": "platform",
     "capabilities": [
       {
         "capability": "coder.provider",

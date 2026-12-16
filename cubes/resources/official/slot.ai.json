@@ -2,7 +2,7 @@
   "schemaVersion": "1.0",
   "kind": "slot",
   "id": "official.slot.ai",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "payload": {
     "key": "ai",
     "name": "人工智慧插槽",
@@ -10,7 +10,8 @@
     "hint": "語言模型的呼叫端點與金鑰；代理、助手與技能都靠它。綁好後平台會定期探測端點，連不上就變紅。",
     "cubeType": "ai-cube",
     "core": true,
-    "place": "head",
+    "place": "platform",
+    "part": "head",
     "capabilities": [
       {
         "capability": "ai.provider",

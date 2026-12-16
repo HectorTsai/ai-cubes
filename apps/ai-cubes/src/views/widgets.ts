@@ -14,6 +14,7 @@
 
 import type { ConfigField } from "@aicubes/cube-loader";
 import { esc } from "./layout";
+import { t } from "../i18n";
 
 export interface WidgetRenderInput {
   field: ConfigField;
@@ -80,10 +81,10 @@ export const WIDGET_RENDERERS: Readonly<Record<string, WidgetRenderer>> = {
 export function widgetProblem(field: ConfigField): string | null {
   if (field.kind !== "widget" || !field.widget) return null;
   if (!field.widgetValid) {
-    return `「${field.widget}」不是合法的元件名稱，格式應為 name@版本（例如 json-editor@1）。`;
+    return `${t("「")}${field.widget}${t("」不是合法的元件名稱，格式應為 name@版本（例如 json-editor@1）。")}`;
   }
   if (!WIDGET_RENDERERS[field.widget]) {
-    return `這個欄位需要平台元件「${field.widget}」，這版平台沒有提供。`;
+    return `${t("這個欄位需要平台元件「")}${field.widget}${t("」，這版平台沒有提供。")}`;
   }
   return null;
 }
@@ -115,13 +116,13 @@ export function renderWidgetField(
     return `<div class="card flex flex-col gap-1.5 border-warning/30 bg-warning-soft p-3 sm:col-span-2">
       <span class="text-sm font-medium">${esc(field.label)}${field.required ? `<span class="ml-0.5 text-error" aria-hidden="true">*</span>` : ""}</span>
       <p class="text-xs text-warning">${esc(problem)}</p>
-      <p class="text-xs text-base-content/50">既有設定會原樣保留，不會因為這裡存檔而被清掉。</p>
+      <p class="text-xs text-base-content/50">${esc(t("既有設定會原樣保留，不會因為這裡存檔而被清掉。"))}</p>
     </div>`;
   }
 
   const storedNote =
     field.writeOnly && options?.stored
-      ? `<p class="text-xs text-warning" id="${id}-stored">已設定過：值不會回填到這個編輯器，留空＝不變更。</p>`
+      ? `<p class="text-xs text-warning" id="${id}-stored">${esc(t("已設定過：值不會回填到這個編輯器，留空＝不變更。"))}</p>`
       : "";
 
   const render = WIDGET_RENDERERS[field.widget as string];

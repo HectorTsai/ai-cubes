@@ -36,14 +36,25 @@ function layersOf(tool: ToolDefinition): ExecutionLayer[] {
   return slotAudience(tool.requiresSlot);
 }
 
-/** 送給 kernel／模型的規格：插槽的可用層轉成 `layers` 一起帶出去。 */
+/**
+ * 送給 kernel／模型的規格：插槽的可用層轉成 `layers`。
+ *
+ * 可用層**由插槽推導**（`SLOT_AUDIENCE`），不逐顆工具手寫：一顆工具屬於哪一層，
+ * 取決於它要的插槽，不是它的名字。
+ *
+ * 這裡**不推算「給哪一邊的助手」**（v8.64）：那個問題由「助手勾了沒 × 插槽綁了沒」
+ * 決定，跟插槽的 `place`（＝對外嗎、畫在哪一排）無關。
+ */
 function specOf(tool: ToolDefinition): ToolSpec {
   return { ...tool.spec, layers: layersOf(tool) };
 }
 
-/** 送給模型的規格（不含實作）。清單**不判斷插槽綁沒綁** —— 設定頁要列出全部。 */
+/**
+ * 送給模型的規格（不含實作）。清單**不判斷插槽綁沒綁** —— 設定頁要列出全部，
+ * 管理員要能先勾，等插槽綁好之後那顆工具才真的出現在執行時。
+ */
 export function listToolSpecs(): ToolSpec[] {
-  return REGISTRY.map(specOf);
+  return REGISTRY.map((tool) => specOf(tool));
 }
 
 /**
@@ -69,7 +80,7 @@ export async function listRunnableToolSpecs(
     gated.map(async (tool) => [tool.spec.name, await isSlotBound(tool.requiresSlot!)] as const),
   );
   const unavailable = new Set(usable.filter(([, ok]) => !ok).map(([name]) => name));
-  return REGISTRY.filter((tool) => !unavailable.has(tool.spec.name)).map(specOf);
+  return REGISTRY.filter((tool) => !unavailable.has(tool.spec.name)).map((tool) => specOf(tool));
 }
 
 /** 這顆工具要先綁哪個插槽（設定頁標示用）；不用插槽的回 `null`。 */

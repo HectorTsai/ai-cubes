@@ -218,7 +218,11 @@ describe("送出後先顯示「正在思考」的動畫", () => {
     const html = page();
     expect(html).toContain('class="chat-typing" x-show="!message.content && busy"');
     expect(html).toContain('<i></i><i></i><i></i><span>正在思考…</span>');
-    expect(html).toContain('class="block whitespace-pre-wrap break-words" x-show="message.content"');
+    // 使用者訊息：原樣顯示（`whitespace-pre-wrap` ＋ `x-text`）；助手訊息走
+    // `chatMarkdown()` → `x-html`（v2.11.7），兩者用 role 分開。
+    expect(html).toContain('class="block whitespace-pre-wrap break-words"');
+    expect(html).toContain("x-show=\"message.content && message.role !== 'assistant'\"");
+    expect(html).toContain('x-html="chatMarkdown(message.content)"');
     // whitespace-pre-wrap 只能放在「裝文字的那個 span」上：放在氣泡 div 上會把
     // markup 的換行與縮排一起保留下來，每個氣泡開頭都多一條空行。
     expect(html).not.toContain('class="whitespace-pre-wrap break-words rounded-lg p-3"');

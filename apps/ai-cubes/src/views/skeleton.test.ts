@@ -41,6 +41,7 @@ function slot(
     hint: "",
     cubeType: `${key}-cube`,
     place,
+    part: patch.part,
     core: true,
     version: "1.2.0",
     resourceId: `official.slot.${key}`,
@@ -53,20 +54,24 @@ function slot(
 }
 
 /**
- * 六顆核心（頭兩顆、平台四顆）＋ 三個選配：市集與稽核在平台組，資料庫在開發組。
+ * 六顆核心（頭兩顆、平台四顆）＋ 五個選配：市集／稽核／`db`／`store` 都在平台組
+ * （v8.64 起 `db`／`store` 是內部插槽），`auth` 在公開組。頭的兩顆是
+ * `place: "platform"` ＋ `part: "head"`（畫在頭上，但**不對外**）。
  *
- * 開發插槽那一排才是「晶片」；頭的兩顆與平台的八顆都在對話框裡（`slotDialogs()`）。
+ * 公開插槽那一排才是「晶片」；頭的兩顆與平台組都在對話框裡（`slotDialogs()`）。
  */
 const SLOTS: SkeletonSlot[] = [
-  slot("agent", "head"),
-  slot("ai", "head"),
+  slot("agent", "platform", { part: "head" }),
+  slot("ai", "platform", { part: "head" }),
   slot("policy", "platform"),
   slot("schedule", "platform"),
   slot("embedding", "platform"),
   slot("systemone", "platform"),
   slot("marketplace", "platform", { core: false }),
   slot("audit", "platform", { core: false }),
-  slot("db", "dev", { core: false }),
+  slot("db", "platform", { core: false }),
+  slot("store", "platform", { core: false }),
+  slot("auth", "public", { core: false }),
 ];
 
 // 負向斷言只看得到畫面上的字：頁面資料（JSON）不算文案，見 `visibleHtml()`。
@@ -103,14 +108,14 @@ describe("骨架檢視：顏色不是狀態", () => {
     expect(svg).not.toContain('data-eye="');
   });
 
-  test("部位與晶片都送 POST /skeleton/slots/update（不是進插槽頁）", () => {
+  test("部位只是入口，晶片自己送 POST /skeleton/slots/update（不是進插槽頁）", () => {
     const html = page();
-    // 頁面只有一份更新表單，部位靠 onclick 填 slot 再送出
-    expect(html).toContain('id="skeleton-update"');
+    // 部位點下去開那一組的對話框，不再靠一張隱藏表單代送（v2.11.3）。
+    expect(html).toContain('href="#robot-slots-platform"');
+    expect(html).not.toContain('id="skeleton-update"');
+    // 晶片本身就是那張表單：按下去就送更新定義。
     expect(html).toContain('action="/skeleton/slots/update"');
-    expect(html).toContain("f.elements.slot.value='ai'");
-    // 晶片自己是表單按鈕
-    expect(html).toContain('<input type="hidden" name="slot" value="db" />');
+    expect(html).toContain('<input type="hidden" name="slot" value="auth" />');
   });
 
   test("不再連到插槽頁（骨架不吃綁定頁）", () => {
@@ -131,9 +136,9 @@ describe("骨架檢視：顏色不是狀態", () => {
     expect(svg).toContain('data-robot-dialog="platform"');
     expect(svg).not.toContain('href="/skills"');
     expect(svg).not.toContain('href="/assistants"');
-    // 清單裡那兩顆插槽才能送更新表單。
-    expect(html).toContain("f.elements.slot.value='embedding'");
-    expect(html).toContain("f.elements.slot.value='systemone'");
+    // 那兩顆在身體那份對話框的晶片裡，而且晶片本身就是更新表單。
+    expect(html).toContain('<input type="hidden" name="slot" value="embedding" />');
+    expect(html).toContain('<input type="hidden" name="slot" value="systemone" />');
   });
 
   test("晶片裡沒有 Cube 的資料頁連結（那是機器人頁在做的事）", () => {
@@ -144,17 +149,44 @@ describe("骨架檢視：顏色不是狀態", () => {
 });
 
 describe("骨架檢視：更新、刪除與新增", () => {
-  test("核心插槽沒有刪除鈕，選配插槽才有（且帶 force＝同意直接解綁）", () => {
+  test("核心插槽沒有刪除鈕，選配插槽才有 —— 平台那一組也一樣（且帶 force＝同意直接解綁）", () => {
     const html = page();
-    const deleteForms = html.match(/action="\/skeleton\/slots\/[a-z]+\/delete"/g) ?? [];
-    // 開發插槽（下方那一排晶片）只有 db 一顆，而且它可刪除
-    expect(deleteForms).toEqual(['action="/skeleton/slots/db/delete"']);
+    const deleteForms = [
+      ...new Set(html.match(/action="\/skeleton\/slots\/[a-z]+\/delete"/g) ?? []),
+    ].sort();
+    // 選配的四顆平台插槽在清單裡、公開插槽在晶片上：兩邊都能刪定義。
+    expect(deleteForms).toEqual([
+      'action="/skeleton/slots/audit/delete"',
+      'action="/skeleton/slots/auth/delete"',
+      'action="/skeleton/slots/db/delete"',
+      'action="/skeleton/slots/marketplace/delete"',
+      'action="/skeleton/slots/store/delete"',
+    ]);
+    // 核心插槽一顆都沒有（畫出來只會給人按了被擋）。
+    for (const core of ["agent", "ai", "policy", "schedule", "embedding", "systemone"]) {
+      expect(html).not.toContain(`action="/skeleton/slots/${core}/delete"`);
+    }
     expect(html).toContain('<input type="hidden" name="force" value="1" />');
     expect(html).toContain("刪除這個插槽定義會直接解除它的 Cube 綁定");
-    // 核心插槽那顆晶片明講不能刪（官方插槽沒有「核心又在開發排」的組合，
+    // 核心插槽那顆晶片明講不能刪（官方插槽沒有「核心又在公開排」的組合，
     // 所以用一顆第三方的定義來驗；晶片那一條測試在下面）。
-    const withCoreDev = [...SLOTS, slot("core-dev", "dev", { name: "核心開發插槽" })];
-    expect(chipOf(page({ slots: withCoreDev }), "core-dev")).toContain("核心插槽 · 不可刪除");
+    const withCorePublic = [...SLOTS, slot("core-public", "public", { name: "核心公開插槽" })];
+    expect(chipOf(page({ slots: withCorePublic }), "core-public")).toContain("核心插槽 · 不可刪除");
+  });
+
+  test("平台插槽那一組的清單最下面也有「安裝新插槽」（通往貨架）", () => {
+    // 平台插槽不是晶片：它的新增入口在清單裡，不然「骨架頁只能刪不能加」。
+    const html = page();
+    const start = html.indexOf('id="robot-slots-platform"');
+    expect(start).toBeGreaterThan(-1);
+    const dialog = html.slice(start, html.indexOf("</dialog>", start));
+    expect(dialog).toContain('href="/shelf"');
+    expect(dialog).toContain("安裝新插槽");
+    // 選配的那幾顆在清單裡就有刪除鈕（公開插槽是在晶片上）。
+    expect(dialog).toContain('action="/skeleton/slots/db/delete"');
+    // 頭那一組只有核心，不需要新增入口（頭的兩顆是平台自己的大腦）。
+    const head = html.indexOf('id="robot-slots-head"');
+    expect(html.slice(head, html.indexOf("</dialog>", head))).not.toContain("安裝新插槽");
   });
 
   test("版本頁腳永遠是最後一個、貼在最下面，刪除鈕排在它上方", () => {
@@ -186,10 +218,13 @@ describe("骨架檢視：更新、刪除與新增", () => {
     expect(html).toContain("rack-chip-plus");
   });
 
-  test("沒有開發插槽時只剩加號晶片（還是進得去貨架）", () => {
-    const html = page({ slots: SLOTS.filter((item) => item.place !== "dev") });
-    expect(html).toContain('href="/shelf"');
-    expect(html).not.toContain("rack-chip-del");
+  test("沒有公開插槽時只剩加號晶片（還是進得去貨架）", () => {
+    const html = page({ slots: SLOTS.filter((item) => item.place !== "public") });
+    // 平台那一組的晶片也有刪除鈕，所以只看公開那一排：沒有插槽就只剩加號。
+    const rack = html.slice(html.indexOf("公開插槽（對外）"));
+    expect(rack).toContain('href="/shelf"');
+    expect(rack).toContain("rack-chip-plus");
+    expect(rack).not.toContain("rack-chip-del");
   });
 });
 
@@ -197,7 +232,7 @@ describe("骨架檢視：晶片照定義的版本狀態講話", () => {
   test("已經是最新的晶片不會叫人更新（那是「有新版」才有的說法）", () => {
     // 預設的 SLOTS 全部是最新版；稽核插槽是選配插槽，也就是使用者看到「點一下
     // 更新定義」卻點不出東西的那一顆。
-    const text = chipOf(page(), "db");
+    const text = chipOf(page(), "auth");
     expect(text).toContain("定義已經是最新");
     expect(text).not.toContain("點一下更新定義");
     expect(text).not.toContain("有新定義");
@@ -207,9 +242,9 @@ describe("骨架檢視：晶片照定義的版本狀態講話", () => {
 
   test("有新定義的晶片才說可以更新，並寫出市集那一版", () => {
     const slots = SLOTS.map((item) =>
-      item.slot === "db" ? { ...item, update: "available" as const, marketVersion: "1.3.0" } : item,
+      item.slot === "auth" ? { ...item, update: "available" as const, marketVersion: "1.3.0" } : item,
     );
-    const text = chipOf(page({ slots }), "db");
+    const text = chipOf(page({ slots }), "auth");
     expect(text).toContain("有新定義 · 點一下更新");
     expect(text).toContain("市集有更新的定義 v1.3.0（目前 v1.2.0）");
     expect(text).not.toContain("定義已經是最新");
@@ -217,9 +252,9 @@ describe("骨架檢視：晶片照定義的版本狀態講話", () => {
 
   test("市集版本比較舊時說清楚不跟著降級", () => {
     const slots = SLOTS.map((item) =>
-      item.slot === "db" ? { ...item, update: "downgrade" as const, marketVersion: "1.0.0" } : item,
+      item.slot === "auth" ? { ...item, update: "downgrade" as const, marketVersion: "1.0.0" } : item,
     );
-    const text = chipOf(page({ slots }), "db");
+    const text = chipOf(page({ slots }), "auth");
     expect(text).toContain("市集版本較舊");
     expect(text).not.toContain("有新定義");
     expect(text).toContain("不會降級");
@@ -227,9 +262,9 @@ describe("骨架檢視：晶片照定義的版本狀態講話", () => {
 
   test("比不出來時（沒市集／沒來源條目）維持原本的「點一下更新定義」", () => {
     const slots = SLOTS.map((item) =>
-      item.slot === "db" ? { ...item, update: "unknown" as const, marketVersion: null } : item,
+      item.slot === "auth" ? { ...item, update: "unknown" as const, marketVersion: null } : item,
     );
-    const text = chipOf(page({ slots }), "db");
+    const text = chipOf(page({ slots }), "auth");
     expect(text).toContain("點一下更新定義");
     expect(text).not.toContain("定義已經是最新");
   });
@@ -237,26 +272,23 @@ describe("骨架檢視：晶片照定義的版本狀態講話", () => {
   test("核心晶片除了狀態，還是寫著不能刪（兩件事分開講）", () => {
     // 官方插槽裡沒有「核心又在開發排」的組合（核心全在頭與平台組），但第三方定義
     // 可以長這樣：那一顆仍然不該長出刪除鈕。
-    const withCoreDev = [...SLOTS, slot("core-dev", "dev", { name: "核心開發插槽" })];
-    const text = chipOf(page({ slots: withCoreDev }), "core-dev");
+    const withCorePublic = [...SLOTS, slot("core-public", "public", { name: "核心公開插槽" })];
+    const text = chipOf(page({ slots: withCorePublic }), "core-public");
     expect(text).toContain("定義已經是最新");
     expect(text).toContain("核心插槽 · 不可刪除");
     // 選配插槽沒有那一行
-    expect(chipOf(page(), "db")).not.toContain("核心插槽");
+    expect(chipOf(page(), "auth")).not.toContain("核心插槽");
   });
 
-  test("部位（身上的插槽）的提示也帶版本狀態", () => {
-    // 滑鼠移到頭上看到「定義 v1.2.0（已最新）」，而不是一句看起來像有待更新東西的說明
-    expect(page()).toContain("定義 v1.2.0（已最新）");
-    // 尾句也跟著狀態：已經是最新時不能再說「點一下更新定義」
-    expect(page()).toContain("（已最新），點一下重新比對版本");
-    expect(page()).not.toContain("（已最新），點一下更新定義");
+  test("晶片的滑鼠提示也照版本狀態講話", () => {
+    // 滑鼠停在晶片上看到的是「定義已經是最新版」，不是一句看起來像有待更新東西的說明。
+    expect(chipOf(page(), "auth")).toContain("定義已經是最新版");
+    expect(chipOf(page(), "auth")).not.toContain("點一下更新定義");
     const slots = SLOTS.map((item) =>
-      item.slot === "ai" ? { ...item, update: "available" as const } : item,
+      item.slot === "ai" ? { ...item, update: "available" as const, marketVersion: "1.3.0" } : item,
     );
-    const html = page({ slots });
-    expect(html).toContain("定義 v1.2.0（有新定義）");
-    expect(html).toContain("（有新定義），點一下更新定義");
+    const text = chipOf(page({ slots }), "ai");
+    expect(text).toContain("市集有更新的定義 v1.3.0（目前 v1.2.0），點一下更新");
   });
 });
 

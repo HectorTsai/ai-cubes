@@ -63,6 +63,7 @@ function field(patch: Partial<ConfigField> & { key: string; label: string }): Co
     default: undefined,
     min: null,
     max: null,
+    maxItems: null,
     options: [],
     optionsFrom: null,
     widget: null,

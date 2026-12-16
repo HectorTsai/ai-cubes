@@ -24,7 +24,7 @@ import { configReadiness, loadConfigSchema } from "@aicubes/cube-loader";
 import { installShelfEntries } from "./shelf-import";
 import type { ShelfBootstrapResult } from "./shelf-import";
 import { Errors, compareVersions } from "@aicubes/shared";
-import type { CubeVersionRecord, SlotExtraLink, SlotPlace } from "@aicubes/shared";
+import type { CubeVersionRecord, SlotExtraLink, SlotPlace, SlotPart } from "@aicubes/shared";
 import type { Deps } from "../config";
 import { currentUpline } from "./upline";
 
@@ -74,8 +74,10 @@ export interface SlotStatus {
   hint: string;
   /** 只接受這種 cube type。 */
   cubeType: string;
-  /** 畫在機器人哪個部位。 */
+  /** 對不對外（`platform`／`public`），見 `SLOT_PLACES`。 */
   place: SlotPlace;
+  /** 畫在機器人哪個部位（`head`／`body`），見 `SLOT_PARTS`；省略＝`body`。 */
+  part?: SlotPart;
   /**
    * 是不是核心插槽。
    *
@@ -268,6 +270,7 @@ export async function slotStatuses(store: PlatformStore, paths: Paths): Promise<
         hint: def.hint,
         cubeType: def.cubeType,
         place: def.place,
+        part: def.part,
         core: def.core,
         extraLinks: def.extraLinks,
         // `source` 讓畫面分得出「專屬」與「繼承」，也知道是不是被 `none` 擋掉。

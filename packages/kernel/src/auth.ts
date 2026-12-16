@@ -147,7 +147,11 @@ export function generateApiKey(): { id: string; plain: string; prefix: string } 
 export async function createApiKey(
   store: PlatformStore,
   createdByEmail: string,
-  input: { name: string; scopes: string[]; expiresAt?: number | null },
+  input: {
+    name: string;
+    scopes: string[];
+    expiresAt?: number | null;
+  },
   pepper: Buffer,
 ): Promise<{ row: ApiKeyRow; plain: string }> {
   const key = generateApiKey();
@@ -203,6 +207,50 @@ export async function revokeApiKey(store: PlatformStore, id: string): Promise<bo
   return true;
 }
 
+/**
+ * 這台機器人的金鑰要開哪些入口（v8.60：不再逐把挑 scopes）。
+ *
+ * 一把金鑰服務一個 App，而 App 能碰的就是這台機器人的全部公開入口 ——
+ * 少勾一個 scope 只會變成「這台機器人有一半壞掉」，不會比較安全。
+ */
+export const ROBOT_API_KEY_SCOPES = [
+  "runs:create",
+  "runs:read",
+  "models:list",
+  "slots:invoke",
+] as const;
+
+/** 這台機器人現在那把金鑰（沒有＝`null`）。一台機器人一把，所以不做「列表」語意。 */
+export async function getRobotApiKey(store: PlatformStore): Promise<ApiKeyRow | null> {
+  return (
+    (await store.get<ApiKeyRow>(
+      "SELECT * FROM api_keys WHERE revoked_at IS NULL ORDER BY created_at DESC LIMIT 1",
+    )) ?? null
+  );
+}
+
+/**
+ * 確保這台機器人有一把金鑰；**沒有才建**。
+ *
+ * 呼叫端是 Setup 完成（`routes/setup.ts`）與「重新產生」。回傳的 `plain` 只在
+ * 這次建立的呼叫裡有值 —— 平台只存 hash，之後再也拿不回來。
+ */
+export async function ensureRobotApiKey(
+  store: PlatformStore,
+  createdByEmail: string,
+  pepper: Buffer,
+): Promise<{ row: ApiKeyRow; plain: string | null }> {
+  const existing = await getRobotApiKey(store);
+  if (existing) return { row: existing, plain: null };
+  const created = await createApiKey(
+    store,
+    createdByEmail,
+    { name: "機器人 API Key", scopes: [...ROBOT_API_KEY_SCOPES] },
+    pepper,
+  );
+  return { row: created.row, plain: created.plain };
+}
+
 export interface ApiKeyView {
   id: string;
   name: string;
@@ -216,7 +264,8 @@ export interface ApiKeyView {
 
 export function listApiKeys(store: PlatformStore): Promise<ApiKeyView[]> {
   return store.all<ApiKeyView>(
-    `SELECT id, name, prefix, scopes, created_at, last_used_at, expires_at, revoked_at
+    `SELECT id, name, prefix, scopes, created_at, last_used_at,
+            expires_at, revoked_at
        FROM api_keys ORDER BY created_at DESC`,
   );
 }

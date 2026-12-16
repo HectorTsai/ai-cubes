@@ -28,14 +28,29 @@
  * 時 `isPlatformReady()` 本來就會是 false，開不起來的不是排程，是整個平台。
  */
 
-/** 一個到期的工作。`target` 是平台動作的名字（例：`audit.purge`）。 */
+/** 排程項目的重要度（v8.70）。平台動作一律走 system 佇列，不看這個值。 */
+export const SCHEDULE_PRIORITIES = ["low", "medium", "high"] as const;
+
+export type SchedulePriority = (typeof SCHEDULE_PRIORITIES)[number];
+
+/** 缺值／不認識的重要度一律當 medium（舊版 schedule-cube 不用改就能接新平台）。 */
+export function normalizeSchedulePriority(value: unknown): SchedulePriority {
+  return value === "low" || value === "medium" || value === "high" ? value : "medium";
+}
+
+/** 一個到期的工作。`target` 是 `<slot>.<action>`（平台動作或插槽動作）。 */
 export interface ScheduleJob {
   /** Cube 端的工作 id（設定裡的名字，給記錄與去重用）。 */
   id: string;
-  /** 平台要執行的動作（`services/schedule-jobs.ts` 的白名單）。 */
+  /** 要執行的動作（`services/schedule-jobs.ts` 先看平台白名單，其餘交給插槽）。 */
   target: string;
   /** 這個工作「本來應該」在哪個時間點跑（epoch ms），只給記錄與說明用。 */
   scheduledFor: number;
+  /**
+   * 重要度（v8.70）：low／medium／high，缺值＝medium。排程只負責產生它，
+   * 真正排隊的是平台佇列；platform 動作（audit.purge 等）固定進 system，不看此值。
+   */
+  priority?: SchedulePriority;
 }
 
 /** `due()` 的輸入。`since` 是上次問到的時間；開機第一次是 `null`。 */

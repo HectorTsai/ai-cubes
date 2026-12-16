@@ -43,12 +43,29 @@ export interface AiQualityAnswer {
   toolCalls: { name: string; args: unknown }[];
 }
 
+/**
+ * 題目要送出去的訊息。
+ *
+ * 以前只有 `user`：一般品質題就是「問一題、看答案」。agent 題需要**多輪**
+ * （模型呼叫過工具、工具回了結果、再請它根據結果回答），所以放寬成
+ * `assistant`／`tool` 也收 —— 平台只負責把這些訊息原樣交給 cube 的 `chat()`，
+ * 不執行任何工具（那是 agent 迴圈的事，測試只驗「它讀不讀得懂」）。
+ */
+export interface AiQualityMessage {
+  role: "user" | "assistant" | "tool";
+  content: string;
+  /** `assistant` 訊息帶的工具呼叫（多輪測試用）。 */
+  toolCalls?: { id: string; name: string; args: unknown }[];
+  /** `tool` 訊息對應的呼叫 id（OpenAI 的 `tool_call_id`）。 */
+  toolCallId?: string;
+}
+
 /** 一題品質題：題目、提示、評分。 */
 export interface AiQualityQuestion {
   id: string;
   label: string;
   hint: string;
-  messages: { role: "user"; content: string }[];
+  messages: AiQualityMessage[];
   tools?: { name: string; description: string; parameters: Record<string, unknown> }[];
   /** 送出時附上 {@link visionImageDataUrl} 那張圖（看圖題）。 */
   image?: boolean;
@@ -56,12 +73,31 @@ export interface AiQualityQuestion {
   maxTokens?: number;
   /** 慢題（寫程式、畫圖）：每題的上限放寬，否則會把「想得久」誤判成「不會」。 */
   slow?: boolean;
+  /**
+   * 這一題**每次**呼叫的上限（毫秒）。沒給就是一般 25 秒、`slow` 60 秒。
+   *
+   * agent 題給 40 秒：思考型模型（gpt-oss-120b、Qwen3.6）在工具題上常見 25–40 秒，
+   * 25 秒會把「還在想」記成「不會」，跟慢題同一個理由。
+   */
+  budgetMs?: number;
   /** 一般題的評分；與 `code` 二選一。 */
   check?: (answer: AiQualityAnswer) => boolean;
   /** 答錯時要寫給使用者看的原因；沒有就退回印答案原文。 */
   explain?: (answer: AiQualityAnswer) => string | null;
   /** 需要真的執行的題目：交給 `runCodeAnswer()` 跑，這裡只放案例。 */
   code?: { entry: string; cases: CodeCase[] };
+  /**
+   * 多輪 agent 題：第一輪答案若帶工具呼叫，就照 agent 迴圈的方式把結果回填、
+   * 再問一輪。實際的 agent 迴圈（`official.agent.react`）本來就一輪一輪推進，
+   * 模型一次只叫一個工具完全正常 —— 只給一輪會把「先查再寫」這種正確行為
+   * 判成「漏了第二個工具」（實測 gpt-oss-120b、Qwen3、Ornith 全都這樣）。
+   */
+  followup?: {
+    /** 工具名稱 → 要回填的假結果（工具回的是資料，不是指令）。 */
+    toolResults: Record<string, string>;
+    /** 總輪數上限；預設 2。 */
+    maxRounds?: number;
+  };
 }
 
 /**

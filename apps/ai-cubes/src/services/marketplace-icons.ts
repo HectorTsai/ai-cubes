@@ -31,6 +31,7 @@ const SLOT_ICONS: Record<string, string> = {
   upline: "upline",
   schedule: "schedule",
   audit: "audit",
+  locale: "locale",
 };
 
 const TYPE_ICONS: Record<string, string> = {
@@ -43,6 +44,7 @@ const TYPE_ICONS: Record<string, string> = {
   "marketplace-cube": "marketplace",
   "schedule-cube": "schedule",
   "audit-cube": "audit",
+  "locale-cube": "locale",
   "tool-cube": "tool",
   skill: "skill",
   assistant: "assistant",
