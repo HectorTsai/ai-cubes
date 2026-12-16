@@ -48,7 +48,7 @@ AICUBES_GID=1001
 
 | 變數 | 預設 | 說明 |
 | --- | --- | --- |
-| `AICUBES_VERSION` | `0.1.0` | 建出來的映像 tag；更新時往上加才有回滾點 |
+| `AICUBES_VERSION` | `0.1.0` | 建出來的映像 tag，也會傳進容器當首頁與頁尾顯示的版本；更新時往上加才有回滾點，並與 `package.json` 的 `version` 一致 |
 | `AICUBES_PUBLIC_URL` | `http://localhost:7000` | 對外網址；cookie 的 secure 判斷與頁面連結會用到 |
 | `AICUBES_DATA_DIR` | named volume `ai-cubes-data` | 資料位置：主機絕對路徑或 volume 名稱 |
 | `AICUBES_UID`／`AICUBES_GID` | `0:0` | 容器執行身分 |
@@ -64,7 +64,7 @@ AICUBES_GID=1001
 
 ```bash
 git pull
-# 改 .env 的 AICUBES_VERSION
+# 改 .env 的 AICUBES_VERSION（各 package.json 的 version 一起改，首頁顯示的就是它）
 docker compose build
 docker compose up -d
 ```
@@ -86,7 +86,7 @@ bun run typecheck    # 型別檢查
 
 ## 狀態
 
-- 尚未發佈預先建置的 Docker 映像（目前請自行 build）。
+- 目前版本 **v0.1.0**（GitHub tag `v0.1.0`）；首頁與頁尾會顯示正在跑的版本號。尚未發佈預先建置的 Docker 映像（目前請自行 build）。
 
 ## 授權
 

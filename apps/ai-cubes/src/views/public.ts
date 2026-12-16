@@ -1,6 +1,7 @@
 import type { PageModel, SessionUser } from "@aicubes/shared";
 import { esc, layout, localeSwitcher, pageHeader, themeHead, themeToggle } from "./layout";
 import { currentLocale, t } from "../i18n";
+import { versionLabel } from "../version";
 
 /** 想要自己部署一台的人從這裡下載。外部連結，固定放常數。 */
 const REPO_URL = "https://github.com/HectorTsai/ai-cubes";
@@ -34,6 +35,7 @@ export function landingPage(): string {
     <section class="grid items-center gap-10 py-16 md:grid-cols-2">
       <div>
         <span class="badge badge-primary badge-outline">${esc(t("單機自架"))} · Bun + Hono + SQLite</span>
+        <span class="badge badge-ghost badge-sm font-mono" data-app-version>${esc(versionLabel())}</span>
         <h1 class="mt-4 text-4xl font-semibold leading-tight tracking-tight md:text-5xl">
           ${esc(t("一台自架的"))}<br />${esc(t("AI Agent 機器人"))}
         </h1>
@@ -103,7 +105,7 @@ Accept: text/event-stream</pre>
       </div>
     </section>
     <footer class="border-t border-base-300 pt-6 text-xs text-base-content/50">
-      ${esc(t("Ai-Cubes · 萬物皆 Cube · Bun + Hono + UnoCSS + Alpine.js + SQLite"))}
+      ${esc(t("Ai-Cubes · 萬物皆 Cube · Bun + Hono + UnoCSS + Alpine.js + SQLite"))} · <span class="font-mono">${esc(versionLabel())}</span>
     </footer>
   </div>
 </body>

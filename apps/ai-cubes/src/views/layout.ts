@@ -4,6 +4,7 @@ import { currentDownstream, downstreamReady } from "../services/downstream";
 import { currentUpline, marketplaceMenuVisible } from "../services/upline";
 import { CHAT_MARKDOWN_BOOT } from "./chat-markdown";
 import { currentLocale, t, availableUiLocales, uiLocaleName } from "../i18n";
+import { versionLabel } from "../version";
 
 export function esc(value: unknown): string {
   return String(value ?? "")
@@ -649,7 +650,7 @@ export function layout(input: {
       ${content}
     </main>
     <footer class="mx-auto max-w-6xl px-4 pb-8 pt-4 text-xs text-base-content/50">
-      ${esc(siteName)} · ${esc(t("萬物皆 Cube"))} · Bun + Hono + SQLite
+      ${esc(siteName)} · ${esc(t("萬物皆 Cube"))} · Bun + Hono + SQLite · <span class="font-mono">${esc(versionLabel())}</span>
     </footer>
   </div>
 

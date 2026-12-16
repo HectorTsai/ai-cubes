@@ -3834,6 +3834,19 @@ RSA 公鑰封存**——兩台機器之間沒有任何一次明文憑據落地�
 
 ## [Unreleased]
 
+### 版本號顯示在首頁與頁尾、產品版本正式化（應用層 v2.11.30，2026-12-16）
+
+**需求**：使用者問「0.1.0 是對外版本嗎」，並要求首頁也寫出 `v0.1.0`；同時把 P0 的對外發佈正式化。
+
+**變更**：
+
+- **產品版本單一入口**：新增 `apps/ai-cubes/src/version.ts`（`appVersion()`／`versionLabel()`）。先讀 `AICUBES_VERSION`（容器裡的映像 tag），沒設才用根 `package.json` 的 `version`；規劃書版號（平台 v8.73／應用層 v2.11.x）不混進來。
+- **顯示**：首頁首屏多一顆 `v0.1.0` 徽章、頁尾也印；登入後的頁尾同樣印版本（`views/public.ts`、`views/layout.ts`）。
+- **compose**：`docker-compose.yml` 把 `AICUBES_VERSION` 傳進容器（同一個號既決定映像 tag，也是首頁顯示的版本）。
+- **發佈**：git tag **`v0.1.0`** 打在這個 commit，推上 GitHub。
+- **文件**：README 設定表與狀態、`docs/部署.md`、應用層規劃書 **v2.11.30**、`.dsh/memory.md`。
+- **測試**：新增 `src/version.test.ts`（env 優先序、`v0.1.0` 寫法、所有 workspace `package.json`／`.env.example`／compose 預設／README 設定表同一個號、首頁與 layout 都印版本）。
+
 ### 變更：對下線的市集端點 ＋ 下線插槽（門）（規格 v0.11）
 
 使用者：「當然要接這做，市集這部分處理好。」
